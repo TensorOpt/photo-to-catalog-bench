@@ -11,7 +11,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | Id | Jira | Task | Depends on | Status |
 |---|---|---|---|---|
 | M0.T1 | TO-217 | Initial repo setup | none | signed off |
-| M1.T1 | TO-218 | Common models, protocols, ranking, logging, determinism helpers | M0.T1 | validated |
+| M1.T1 | TO-218 | Common models, protocols, ranking, logging, determinism helpers | M0.T1 | signed off |
 | M1.T2 | TO-219 | Config and prices loader | M1.T1 | todo |
 | M1.T3 | TO-220 | CSV and JSON artifact writers | M1.T2 | todo |
 | M1.T4 | TO-221 | Local SQLite cache and `bench cache` commands | M1.T1, M1.T2 | todo |
@@ -175,6 +175,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - Extend the house `CohereEmbedder`: text and image inputs (base64 data URLs), `input_type`, output dimension, `embedding_types`, `truncate: NONE`, batching, client-side L2 normalisation, vector-length check (`invalid_response` on mismatch), image token parsing.
 - Adapt `CohereReranker`: `max_tokens_per_doc`, `top_n = len(documents)`, realignment by index, the `meta.billed_units` unit check on every response.
 - Request JSON for image inputs as a placeholder until §2 item 7 confirms it, isolated in one function.
+- Refine `ImageEmbedder` in `benchmark/common/protocols.py` so a caller states whether images are queries or documents (`input_type`, §4.1), as the text `Embedder` does with `embed_queries` and `embed_documents`.
 
 **Acceptance criteria.**
 - Connector tests with fake HTTP responses, no network: request bodies, usage parsing, realignment, missing index raises, wrong billed unit gives `invalid_response`, wrong vector length gives `invalid_response`.
