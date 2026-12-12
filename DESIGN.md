@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.15, ready for implementation after the section 2 checks
+Status: design v2.8.16, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.16
+
+- What a call's retry timing includes: `CallRecord.ms_incl_retries` is the wall time from the start of the first attempt's timed region to the end of the call, so it covers failed attempts (each including any connect it made), backoff and the reconnects before retries; only the connect before the first attempt is excluded, as in `ms`. A failed attempt's `ms` is its whole wall time, including a connect that failed or timed out (5.6, 10.4).
 
 ### Changes in v2.8.15
 
@@ -520,7 +524,7 @@ Caption pipeline (A and A+R):
 | `r_billed_live` | Rerank usage actually reported by the API for this call: equal to `r_billed` in measured runs, which never read the cache; at most `r_billed` on a partial hit (under search-unit billing usually equal, since the smaller call still bills a search unit); 0.0 on a full local cache hit, where no call was made. In a replay it holds only that replay's live fill-in usage for the query, and 0.0 for every query without a fill-in call. `v_a_r_fast_billed_live` follows the same rule |
 | `a_vlm_attempts`, `a_embed_attempts`, `r_attempts` | Attempts per API call (5.6): 1 means success on the first try; at most 1 + `max_retries` = 4; **0** means the call was never made because an earlier stage failed or was refused; **empty** means the result came from the local cache (smoke runs only) |
 | `a_error`, `r_error` | Error code if all attempts failed (5.6), else empty |
-| `a_ms_total_incl_retries`, `r_ms_total_incl_retries` | Wall time including failed attempts and backoff, ms |
+| `a_ms_total_incl_retries`, `r_ms_total_incl_retries` | Wall time including failed attempts and backoff, ms (per call `CallRecord.ms_incl_retries`: from the start of the first attempt's timed region to the end of the call, including failed attempts with any connect they made, backoff and reconnects before retries; only the connect before the first attempt is excluded) |
 | `a_refused` | True if the caption was empty or flagged as refused or filtered |
 
 Image pipeline (B and C):
