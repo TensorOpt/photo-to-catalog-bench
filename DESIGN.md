@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.14, ready for implementation after the section 2 checks
+Status: design v2.8.15, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.15
+
+- `bench cache stats` and `bench cache verify` print a Markdown summary on stdout, like the verify commands (9.3).
 
 ### Changes in v2.8.14
 
@@ -936,7 +940,7 @@ bench cache verify [--sample N]
 | `replay` | source run, `data/prepared/`, `indexes/`, cache (read only; read and write with `--fill-missing-rerank`, which also reads `prices.yaml`) | a new `runs/<ts>/` with the same files as `run`; cache entries only with `--fill-missing-rerank` |
 | `analyze` | materialised run files, `data/prepared/groups.csv`, `products.jsonl` and the run's `queries_<query_set>.csv` (query image paths for the examples), the `index_meta.json` files named in `run_config_{ts}.json`, `prices.yaml`, optional variability run | in the run directory: `metrics_{ts}.csv`, `comparison_{ts}.csv`, `latency_comparison_{ts}.csv`, `analysis_{ts}.json` (common subset sizes, degenerate rows, families, Holm results, cost tables, observed discordance, caption variability), `summary.json` |
 | `report` | `summary.json` and the example images in `data/prepared/` | `runs/<ts>/report/`: `report.md`, `examples.html`, `assets/` (copies of the example images), `plots/*.png`, `plots/*.svg` |
-| `cache *` | cache | cache (purge only) |
+| `cache *` | cache | cache (purge only); `stats` and `verify` print a Markdown summary on stdout |
 
 ### 9.4 Tests (must pass before the first full run)
 
