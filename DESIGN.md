@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.18, ready for implementation after the section 2 checks
+Status: design v2.8.19, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.19
+
+- Metric inputs (6.1): a ranking holds at most 100 unique product IDs and the relevant set is never empty; anything else is an error, never scored. The first relevant rank is 1-based within the top 100 and empty on a miss; MRR uses the cut-off 100. A failed or refused query is scored on an empty ranking (a miss).
 
 ### Changes in v2.8.18
 
@@ -728,6 +732,8 @@ Unit of analysis: the query. Every query is run through every system, so all com
 | Hit@100 (A only, as A+R's ceiling) | 0/1 | Mean |
 | Latency (total and per stage) | ms | Median, p95 |
 | Cost | USD | Mean, reported per 1,000 queries |
+
+Per query, a metric takes the system's ranking (at most 100 unique product IDs, best first) and the query's relevant set (the products of its group in the gallery, 3.5, never empty). A longer ranking, a duplicate product ID or an empty relevant set is an error, not a score. The first relevant rank is the 1-based position of the first relevant product within the top 100, empty on a miss; the reciprocal rank is its inverse, 0.0 on a miss. A failed or refused query is scored on an empty ranking, a miss in every metric.
 
 ### 6.2 Confidence intervals: bootstrap
 
