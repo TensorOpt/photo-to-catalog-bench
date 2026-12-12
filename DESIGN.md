@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.13, ready for implementation after the section 2 checks
+Status: design v2.8.14, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.14
+
+- The protocols return only vectors, scores and captions, so the caching decorators get the metadata they store through a reader passed at construction, `read_call() -> CallMeta | None`, where `CallMeta` holds the last API call's raw `usage` and `model_id_returned`; each connector provides one for its most recent call (10.3). `batch.batch_size` is always the number of items actually sent, so a whole-request rerank entry (section 2 item 8) has `batch_size` equal to its document count, and its `usage` is the whole call's usage (5.9).
 
 ### Changes in v2.8.13
 
@@ -667,7 +671,7 @@ The key builder is one function shared by all clients; nothing else computes key
 }
 ```
 
-Embedding vectors are stored as base64 of little-endian float32 arrays. The stored canonical request lets `bench cache verify` re-hash entries.
+`batch.batch_size` is the number of items actually sent in that call (the unique misses in `read_write`, all `n_items_total` in `write_only`); a whole-request rerank entry stores the number of documents sent and the whole call's usage as both `usage` and `batch.usage`. Embedding vectors are stored as base64 of little-endian float32 arrays. The stored canonical request lets `bench cache verify` re-hash entries.
 
 **Granularity:** one entry per item, not per API request. A batched embedding call is split into per-text or per-image keys, and a rerank call into per-(query, document) keys; on a partial hit, only the misses are sent (for rerank, only the unscored documents), and results are reassembled in input order. Batch composition therefore never affects hits. Under the rerank whole-request fallback (section 2 item 8), a rerank call is one entry and is never split. **Deduplication of identical inputs within one request** (for example two products with the same `doc_text` in A's top 100) is allowed only in `read_write` mode (index builds, smoke runs); in `write_only` mode the request is sent exactly as a real client would send it, all `n_items_total` items, and the cache simply stores one entry per key.
 
@@ -1256,6 +1260,7 @@ Extensions:
 - `CachingSearcher` is not needed: FAISS search is local and cheap.
 - The house rerank cache stores one score per (query, document) pair, which assumes a pointwise reranker. Keep it (5.9); section 2 item 8 checks the assumption and defines the fallback. Under the fallback, `CachingRerankClient` must bypass `_serve_cached`'s partial-hit splitting and treat the whole request as one entry.
 - `_serve_cached` must not store failed or refused results (5.9).
+- The decorators take a reader `read_call() -> CallMeta | None` from the inner connector at construction; `CallMeta` (in `cache.py`) holds the raw `usage` and `model_id_returned` of the connector's most recent API call, which the decorator stores in the entry (5.9). Without a reader both are `null`. Each connector (Cohere, VLM) provides this reader.
 
 **HTTP** (`_post_json`). Extend it to return a `CallRecord`: number of attempts, the list of failed attempts (`failed_attempts`, schema in 10.4), milliseconds of the successful attempt (timed around sending the request and reading the response only), milliseconds including retries and backoff, and the raw usage block. The house version returns only the parsed JSON and logs retries. Also:
 
