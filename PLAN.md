@@ -34,7 +34,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M5.T3 | TO-238 | `bench run`: resume, materialize, smoke and budget guard | M5.T2 | todo |
 | M5.T4 | TO-239 | `bench run --variability` | M5.T3 | todo |
 | M5.T5 | TO-240 | `bench replay` | M5.T3 | todo |
-| M6.T1 | TO-241 | Retrieval metrics | M1.T1 | todo |
+| M6.T1 | TO-241 | Retrieval metrics | M1.T1 | in progress |
 | M6.T2 | TO-242 | Statistics: house `Comparator` with five extensions | M1.T2 | todo |
 | M6.T3 | TO-243 | `bench analyze` | M5.T2, M6.T1, M6.T2 | todo |
 | M6.T4 | TO-244 | `bench report` | M6.T3 | todo |
