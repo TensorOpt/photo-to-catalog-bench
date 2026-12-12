@@ -278,15 +278,28 @@ class DiskCache:
 
 
 @dataclass(frozen=True)
+class CallMeta:
+    """Raw ``usage`` and ``model_id_returned`` of a connector's most recent API call (DESIGN.md §10.3)."""
+
+    usage: Mapping[str, Any] | None
+    model_id_returned: str | None
+
+
+@dataclass(frozen=True)
 class Computed:
     """What the client returned for the items actually sent.
 
-    ``responses`` are JSON-native and aligned to the items sent; ``usage`` is the raw usage of
-    that whole call, or ``None`` when the connector reports none.
+    ``responses`` are JSON-native and aligned to the items sent; ``meta`` describes the call, or
+    is ``None`` when there is no reader. ``batch_size`` is the number of items sent when that is
+    not the number of entries (a whole-request rerank sends all its documents as one entry).
+    ``item_usage`` stores the call's usage in the entry's own ``usage`` too, for a call that
+    holds exactly one entry.
     """
 
     responses: Sequence[Any]
-    usage: Mapping[str, Any] | None
+    meta: CallMeta | None
+    batch_size: int | None = None
+    item_usage: bool = False
 
 
 def _now() -> str:
@@ -294,15 +307,22 @@ def _now() -> str:
 
 
 def _entry(
-    request: Mapping[str, Any], response: Any, *, batch_id: str, batch_size: int, usage: Any
+    request: Mapping[str, Any],
+    response: Any,
+    *,
+    batch_id: str,
+    batch_size: int,
+    meta: CallMeta | None,
+    item_usage: bool,
 ) -> dict[str, Any]:
+    usage = meta.usage if meta else None
     return {
         "cache_format": CACHE_FORMAT,
         "created_at": _now(),
         "request": request,
         "response": response,
-        "model_id_returned": None,
-        "usage": None,  # the connectors report batch-level usage only
+        "model_id_returned": meta.model_id_returned if meta else None,
+        "usage": usage if item_usage else None,  # batched items carry batch-level usage only
         "batch": {"batch_id": batch_id, "batch_size": batch_size, "usage": usage},
         "proxy_expires": None,
     }
@@ -370,8 +390,9 @@ def _serve_cached(
                     requests[index],
                     response,
                     batch_id=batch_id,
-                    batch_size=len(to_send),
-                    usage=computed.usage,
+                    batch_size=computed.batch_size or len(to_send),
+                    meta=computed.meta,
+                    item_usage=computed.item_usage,
                 )
                 for index, response in sent_response.items()
             },
@@ -386,9 +407,9 @@ def _serve_cached(
 
 # --- decorators (DESIGN.md §5.9, §10.3) -------------------------------------------------------
 
-#: Reads the raw usage of the inner client's last call (``None`` when it reports none). The
-#: connector, not the protocol, owns usage; the caller wires this to it.
-UsageReader = Callable[[], Mapping[str, Any] | None]
+#: Reads the metadata of the inner connector's most recent API call (DESIGN.md §10.3). The
+#: connector, not the protocol, owns it; the caller wires this to the connector.
+CallReader = Callable[[], CallMeta | None]
 
 
 class CachingEmbedder(Embedder):
@@ -401,12 +422,12 @@ class CachingEmbedder(Embedder):
         *,
         mode: CacheMode,
         scope: CacheScope,
-        read_usage: UsageReader | None = None,
+        read_call: CallReader | None = None,
     ) -> None:
         if scope.call_type != "embed_text":
             raise ValueError(f"CachingEmbedder needs an embed_text scope, got {scope.call_type!r}")
         self._inner, self._cache, self._mode, self._scope = inner, cache, mode, scope
-        self._read_usage = read_usage
+        self._read_call = read_call
         self.id = inner.id
 
     @property
@@ -435,7 +456,7 @@ class CachingEmbedder(Embedder):
             vectors = embed([texts[index] for index in indexes])
             return Computed(
                 [encode_vector(vector) for vector in vectors],
-                self._read_usage() if self._read_usage else None,
+                self._read_call() if self._read_call else None,
             )
 
         # A fresh vector is served from its stored form too, so a miss and a hit are bit-identical.
@@ -459,14 +480,14 @@ class CachingRerankClient(RerankClient):
         scope: CacheScope,
         pointwise: bool,
         top_n: int | None = None,
-        read_usage: UsageReader | None = None,
+        read_call: CallReader | None = None,
     ) -> None:
         if scope.call_type != "rerank":
             raise ValueError(f"CachingRerankClient needs a rerank scope, got {scope.call_type!r}")
         if not pointwise and top_n is None:
             raise ValueError("top_n is part of the whole-request key; pass it when pointwise is False")
         self._inner, self._cache, self._mode, self._scope = inner, cache, mode, scope
-        self._pointwise, self._top_n, self._read_usage = pointwise, top_n, read_usage
+        self._pointwise, self._top_n, self._read_call = pointwise, top_n, read_call
 
     def counters(self) -> dict[str, int]:
         """Delegate the cost counters; cache hits are free."""
@@ -483,7 +504,7 @@ class CachingRerankClient(RerankClient):
 
             def compute(indexes: list[int]) -> Computed:
                 scores = self._inner.rerank_scores(query, [documents[index] for index in indexes])
-                return Computed(scores, self._read_usage() if self._read_usage else None)
+                return Computed(scores, self._read_call() if self._read_call else None)
 
             return cast(
                 list[float],
@@ -500,7 +521,12 @@ class CachingRerankClient(RerankClient):
             scores = self._inner.rerank_scores(query, documents)
             if len(scores) != len(documents):
                 raise ValueError(f"client returned {len(scores)} scores for {len(documents)} documents")
-            return Computed([list(scores)], self._read_usage() if self._read_usage else None)
+            return Computed(
+                [list(scores)],
+                self._read_call() if self._read_call else None,
+                batch_size=len(documents),
+                item_usage=True,
+            )
 
         (result,) = _serve_cached(self._cache, self._mode, self._scope.namespace, whole, compute_whole)
         return cast(list[float], result)

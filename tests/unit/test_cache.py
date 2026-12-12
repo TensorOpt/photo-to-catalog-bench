@@ -22,6 +22,7 @@ from benchmark.common.cache import (
     CacheScope,
     CachingEmbedder,
     CachingRerankClient,
+    CallMeta,
     DiskCache,
     cache_key,
     decode_vector,
@@ -128,7 +129,7 @@ def make_embedder(
 ) -> tuple[CachingEmbedder, StubEmbedder]:
     inner = StubEmbedder()
     return (
-        CachingEmbedder(inner, cache, mode=mode, scope=scope or embed_scope(), read_usage=lambda: inner.last_usage),
+        CachingEmbedder(inner, cache, mode=mode, scope=scope or embed_scope(), read_call=lambda: CallMeta(inner.last_usage, "returned-model")),
         inner,
     )
 
@@ -145,7 +146,7 @@ def make_reranker(
             scope=rerank_scope(),
             pointwise=pointwise,
             top_n=top_n,
-            read_usage=lambda: inner.last_usage,
+            read_call=lambda: CallMeta(inner.last_usage, "returned-model"),
         ),
         inner,
     )
@@ -505,11 +506,26 @@ def test_batch_size_is_the_unique_items_sent_and_shares_sum_to_the_batch_usage(c
     assert np.isclose(sum(shares), batch_tokens, rtol=0.0, atol=ABS_TOL)
 
 
-def test_usage_is_null_without_a_usage_reader(cache: DiskCache) -> None:
+def test_usage_and_model_id_are_null_without_a_reader(cache: DiskCache) -> None:
     wrapped = CachingEmbedder(StubEmbedder(), cache, mode=CacheMode.READ_WRITE, scope=embed_scope())
     wrapped.embed_queries(["a"])
     (entry,) = stored_entries(cache)
     assert entry["usage"] is None and entry["batch"]["usage"] is None
+    assert entry["model_id_returned"] is None
+
+
+def test_reader_usage_and_model_id_land_in_the_stored_value(cache: DiskCache) -> None:
+    wrapped, _ = make_embedder(cache, CacheMode.READ_WRITE)
+    wrapped.embed_documents(["a", "b"])
+    for entry in stored_entries(cache):
+        assert entry["model_id_returned"] == "returned-model"
+        assert entry["batch"]["usage"] == {"input_tokens": 20}
+        assert entry["batch"]["batch_size"] == 2
+        assert entry["usage"] is None
+    reranker, _ = make_reranker(cache, CacheMode.READ_WRITE)
+    reranker.rerank_scores("q", ["x"])
+    rerank_entry = cache.get_many("rerank/rerank-v5.0-pro", [raw_rows(cache)[-1][1]])
+    assert all(e["model_id_returned"] == "returned-model" for e in rerank_entry.values())
 
 
 # --- rerank ------------------------------------------------------------------------------------
@@ -571,7 +587,10 @@ def test_whole_request_fallback_is_one_entry_and_never_split(cache: DiskCache) -
     assert inner.sent == [("sofa", ["a", "b", "c", "d"])]
     assert len(scores) == 4
     assert len(raw_rows(cache)) == 2
-    (first, _) = sorted(stored_entries(cache), key=lambda e: len(e["response"]))
+    (first, second) = sorted(stored_entries(cache), key=lambda e: len(e["response"]))
+    assert first["batch"]["batch_size"] == 3 and second["batch"]["batch_size"] == 4
+    assert first["usage"] == first["batch"]["usage"] == {"input_tokens": 21}
+    assert first["model_id_returned"] == "returned-model"
     assert first["request"]["params"]["top_n"] == 100
     assert first["request"]["inputs"]["documents"] == ["a", "b", "c"]
 
