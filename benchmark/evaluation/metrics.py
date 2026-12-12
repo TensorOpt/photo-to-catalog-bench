@@ -29,7 +29,7 @@ def _require_positive(k: int) -> None:
 def _check_inputs(ranking: Sequence[str], relevant: AbstractSet[str]) -> None:
     """Reject inputs DESIGN.md §6.1 calls an error: they are upstream bugs, never scored."""
     if isinstance(ranking, str):
-        raise ValueError("a ranking is a sequence of product IDs, not a string")  # noqa: TRY004 - ValueError by decision, like every other bad ranking
+        raise TypeError("a ranking is a sequence of product IDs, not a string")
     if len(ranking) > RANKING_DEPTH:
         raise ValueError(f"a ranking holds at most {RANKING_DEPTH} products, got {len(ranking)}")
     if len(set(ranking)) != len(ranking):
@@ -55,8 +55,9 @@ def _reciprocal(rank: int | None, k: int) -> float:
 def first_relevant_rank(ranking: Sequence[str], relevant: AbstractSet[str]) -> int | None:
     """1-based rank of the first relevant product, or ``None`` on a miss (DESIGN.md §6.1).
 
-    Raises ``ValueError`` for a ranking given as a string, longer than 100 or with a duplicate
-    product ID, and for an empty relevant set. The public functions all go through this check.
+    Raises ``TypeError`` for a ranking given as a string; ``ValueError`` for a ranking longer than
+    100 or with a duplicate product ID, and for an empty relevant set. The public functions all go
+    through this check.
     """
     _check_inputs(ranking, relevant)
     for rank, product_id in enumerate(ranking, start=1):
@@ -82,12 +83,12 @@ def metrics_row(
 
     A miss, an empty ranking included, has hit columns 0, ``mrr@100`` 0.0 and a ``None``
     ``first_relevant_rank`` (an empty cell); ``n_results`` is ``len(ranking)``. An invalid input
-    raises ``ValueError`` naming the variant and the query.
+    raises the same error type, naming the variant and the query.
     """
     try:
         rank = first_relevant_rank(ranking, relevant)
-    except ValueError as exc:
-        raise ValueError(f"variant {variant!r}, query {query_id!r}: {exc}") from exc
+    except (TypeError, ValueError) as exc:
+        raise type(exc)(f"variant {variant!r}, query {query_id!r}: {exc}") from exc
     row: dict[str, Any] = {"variant": variant, "query_id": query_id}
     for k in HIT_CUTOFFS:
         row[f"hit@{k}"] = _hit(rank, k)

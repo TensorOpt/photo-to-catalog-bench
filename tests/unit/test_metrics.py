@@ -158,10 +158,10 @@ def test_metrics_row_empty_ranking() -> None:
     assert row["n_results"] == 0
 
 
-def test_ranking_given_as_a_string_raises() -> None:
-    with pytest.raises(ValueError, match="not a string"):
+def test_ranking_given_as_a_string_raises_type_error() -> None:
+    with pytest.raises(TypeError, match="not a string"):
         first_relevant_rank("abc", {"a"})
-    with pytest.raises(ValueError, match="not a string"):
+    with pytest.raises(TypeError, match=r"variant 'A', query 'q1'.*not a string"):
         metrics_row("A", "q1", "abc", {"a"})
 
 
