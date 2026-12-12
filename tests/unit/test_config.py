@@ -110,7 +110,7 @@ def test_backoff_cap_below_base_rejected(tmp_path: Path) -> None:
 # --- shipped files ---------------------------------------------------------------------------
 
 
-def test_shipped_config_loads_without_env(tmp_path: Path) -> None:
+def test_shipped_config_loads_without_env() -> None:
     config = load_config(CONFIG_YAML)
     assert config.seed == 20261212
     assert config.paths.cache_file == Path("cache/cache.sqlite")
@@ -180,7 +180,9 @@ def test_literal_secret_rejected(tmp_path: Path) -> None:
         _load(tmp_path, raw)
 
 
-@pytest.mark.parametrize("bad", ["prefix-${COHERE_API_KEY}", "${COHERE_API_KEY}-suffix", "${1BAD}", ""])
+@pytest.mark.parametrize(
+    "bad", ["prefix-${COHERE_API_KEY}", "${COHERE_API_KEY}-suffix", "${1BAD}", ""]
+)
 def test_secret_must_be_whole_value_placeholder(tmp_path: Path, bad: str) -> None:
     raw = _set(_raw_config(), "models.rerank.api_key", bad)
     with pytest.raises(ConfigError, match=r"models\.rerank\.api_key"):
@@ -329,6 +331,8 @@ def test_wrong_type_rejected(tmp_path: Path, dotted: str, value: Any) -> None:
         ("stats.bootstrap_B", 0),
         ("stats.power.discordance_rates", [0.1, 1.0]),
         ("stats.power.grid_step_pp", 0),
+        ("stats.power.grid_step_pp", 0.5001),
+        ("stats.power.grid_step_pp", 0.005),
         ("dataset.doc_byte_cap", 3),
         ("dataset.doc_char_cap", 0),
         ("dataset.min_image_side", 0),
@@ -451,7 +455,9 @@ def test_family_metrics_and_contrasts_validated(tmp_path: Path) -> None:
     raw = _set(_raw_config(), "stats.exploratory_contrasts", [["Q", "A"]])
     with pytest.raises(ConfigError, match=r"stats\.exploratory_contrasts"):
         _load(tmp_path, raw)
-    raw = _set(_raw_config(), "stats.exploratory_contrasts", [["b-dinov2", "B"], ["A+R", "a-large"]])
+    raw = _set(
+        _raw_config(), "stats.exploratory_contrasts", [["b-dinov2", "B"], ["A+R", "a-large"]]
+    )
     config = _load(tmp_path, raw)
     assert config.stats.exploratory_contrasts == (("b-dinov2", "B"), ("A+R", "a-large"))
 
@@ -671,10 +677,14 @@ def test_require_prices_lists_every_missing_key_in_one_message() -> None:
 
 def test_require_prices_only_checks_what_is_asked() -> None:
     prices = load_prices(PRICES_YAML)
-    require_prices(prices, model_ids=["embed-v5.0-pro"], generative_model_ids=[])  # no image_input, no gpu needed
+    # no image_input, no gpu needed
+    require_prices(prices, model_ids=["embed-v5.0-pro"], generative_model_ids=[])
     with pytest.raises(ConfigError, match="image_input"):
         require_prices(
-            prices, model_ids=["embed-v5.0-pro"], generative_model_ids=[], image_input_for=["embed-v5.0-pro"]
+            prices,
+            model_ids=["embed-v5.0-pro"],
+            generative_model_ids=[],
+            image_input_for=["embed-v5.0-pro"],
         )
     with pytest.raises(ConfigError, match=r"gpu\.type"):
         require_prices(prices, model_ids=[], generative_model_ids=[], gpu=True)

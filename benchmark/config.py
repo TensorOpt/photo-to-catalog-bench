@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import datetime
+import math
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping
@@ -561,6 +562,34 @@ def _metrics(value: Any, path: str) -> tuple[str, ...]:
     return tuple(enum(item, f"{path}[{idx}]") for idx, item in enumerate(value))
 
 
+_BASIS_POINTS_PER_PP = 100
+_WHOLE_BP_ABS_TOL = 1e-9  # tolerance for a step in percentage points being whole basis points
+
+
+def grid_step_basis_points(grid_step_pp: float) -> int:
+    """Return ``grid_step_pp`` as whole basis points (DESIGN.md §6.7, §9.7).
+
+    The one home of the rule that ``grid_step_pp * 100`` is a whole number of at least 1; the
+    config loader and the power grid both call it. Raises ``ValueError`` otherwise.
+    """
+    step_exact = grid_step_pp * _BASIS_POINTS_PER_PP
+    step_bp = round(step_exact)
+    if step_bp < 1 or not math.isclose(step_exact, step_bp, abs_tol=_WHOLE_BP_ABS_TOL):
+        raise ValueError(
+            f"grid_step_pp * 100 must be a whole number of basis points, got {step_exact}"
+        )
+    return step_bp
+
+
+def _grid_step_pp(value: Any, path: str) -> float:
+    step = _float(gt=0)(value, path)
+    try:
+        grid_step_basis_points(step)
+    except ValueError as exc:
+        raise _fail(path, str(exc)) from exc
+    return step
+
+
 def _float_list(*, gt: float, lt: float) -> Parser[tuple[float, ...]]:
     item = _float(gt=gt, lt=lt)
 
@@ -854,7 +883,7 @@ def _parse_stats(b: _Block) -> StatsConfig:
         alpha=pw.take("alpha", _float(gt=0, lt=1)),
         power=pw.take("power", _float(gt=0, lt=1)),
         discordance_rates=pw.take("discordance_rates", _float_list(gt=0, lt=1)),
-        grid_step_pp=pw.take("grid_step_pp", _float(gt=0)),
+        grid_step_pp=pw.take("grid_step_pp", _grid_step_pp),
         mde_warn_pp=pw.take("mde_warn_pp", _float(gt=0)),
     )
     pw.done()

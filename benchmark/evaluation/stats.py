@@ -6,18 +6,17 @@ in later tasks.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 import numpy as np
 import numpy.typing as npt
 from scipy.stats import binom
 
-from benchmark.config import PowerConfig
+from benchmark.config import PowerConfig, grid_step_basis_points
 
 _BASIS_POINTS = 10_000  # 1 percentage point = 100 basis points
 _HALF_BASIS_POINT = 0.5 / _BASIS_POINTS  # round(d * 10000) can lie this far above d
-_WHOLE_BP_ABS_TOL = 1e-9  # tolerance for grid_step_pp * 100 being a whole number
+_DELTA_ABS_TOL = 1e-9  # float slack on the |delta| <= d + half a basis point guard
 _NO_REJECTION = -1  # sentinel c_m: no rejection region for this number of discordant pairs
 
 
@@ -63,7 +62,7 @@ def exact_power(n_groups: int, d: float, delta: float, bounds: npt.NDArray[np.in
     """
     if not 0.0 < d < 1.0:
         raise ValueError(f"d must lie strictly between 0 and 1, got {d}")
-    if abs(delta) > d + _HALF_BASIS_POINT + _WHOLE_BP_ABS_TOL:
+    if abs(delta) > d + _HALF_BASIS_POINT + _DELTA_ABS_TOL:
         raise ValueError(f"|delta| {abs(delta)} exceeds the discordance rate d {d}")
     if len(bounds) != n_groups + 1:
         raise ValueError(f"bounds has {len(bounds)} entries, expected {n_groups + 1}")
@@ -79,10 +78,7 @@ def delta_grid_bp(d: float, grid_step_pp: float) -> range:
     ``grid_step_pp * 100`` must be a whole number of basis points. The last point can lie up to
     half a basis point above ``d``.
     """
-    step_exact = grid_step_pp * 100
-    step_bp = round(step_exact)
-    if step_bp < 1 or not math.isclose(step_exact, step_bp, abs_tol=_WHOLE_BP_ABS_TOL):
-        raise ValueError(f"grid_step_pp * 100 must be a whole number of basis points, got {step_exact}")
+    step_bp = grid_step_basis_points(grid_step_pp)
     return range(step_bp, round(d * _BASIS_POINTS) + 1, step_bp)
 
 

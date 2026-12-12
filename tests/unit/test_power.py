@@ -152,6 +152,15 @@ def test_exact_power_rejects_delta_beyond_d_plus_half_bp() -> None:
         exact_power(100, 0.10, -0.11, bounds)
 
 
+def test_theta_lower_clamp_at_negative_d_plus_half_bp() -> None:
+    # delta = -(d + half a basis point) gives theta < 0: NaN without the lower clamp.
+    bounds = rejection_bounds(100, 0.025)
+    lower = exact_power(100, 0.10, -0.10 - HALF_BP, bounds)
+    upper = exact_power(100, 0.10, 0.10 + HALF_BP, bounds)
+    assert not math.isnan(lower)
+    assert math.isclose(lower, upper, abs_tol=EXACT_ABS_TOL)
+
+
 def test_exact_power_rejects_bad_d_and_bounds_length() -> None:
     bounds = rejection_bounds(100, ALPHA)
     with pytest.raises(ValueError):
