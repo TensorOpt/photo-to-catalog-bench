@@ -6,7 +6,7 @@ Suggested repo: `TensorOpt/photo-to-catalog-bench`
 
 ### Changes in v2.8.12
 
-- `${VAR}` secrets are checked for form at load but read from the environment only when a connector first needs them, so commands that call no model (`data fetch`, `data prepare`, `analyze`, `report`, `cache`) and the unit tests run without API keys (9.1).
+- `${VAR}` secrets are checked for form at load but read from the environment only when a connector first needs them, so commands that call no model (`data fetch`, `data prepare`, `analyze`, `report`, `cache`) and the unit tests run without API keys (9.1). The house `_substitute_env` is therefore not copied, only its placeholder rule (10.1).
 
 ### Changes in v2.8.11
 
@@ -1225,7 +1225,7 @@ Source: the public repository `TensorOpt/search-rag-evaluation`, commit `af05a46
 | Tie-break rule (house architecture §9.1) | Every ranked list sorted by score descending, then product ID ascending. Apply it to FAISS output, where exact ties occur (duplicate texts or images). |
 | `benchmark/providers/inference.py`: `ProviderError`, `_retry_delay`, `RateLimiter` | Error carrying provider, status, URL and raw body; backoff honouring `Retry-After`. |
 | `benchmark/providers/inference.py`: `CohereReranker` | `/v2/rerank`, requests `top_n = len(documents)`, realigns scores to input order by index, raises on a missing index. The model ID changes, and 10.3 adds two more changes: `max_tokens_per_doc` in the request (4.3) and the `meta.billed_units` check on every response (5.7). |
-| `benchmark/config.py`: `_substitute_env`, `_SECRET_KEY_RE`, `ConfigError`, the `load_config` pattern | YAML config, `${VAR}` secrets (literal secrets rejected), fail-fast errors. |
+| `benchmark/config.py`: `_SECRET_KEY_RE`, the whole-value `${VAR}` placeholder rule of `_substitute_env`, `ConfigError`, the `load_config` pattern | YAML config, `${VAR}` secrets (literal secrets rejected), fail-fast errors. Secrets are read from the environment at first use, not substituted at load (9.1). |
 | `benchmark/io_csv.py`: `write_results_csv`, `write_comparison_csv`, `write_run_config`, `_redact_secrets`, `_float_cell`, `_bool_cell` | `result_{ts}.csv` and the 14-column `comparison_{ts}.csv` with schemas unchanged; manifest with secrets redacted to their `${VAR}` names; `repr` float formatting and empty cells for NaN, so files are byte-stable. |
 | Test patterns: `tests/unit/test_import_graph.py`, `test_reproducibility.py`, `test_schema_lint.py`, `tests/unit/providers/test_inference.py` (fake HTTP responses), `tests/unit/common/test_cache.py` | Layering check in a fresh interpreter (adapt the module lists); byte-identical repeat runs (here: `analyze` twice and `replay` give identical metrics and comparison files); artifact headers checked against this document; connector tests without network; cache tests (key sensitivity on every field, alignment with duplicate inputs, partial hits, corrupt entry raises, persistence across instances). |
 | `pyproject.toml` hatch environments, `.gitlab-ci.yml`, the conventions section of `CLAUDE.md` | Tooling and coding rules (9.1). |

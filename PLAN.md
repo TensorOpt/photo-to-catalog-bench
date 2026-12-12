@@ -12,7 +12,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 |---|---|---|---|---|
 | M0.T1 | TO-217 | Initial repo setup | none | signed off |
 | M1.T1 | TO-218 | Common models, protocols, ranking, logging, determinism helpers | M0.T1 | signed off |
-| M1.T2 | TO-219 | Config and prices loader | M1.T1 | validated |
+| M1.T2 | TO-219 | Config and prices loader | M1.T1 | signed off |
 | M1.T3 | TO-220 | CSV and JSON artifact writers | M1.T2 | todo |
 | M1.T4 | TO-221 | Local SQLite cache and `bench cache` commands | M1.T1, M1.T2 | todo |
 | M1.T5 | TO-222 | Persistent-connection HTTP client (`_post_json`) | M1.T1, M1.T2 | todo |
@@ -103,7 +103,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 **Dependencies.** M1.T1.
 
 **Tasks.**
-- Copy `_substitute_env`, `_SECRET_KEY_RE`, `ConfigError` and the `load_config` pattern from the house `config.py`.
+- Copy `_SECRET_KEY_RE`, the whole-value `${VAR}` placeholder rule of `_substitute_env`, `ConfigError` and the `load_config` pattern from the house `config.py`; secrets are read at first use (§9.1, v2.8.12).
 - Frozen dataclasses for every block of §9.7 (`paths`, `dataset`, `defaults`, `models`, `variants`, `http`, `proxy`, `search`, `run`, `stats`, `report`) and for `prices.yaml`.
 - Unknown keys and out-of-range values are `ConfigError`s (`search.overfetch`, `top_k`, `b_initial_k` >= 1; `stats.alpha`, `stats.power.alpha` in (0, 1); `doc_byte_cap` >= 4; `proxy.layer` and `proxy.epoch` set together).
 - `a-large` inheritance from `models.vlm`: a set field replaces the inherited one whole (§10.3).
