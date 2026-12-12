@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import math
 import os
@@ -17,7 +18,6 @@ from benchmark.config import Config, load_config
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TS = "20261214T102231Z"
-ABS_TOL = 1e-6
 
 
 def _read(path: Path) -> str:
@@ -29,10 +29,6 @@ def _row(header: tuple[str, ...], **values: Any) -> dict[str, Any]:
     row: dict[str, Any] = {column: None for column in header}
     row.update(values)
     return row
-
-
-def _no_temp_files(directory: Path) -> bool:
-    return all(not p.name.startswith(".") for p in directory.iterdir())
 
 
 @pytest.fixture
@@ -150,6 +146,13 @@ def test_write_uses_temporary_name_in_same_directory_then_replace(
     assert src != dst
 
 
+def test_artifact_mode_matches_plain_open(tmp_path: Path) -> None:
+    umask = os.umask(0)
+    os.umask(umask)
+    path = io_csv.write_results_csv(_results(), TS, tmp_path)
+    assert path.stat().st_mode & 0o777 == 0o666 & ~umask
+
+
 def test_output_dir_is_created(tmp_path: Path) -> None:
     path = io_csv.write_results_csv({}, TS, tmp_path / "runs" / TS)
     assert path.is_file()
@@ -226,8 +229,6 @@ def test_write_per_query_csv_cells(tmp_path: Path) -> None:
     )
     path = io_csv.write_per_query_csv([row], TS, tmp_path, variants=())
     assert path == tmp_path / f"per_query_{TS}.csv"
-    import csv
-
     with path.open(encoding="utf-8", newline="") as handle:
         parsed = list(csv.DictReader(handle))
     assert len(parsed) == 1

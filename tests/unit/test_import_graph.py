@@ -56,3 +56,11 @@ def test_config_imports_no_providers_or_datasets() -> None:
     assert pulled == {"benchmark.config"}, (
         f"benchmark.config pulled in modules beyond itself: {sorted(pulled - {'benchmark.config'})}"
     )
+
+
+def test_io_csv_imports_only_common_and_config() -> None:
+    """The writers sit above benchmark.common and benchmark.config only (DESIGN.md §9.2)."""
+    pulled = _outside_modules_after_importing("benchmark.io_csv")
+    assert pulled == {"benchmark.io_csv", "benchmark.config"}, (
+        f"benchmark.io_csv pulled in unexpected modules: {sorted(pulled)}"
+    )

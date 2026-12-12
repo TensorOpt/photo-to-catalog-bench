@@ -46,6 +46,18 @@ from benchmark.config import _ENV_PLACEHOLDER, _SECRET_KEY_RE, VARIANT_IDS, Conf
 
 logger = get_logger(__name__)
 
+
+def _read_umask() -> int:
+    """Return the process umask. The stdlib only reads it by setting it, so this is done once at
+    import, before any thread writes files, and restored at once."""
+    current = os.umask(0)
+    os.umask(current)
+    return current
+
+
+#: ``mkstemp`` creates files with mode 0600; artifacts get what a plain ``open()`` would give.
+_ARTIFACT_MODE = 0o666 & ~_read_umask()
+
 REDACTED = "${REDACTED}"
 
 RESULT_HEADER: tuple[str, ...] = ("variant", "query_id", "product_id", "score", "position")
@@ -290,6 +302,7 @@ def _write_atomic(output_dir: str | Path, filename: str, text: str) -> Path:
     replaced = False
     try:
         with os.fdopen(handle, "wb") as temp_file:
+            os.fchmod(temp_file.fileno(), _ARTIFACT_MODE)
             temp_file.write(text.encode("utf-8"))
             temp_file.flush()
             os.fsync(temp_file.fileno())
