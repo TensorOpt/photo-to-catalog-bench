@@ -25,9 +25,7 @@ photo-to-catalog-bench measures how well three ways of finding a catalog product
 Delete each line below once it stops being true, and this section when it is empty.
 
 - Only the package skeleton exists; none of the `bench` commands is implemented, and the `eval` environment has no scripts yet. List each script under Commands when its task adds it.
-- `.claude/agents/` doesn't exist, so the main session takes the three roles in turn (see Workflow).
 - The section 2 checks have not run and `docs/data-notes.md` doesn't exist. Pipeline code that depends on unconfirmed data or API facts waits until they pass (`DESIGN.md` section 2).
-- The repository can't be pushed from cloud sessions until the Claude GitHub App has access to `TensorOpt/photo-to-catalog-bench`.
 
 ## Workflow
 
@@ -37,11 +35,13 @@ Work moves through the roles in a fixed loop. The agent files hold the details.
 2. **Plan** (`opus`): `PLAN.md` holds milestones and tasks with ids like `M1.T3` and their Jira keys, each with context, dependencies, tasks and acceptance criteria. The Jira ticket carries the same four parts.
 3. **Implement** (`sonnet`): one task per delegation, one commit per task. Corrections after review are separate commits (see Commits).
 4. **Validate** (`opus`): verdict is PASS or CHANGES REQUESTED with `file:line` items.
-5. **Sign off** (`fable`): per milestone, after running the suite and reading the diff.
+5. **Sign off** (`fable`): per task, after running the suite and reading the diff; `fable` also audits each milestone as a whole.
 
 Task status: `todo` -> `in progress` -> `done` (sonnet) -> `validated` (opus) -> `signed off` (fable).
 
-Subagents start with a fresh context. Every delegation names the Jira key and the `DESIGN.md` sections to read. Without the agent files, one session plays the roles in order: implement, then review its own diff against the acceptance criteria as `opus` would, then sign off after the full suite, lint and type check pass. A task starts only when the tasks it depends on are done.
+Jira follows the same loop: a ticket moves to In Progress when `fable` delegates it and to Done only at sign-off. A task starts only when every task it depends on is signed off.
+
+Subagents start with a fresh context. Every delegation names the Jira key and the `DESIGN.md` sections to read.
 
 ## Architecture
 

@@ -38,3 +38,12 @@ def test_local_state_directories_are_ignored() -> None:
     ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     for directory in LOCAL_STATE_DIRS:
         assert directory in ignored
+
+
+def test_agent_definitions_match_workflow_roles() -> None:
+    for role in ("fable", "opus", "sonnet"):
+        text = (ROOT / ".claude" / "agents" / f"{role}.md").read_text(encoding="utf-8")
+        frontmatter = text.split("---\n")[1]
+        fields = dict(line.split(": ", 1) for line in frontmatter.strip().splitlines())
+        assert fields["name"] == role
+        assert fields["description"]

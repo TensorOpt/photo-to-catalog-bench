@@ -10,7 +10,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 
 | Id | Jira | Task | Depends on | Status |
 |---|---|---|---|---|
-| M0.T1 | TO-217 | Initial repo setup | none | done |
+| M0.T1 | TO-217 | Initial repo setup | none | signed off |
 | M1.T1 | TO-218 | Common models, protocols, ranking, logging, determinism helpers | M0.T1 | todo |
 | M1.T2 | TO-219 | Config and prices loader | M1.T1 | todo |
 | M1.T3 | TO-220 | CSV and JSON artifact writers | M1.T2 | todo |
@@ -59,6 +59,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 
 **Tasks.**
 - Add `DESIGN.md`, `CLAUDE.md` (adapted to this project), `README.md` and `PLAN.md`.
+- Agent definitions for the workflow of `CLAUDE.md`: `.claude/agents/fable.md` (architect, auditor), `opus.md` (planner, reviewer), `sonnet.md` (developer).
 - `.gitignore`: add `data/`, `cache/`, `logs/`, `indexes/`, `runs/`, `verify/`, `scratch/`.
 - `pyproject.toml` (hatchling, Python >= 3.11): project dependencies of §9.1 (`numpy`, `scipy>=1.13`, `pyyaml`, `faiss-cpu`, `pillow`, `imagehash`, `matplotlib`, `jinja2`); an optional dependency group for `torch` and a pinned `transformers`; hatch environments `eval` (command scripts) and `dev` (`pytest`, `ruff`, `mypy`, scripts `test`, `lint`, `typecheck`) as in the house repo; ruff and mypy settings.
 - Package skeleton of §9.2: `benchmark/` with its subpackages, `scripts/`, `tests/unit/`, `docs/`, `config/doc_template.txt`, `prompts/caption_v1.txt` (text of §4.2).
@@ -70,6 +71,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - The layout matches §9.2; the gitignored directories of §9.2 are ignored.
 - `prompts/caption_v1.txt` matches the prompt in §4.2 byte for byte (plus a final newline).
 - CLAUDE.md's Status section lists only what is still untrue.
+- The three agent files exist and agree with the Workflow section of `CLAUDE.md`.
 
 ---
 
