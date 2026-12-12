@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.17, ready for implementation after the section 2 checks
+Status: design v2.8.18, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.18
+
+- Adaptive k (4.4): "`index.ntotal` reached" means the kept set holds all `index.ntotal` images; the example now states that the boundary tie group runs to the end of the index. The kept set is always the tie group at or above `scores[k - 1]`, never the whole over-fetch. Exact search lives in `benchmark/search.py` (9.2).
 
 ### Changes in v2.8.17
 
@@ -429,7 +433,7 @@ A+R runs immediately after A within A's pipeline, on the same caption. If the va
 
 1. **Embed** the query image with Embed 5 Pro as an image query. This call is shared with C (4.5).
 2. **Search** the image index: exact cosine over all catalog image vectors, aggregated to products by max score, top 100 products.
-   - **Adaptive k.** The two loops nest as follows. Outer loop over the nominal `k`, starting at 1,000 and clamped to `index.ntotal`. Inside it, the over-fetch loop of 4.1 runs until the score just after the kept set is strictly lower than `scores[k - 1]` (0-based, as in 4.1), or `index.ntotal` is reached, and the complete boundary tie group is kept. The kept images are then aggregated to unique products. Only if there are fewer than 100 unique products and `index.ntotal` was not yet reached is the nominal `k` doubled and the outer loop repeated. `k` is clamped to `index.ntotal`, and the loop stops once `k == index.ntotal` (a gallery with fewer than 100 products, as in test fixtures, then returns all of them). Record the final nominal `k` per query (`b_k_final`: 1,000, 2,000, ... clamped to `index.ntotal`) and the number of images actually kept after completing the boundary tie group (`b_n_images_kept`, at least `b_k_final` unless clamped). Time the whole loop as `b_ms_search`. Example: with `b_initial_k` = 1,000 and `index.ntotal` = 1,500, if the over-fetch already reaches 1,500 in the first pass and fewer than 100 products result, the loop ends with `b_k_final` = 1,000 and `b_n_images_kept` = 1,500.
+   - **Adaptive k.** The two loops nest as follows. Outer loop over the nominal `k`, starting at 1,000 and clamped to `index.ntotal`. Inside it, the over-fetch loop of 4.1 runs until the score just after the kept set is strictly lower than `scores[k - 1]` (0-based, as in 4.1), or `index.ntotal` is reached, and the complete boundary tie group is kept. The kept images are then aggregated to unique products. Only if there are fewer than 100 unique products and `index.ntotal` was not yet reached (the kept set does not yet hold all `index.ntotal` images) is the nominal `k` doubled and the outer loop repeated. `k` is clamped to `index.ntotal`, and the loop stops once `k == index.ntotal` (a gallery with fewer than 100 products, as in test fixtures, then returns all of them). Record the final nominal `k` per query (`b_k_final`: 1,000, 2,000, ... clamped to `index.ntotal`) and the number of images actually kept after completing the boundary tie group (`b_n_images_kept`, at least `b_k_final` unless clamped). Time the whole loop as `b_ms_search`. Example: with `b_initial_k` = 1,000 and `index.ntotal` = 1,500, if the boundary tie group at the 1,000th score runs to the end of the index (so the over-fetch reaches 1,500 in the first pass and all 1,500 images are kept) and fewer than 100 products result, the loop ends with `b_k_final` = 1,000 and `b_n_images_kept` = 1,500.
 
 ### 4.5 System C: cross-modal search
 
@@ -887,6 +891,7 @@ benchmark/
     inference.py        # (house) _post_json, CohereEmbedder, CohereReranker; plus image embedding and the VLM connector
     local_image.py      # open-weight variants (optional dependency group)
   index.py              # FAISS build and load, integrity checks, build log (4.8, 5.5)
+  search.py             # exact search with tie-safe cut-off, B's adaptive k, FAISS threads (4.1, 4.4, 5.3)
   pipelines.py          # caption pipeline (A, A+R), image pipeline (B, C)
   evaluation/
     metrics.py          # hit@k, reciprocal rank, first relevant rank (new)
