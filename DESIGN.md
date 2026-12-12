@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.16, ready for implementation after the section 2 checks
+Status: design v2.8.17, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.17
+
+- Power grid: the last point `round(d × 10000)` can lie up to half a basis point above a `d` with more than four decimals; it is evaluated, with θ clamped to `[0, 1]`, which is what the clamp is for. `grid_step_pp × 100` must be a whole number of basis points. "Unreachable" is recorded only as `"mde": null, "reachable": false` (6.7, 10.4).
 
 ### Changes in v2.8.16
 
@@ -779,7 +783,7 @@ Report raw and adjusted p-values for both families; the secondary family spans r
 
 `power(delta) = Σ_m P(M = m) · Σ_{x in reject(m)} P(n10 = x | m)`,
 
-computed with `scipy.stats.binom`. The rejection region depends only on `m`, so precompute once, for `m = 0..N`, the largest `c_m` in `0 .. (m − 1) // 2` with `2 · BinomCDF(c_m; m, 0.5) ≤ alpha` (the range keeps the lower and upper tails disjoint). Where no `c_m ≥ 0` qualifies (every `m ≤ 6` at alpha 0.025, including `m = 0`), set the sentinel `c_m = -1`, for which the formula below gives exactly 0 (scipy returns 0 for both `binom.cdf(-1, m, θ)` and `binom.sf(m, m, θ)`) instead of failing on an empty maximum. Then `P(reject | m) = BinomCDF(c_m; m, θ) + BinomSF(m − c_m − 1; m, θ)` with `θ = (1 + delta/d) / 2`, and each grid point is one dot product over `m` (milliseconds for `N` in the thousands, no Monte-Carlo error, monotonic in `delta`). It stands in for the permutation test, which matches McNemar within Monte-Carlo error (6.3). For each `d`, scan `delta` from 0.5 percentage points to `d` in steps of 0.5 points, on an integer grid of basis points (`delta = j / 10000` for `j` = 50, 100, ..., `round(d × 10000)`, step `grid_step_pp × 100`), never by adding floats (repeated addition of 0.005 drifts past `d`, and `np.arange` drops the endpoint); use `θ = min(1.0, (1 + delta/d) / 2)`, because scipy returns NaN for a probability above 1; the minimum detectable difference is the smallest `delta` with power ≥ 0.80. If none reaches 0.80, record `"unreachable"` for that `d`.
+computed with `scipy.stats.binom`. The rejection region depends only on `m`, so precompute once, for `m = 0..N`, the largest `c_m` in `0 .. (m − 1) // 2` with `2 · BinomCDF(c_m; m, 0.5) ≤ alpha` (the range keeps the lower and upper tails disjoint). Where no `c_m ≥ 0` qualifies (every `m ≤ 6` at alpha 0.025, including `m = 0`), set the sentinel `c_m = -1`, for which the formula below gives exactly 0 (scipy returns 0 for both `binom.cdf(-1, m, θ)` and `binom.sf(m, m, θ)`) instead of failing on an empty maximum. Then `P(reject | m) = BinomCDF(c_m; m, θ) + BinomSF(m − c_m − 1; m, θ)` with `θ = (1 + delta/d) / 2`, and each grid point is one dot product over `m` (milliseconds for `N` in the thousands, no Monte-Carlo error, monotonic in `delta`). It stands in for the permutation test, which matches McNemar within Monte-Carlo error (6.3). For each `d`, scan `delta` from 0.5 percentage points to `d` in steps of 0.5 points, on an integer grid of basis points (`delta = j / 10000` for `j` = 50, 100, ..., `round(d × 10000)`, step `grid_step_pp × 100`), never by adding floats (repeated addition of 0.005 drifts past `d`, and `np.arange` drops the endpoint); use `θ = max(0.0, min(1.0, (1 + delta/d) / 2))`, because scipy returns NaN for a probability outside [0, 1] (for a `d` with more than four decimals the last point `round(d × 10000)` can lie up to half a basis point above `d`; it is evaluated with the clamp, and "no `delta` above `d`" in 9.4 means none beyond that rounding); `grid_step_pp × 100` must be a whole number, otherwise it is a configuration error; the minimum detectable difference is the smallest `delta` with power ≥ 0.80. If none reaches 0.80, record `"unreachable"` for that `d`, which the JSON outputs store as `"mde": null, "reachable": false` (10.4); there is no other recorded form.
 
 If the minimum detectable difference at `d` = 20% exceeds 8 percentage points, or is `"unreachable"`, state in the report that small differences could not be detected. `bench analyze` records the observed discordance rates in `analysis_{ts}.json`, and the report shows them.
 
