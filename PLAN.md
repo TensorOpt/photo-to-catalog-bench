@@ -14,7 +14,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M1.T1 | TO-218 | Common models, protocols, ranking, logging, determinism helpers | M0.T1 | signed off |
 | M1.T2 | TO-219 | Config and prices loader | M1.T1 | signed off |
 | M1.T3 | TO-220 | CSV and JSON artifact writers | M1.T2 | signed off |
-| M1.T4 | TO-221 | Local SQLite cache and `bench cache` commands | M1.T1, M1.T2 | done |
+| M1.T4 | TO-221 | Local SQLite cache and `bench cache` commands | M1.T1, M1.T2 | validated |
 | M1.T5 | TO-222 | Persistent-connection HTTP client (`_post_json`) | M1.T1, M1.T2 | todo |
 | M1.T6 | TO-223 | Cohere embedding and rerank connectors | M1.T4, M1.T5 | todo |
 | M1.T7 | TO-224 | VLM captioner connectors | M1.T4, M1.T5 | todo |
