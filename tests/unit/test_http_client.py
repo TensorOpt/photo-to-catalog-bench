@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import calendar
 import dataclasses
-import http.client
 import email.utils
+import http.client
 import json
 import logging
 import os
