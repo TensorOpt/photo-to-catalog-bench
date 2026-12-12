@@ -39,6 +39,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from benchmark.common.cache import CALL_TYPES
 from benchmark.common.determinism import canonical_json
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import RankedResult
@@ -254,7 +255,6 @@ CALL_KEYS: frozenset[str] = frozenset(
     }
 )
 CALL_PHASES: tuple[str, ...] = ("warmup", "measured", "smoke", "variability", "replay_fill")
-CALL_TYPES: tuple[str, ...] = ("vlm", "embed_text", "embed_image", "rerank", "local_embed")
 
 
 # --- cells ------------------------------------------------------------------------------------

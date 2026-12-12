@@ -17,9 +17,16 @@ from scripts._cache_cli import load_existing_cache, parse_args
 logger = get_logger(__name__)
 
 
+def _non_negative_int(text: str) -> int:
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"must be >= 0, got {value}")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sample", type=int, default=None, help="check N random entries, not all")
+    parser.add_argument("--sample", type=_non_negative_int, default=None, help="check N random entries, not all")
     args = parse_args(parser, argv)
     setup_logging()
     try:
@@ -29,9 +36,6 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         report = verify_cache(cache, sample=args.sample, seed=config.seed)
-    except ValueError as exc:
-        logger.error("%s", exc)
-        return 2
     finally:
         cache.close()
     summary = (

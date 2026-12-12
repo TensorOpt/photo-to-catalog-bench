@@ -47,8 +47,9 @@ logger = get_logger(__name__)
 #: Bump to invalidate every entry (DESIGN.md §5.9).
 CACHE_FORMAT = 1
 
-#: Call types of the namespaces (DESIGN.md §5.9). ``local_embed`` is never proxied.
-CALL_TYPES = ("vlm", "embed_text", "embed_image", "rerank", "local_embed")
+#: Call types of the namespaces (DESIGN.md §5.9); the one home, also used by the call records.
+#: ``local_embed`` is never proxied.
+CALL_TYPES: tuple[str, ...] = ("vlm", "embed_text", "embed_image", "rerank", "local_embed")
 
 #: Per-connection busy timeout in milliseconds (DESIGN.md §5.9).
 BUSY_TIMEOUT_MS = 30000
@@ -353,23 +354,25 @@ def _serve_cached(
     keys = [cache_key(request) for request in requests]
 
     hits: dict[str, dict[str, Any]] = {}
-    if mode in (CacheMode.READ_WRITE, CacheMode.READ_ONLY):
-        hits = cache.get_many(namespace, keys)
-
-    if mode is CacheMode.READ_ONLY:
-        missing = list(dict.fromkeys(key for key in keys if key not in hits))
-        if missing:
-            raise CacheMissError(namespace, missing)
-        return [hits[key]["response"] for key in keys]
-
-    if mode is CacheMode.READ_WRITE:
-        first_miss: dict[str, int] = {}
-        for index, key in enumerate(keys):
-            if key not in hits:
-                first_miss.setdefault(key, index)
-        to_send = list(first_miss.values())
-    else:  # WRITE_ONLY and OFF send every request exactly as given.
-        to_send = list(range(len(requests)))
+    match mode:
+        case CacheMode.READ_ONLY:
+            hits = cache.get_many(namespace, keys)
+            missing = list(dict.fromkeys(key for key in keys if key not in hits))
+            if missing:
+                raise CacheMissError(namespace, missing)
+            return [hits[key]["response"] for key in keys]
+        case CacheMode.READ_WRITE:
+            hits = cache.get_many(namespace, keys)
+            first_miss: dict[str, int] = {}
+            for index, key in enumerate(keys):
+                if key not in hits:
+                    first_miss.setdefault(key, index)
+            to_send = list(first_miss.values())
+        case CacheMode.WRITE_ONLY | CacheMode.OFF:
+            # Every request is sent exactly as given, duplicates included.
+            to_send = list(range(len(requests)))
+        case _:
+            raise ValueError(f"unknown cache mode {mode!r}")
 
     if not to_send:
         return [hits[key]["response"] for key in keys]
@@ -381,7 +384,7 @@ def _serve_cached(
         )
     sent_response = dict(zip(to_send, computed.responses, strict=True))
 
-    if mode is not CacheMode.OFF:
+    if mode is CacheMode.READ_WRITE or mode is CacheMode.WRITE_ONLY:
         batch_id = uuid.uuid4().hex
         cache.set_many(
             namespace,
@@ -426,7 +429,7 @@ class CachingEmbedder(Embedder):
     ) -> None:
         if scope.call_type != "embed_text":
             raise ValueError(f"CachingEmbedder needs an embed_text scope, got {scope.call_type!r}")
-        self._inner, self._cache, self._mode, self._scope = inner, cache, mode, scope
+        self._inner, self._cache, self._mode, self._scope = inner, cache, CacheMode(mode), scope
         self._read_call = read_call
         self.id = inner.id
 
@@ -468,7 +471,7 @@ class CachingRerankClient(RerankClient):
     """Cache one score per (query, document) pair and send only the unscored documents.
 
     With ``pointwise=False`` (``pointwise_cache: false``, DESIGN.md §9.7) the whole request is one
-    entry, keyed with ``top_n`` and the ordered document list, and is never split.
+    entry, keyed with ``top_n`` (the document count, as the connector sends it) and the ordered document list, and is never split.
     """
 
     def __init__(
@@ -479,15 +482,12 @@ class CachingRerankClient(RerankClient):
         mode: CacheMode,
         scope: CacheScope,
         pointwise: bool,
-        top_n: int | None = None,
         read_call: CallReader | None = None,
     ) -> None:
         if scope.call_type != "rerank":
             raise ValueError(f"CachingRerankClient needs a rerank scope, got {scope.call_type!r}")
-        if not pointwise and top_n is None:
-            raise ValueError("top_n is part of the whole-request key; pass it when pointwise is False")
-        self._inner, self._cache, self._mode, self._scope = inner, cache, mode, scope
-        self._pointwise, self._top_n, self._read_call = pointwise, top_n, read_call
+        self._inner, self._cache, self._mode, self._scope = inner, cache, CacheMode(mode), scope
+        self._pointwise, self._read_call = pointwise, read_call
 
     def counters(self) -> dict[str, int]:
         """Delegate the cost counters; cache hits are free."""
@@ -513,7 +513,7 @@ class CachingRerankClient(RerankClient):
 
         whole = [
             self._scope.request(
-                {"query": query, "documents": list(documents)}, {"top_n": self._top_n}
+                {"query": query, "documents": list(documents)}, {"top_n": len(documents)}
             )
         ]
 
@@ -537,11 +537,15 @@ class CachingRerankClient(RerankClient):
 
 @dataclass(frozen=True)
 class VerifyReport:
-    """Outcome of :func:`verify_cache`: entries checked, and the ``(namespace, key)`` that failed."""
+    """Outcome of :func:`verify_cache`: the ``(namespace, key)`` pairs checked and those that failed."""
 
-    checked: int
+    checked_keys: tuple[tuple[str, str], ...]
     mismatched: tuple[tuple[str, str], ...]
     corrupt: tuple[tuple[str, str], ...]
+
+    @property
+    def checked(self) -> int:
+        return len(self.checked_keys)
 
     @property
     def ok(self) -> bool:
@@ -571,4 +575,4 @@ def verify_cache(cache: DiskCache, *, sample: int | None, seed: int) -> VerifyRe
             continue
         if cache_key(entry["request"]) != key:
             mismatched.append((namespace, key))
-    return VerifyReport(len(pairs), tuple(mismatched), tuple(corrupt))
+    return VerifyReport(tuple(pairs), tuple(mismatched), tuple(corrupt))

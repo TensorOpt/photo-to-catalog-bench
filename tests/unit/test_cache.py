@@ -93,6 +93,10 @@ class StubReranker(RerankClient):
         return int.from_bytes(hashlib.sha256(f"{query}|{document}".encode()).digest()[:4], "big") / 2**32
 
 
+def vector_bytes(vector: Sequence[float]) -> bytes:
+    return np.asarray(vector, dtype="<f4").tobytes()
+
+
 def embed_scope(**overrides: Any) -> CacheScope:
     fields: dict[str, Any] = {
         "call_type": "embed_text",
@@ -135,8 +139,7 @@ def make_embedder(
 
 
 def make_reranker(
-    cache: DiskCache, mode: CacheMode, *, pointwise: bool = True, top_n: int | None = None
-) -> tuple[CachingRerankClient, StubReranker]:
+    cache: DiskCache, mode: CacheMode, *, pointwise: bool = True, ) -> tuple[CachingRerankClient, StubReranker]:
     inner = StubReranker()
     return (
         CachingRerankClient(
@@ -145,7 +148,6 @@ def make_reranker(
             mode=mode,
             scope=rerank_scope(),
             pointwise=pointwise,
-            top_n=top_n,
             read_call=lambda: CallMeta(inner.last_usage, "returned-model"),
         ),
         inner,
@@ -319,7 +321,7 @@ def test_entries_persist_across_instances(tmp_path: Path) -> None:
     first.close()
     second = DiskCache(path)
     again, inner = make_embedder(second, CacheMode.READ_ONLY)
-    assert again.embed_queries(["persist"])[0] == vector
+    assert vector_bytes(again.embed_queries(["persist"])[0]) == vector_bytes(vector)
     assert inner.sent == []
     second.close()
 
@@ -373,7 +375,7 @@ def test_miss_and_hit_return_identical_vectors(cache: DiskCache) -> None:
     wrapped, _ = make_embedder(cache, CacheMode.READ_WRITE)
     first = wrapped.embed_queries(["same"])
     second = wrapped.embed_queries(["same"])
-    assert first == second
+    assert vector_bytes(first[0]) == vector_bytes(second[0])
 
 
 def test_query_and_document_do_not_share_entries(cache: DiskCache) -> None:
@@ -388,7 +390,8 @@ def test_read_write_deduplicates_within_a_request(cache: DiskCache) -> None:
     wrapped, inner = make_embedder(cache, CacheMode.READ_WRITE)
     result = wrapped.embed_documents(["a", "a", "b"])
     assert inner.sent == [["a", "b"]]
-    assert result[0] == result[1] and result[0] != result[2]
+    assert vector_bytes(result[0]) == vector_bytes(result[1])
+    assert vector_bytes(result[0]) != vector_bytes(result[2])
     assert {e["batch"]["batch_size"] for e in stored_entries(cache)} == {2}
 
 
@@ -406,7 +409,7 @@ def test_write_only_never_reads_and_replaces_the_entry(cache: DiskCache) -> None
     assert inner.sent == [["a"]]
     assert not np.allclose(vector, [9.0] * 4, rtol=0.0, atol=ABS_TOL)
     stored = cache.get_many("embed_text/embed-v5.0-pro", [key])[key]
-    assert decode_vector(stored["response"]) == vector
+    assert vector_bytes(decode_vector(stored["response"])) == vector_bytes(vector)
 
 
 def test_write_only_sends_duplicates_and_stores_one_entry_per_key(cache: DiskCache) -> None:
@@ -482,6 +485,45 @@ def test_embedder_delegates_id_dim_and_counters(cache: DiskCache) -> None:
 def test_embedder_scope_must_be_embed_text(cache: DiskCache) -> None:
     with pytest.raises(ValueError, match="embed_text"):
         CachingEmbedder(StubEmbedder(), cache, mode=CacheMode.OFF, scope=rerank_scope())
+
+
+def test_unknown_mode_raises_before_the_client_is_called(cache: DiskCache) -> None:
+    inner = StubEmbedder()
+    with pytest.raises(ValueError):
+        CachingEmbedder(inner, cache, mode="bogus", scope=embed_scope())  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        CachingRerankClient(StubReranker(), cache, mode="bogus", scope=rerank_scope(), pointwise=True)  # type: ignore[arg-type]
+    assert inner.sent == []
+
+
+def test_plain_string_mode_is_coerced(cache: DiskCache) -> None:
+    inner = StubEmbedder()
+    wrapped = CachingEmbedder(inner, cache, mode="read_only", scope=embed_scope())  # type: ignore[arg-type]
+    with pytest.raises(CacheMissError):
+        wrapped.embed_queries(["a"])
+    assert inner.sent == [] and raw_rows(cache) == []
+
+
+def test_serve_cached_rejects_an_unknown_mode(cache: DiskCache) -> None:
+    from benchmark.common.cache import Computed, _serve_cached
+
+    def compute(indexes: list[int]) -> Computed:
+        raise AssertionError("must not be called")
+
+    with pytest.raises(ValueError, match="unknown cache mode"):
+        _serve_cached(cache, "bogus", "ns", [{"a": 1}], compute)  # type: ignore[arg-type]
+
+
+def test_lookups_are_chunked_at_500_keys_and_a_batch_write_is_one_transaction(cache: DiskCache) -> None:
+    statements: list[str] = []
+    cache._conn.set_trace_callback(statements.append)
+    entries = {f"{i:05d}": {"request": {}, "response": i} for i in range(1200)}
+    cache.set_many("ns", entries)
+    assert sum(1 for q in statements if q.upper().startswith("COMMIT")) == 1
+    assert sum(1 for q in statements if q.upper().startswith("BEGIN")) == 1
+    statements.clear()
+    assert len(cache.get_many("ns", list(entries))) == 1200
+    assert sum(1 for q in statements if q.upper().startswith("SELECT")) == 3  # 500 + 500 + 200
 
 
 # --- batch records -----------------------------------------------------------------------------
@@ -577,7 +619,7 @@ def test_pointwise_key_has_query_document_and_max_tokens_but_not_top_n(cache: Di
 
 
 def test_whole_request_fallback_is_one_entry_and_never_split(cache: DiskCache) -> None:
-    wrapped, inner = make_reranker(cache, CacheMode.READ_WRITE, pointwise=False, top_n=100)
+    wrapped, inner = make_reranker(cache, CacheMode.READ_WRITE, pointwise=False)
     wrapped.rerank_scores("sofa", ["a", "b", "c"])
     assert len(raw_rows(cache)) == 1
     inner.sent.clear()
@@ -591,27 +633,22 @@ def test_whole_request_fallback_is_one_entry_and_never_split(cache: DiskCache) -
     assert first["batch"]["batch_size"] == 3 and second["batch"]["batch_size"] == 4
     assert first["usage"] == first["batch"]["usage"] == {"input_tokens": 21}
     assert first["model_id_returned"] == "returned-model"
-    assert first["request"]["params"]["top_n"] == 100
+    assert first["request"]["params"]["top_n"] == 3
     assert first["request"]["inputs"]["documents"] == ["a", "b", "c"]
 
 
-def test_whole_request_key_depends_on_top_n_and_document_order(cache: DiskCache) -> None:
-    first, _ = make_reranker(cache, CacheMode.READ_WRITE, pointwise=False, top_n=100)
-    first.rerank_scores("q", ["a", "b"])
-    second, inner = make_reranker(cache, CacheMode.READ_WRITE, pointwise=False, top_n=50)
-    second.rerank_scores("q", ["a", "b"])
-    assert len(inner.sent) == 1
-    first.rerank_scores("q", ["b", "a"])
-    assert len(raw_rows(cache)) == 3
-
-
-def test_whole_request_needs_top_n(cache: DiskCache) -> None:
-    with pytest.raises(ValueError, match="top_n"):
-        make_reranker(cache, CacheMode.READ_WRITE, pointwise=False)
+def test_whole_request_key_depends_on_document_list_and_order(cache: DiskCache) -> None:
+    wrapped, inner = make_reranker(cache, CacheMode.READ_WRITE, pointwise=False)
+    wrapped.rerank_scores("q", ["a", "b"])
+    wrapped.rerank_scores("q", ["b", "a"])
+    wrapped.rerank_scores("q", ["a", "b", "c"])
+    assert len(inner.sent) == 3 and len(raw_rows(cache)) == 3
+    tops = sorted(e["request"]["params"]["top_n"] for e in stored_entries(cache))
+    assert tops == [2, 2, 3]  # top_n is the document count the connector sends
 
 
 def test_whole_request_read_only_miss_raises(cache: DiskCache) -> None:
-    wrapped, inner = make_reranker(cache, CacheMode.READ_ONLY, pointwise=False, top_n=100)
+    wrapped, inner = make_reranker(cache, CacheMode.READ_ONLY, pointwise=False)
     with pytest.raises(CacheMissError):
         wrapped.rerank_scores("q", ["a"])
     assert inner.sent == []
@@ -628,7 +665,7 @@ def test_rerank_read_only_miss_lists_the_missing_pairs(cache: DiskCache) -> None
 
 @pytest.mark.parametrize("pointwise", [True, False])
 def test_failed_or_misaligned_rerank_stores_nothing(cache: DiskCache, pointwise: bool) -> None:
-    wrapped, inner = make_reranker(cache, CacheMode.WRITE_ONLY, pointwise=pointwise, top_n=10)
+    wrapped, inner = make_reranker(cache, CacheMode.WRITE_ONLY, pointwise=pointwise)
     inner.fail = True
     with pytest.raises(RuntimeError):
         wrapped.rerank_scores("q", ["a", "b"])
@@ -697,6 +734,16 @@ def test_verify_sample_is_deterministic_and_bounded(cache: DiskCache) -> None:
     assert verify_cache(cache, sample=0, seed=3).checked == 0
     with pytest.raises(ValueError):
         verify_cache(cache, sample=-1, seed=3)
+
+
+def test_verify_sample_is_the_derive_rng_draw_over_the_sorted_pairs(cache: DiskCache) -> None:
+    from benchmark.common.determinism import derive_rng
+
+    populate(cache, 20)
+    pairs = sorted((ns, key) for ns, key, _ in raw_rows(cache))
+    drawn = derive_rng(11, "cache_verify_sample").choice(len(pairs), size=5, replace=False)
+    expected = tuple(pairs[i] for i in sorted(drawn.tolist()))
+    assert verify_cache(cache, sample=5, seed=11).checked_keys == expected
 
 
 def test_verify_sample_can_find_a_single_bad_entry_when_sampling_everything(cache: DiskCache) -> None:
@@ -789,7 +836,8 @@ def test_verify_command_exit_codes(
     assert cache_verify.main(["--config", str(config_path)]) == 0
     assert cache_verify.main(["--config", str(config_path), "--sample", "2"]) == 0
     assert "Checked 2 entries" in capsys.readouterr().out
-    assert cache_verify.main(["--config", str(config_path), "--sample", "-1"]) == 2
+    with pytest.raises(SystemExit):
+        cache_verify.main(["--config", str(config_path), "--sample", "-1"])
 
     conn = sqlite3.connect(cache_path)
     (namespace, key, value) = conn.execute("SELECT namespace, key, value FROM cache LIMIT 1").fetchone()
