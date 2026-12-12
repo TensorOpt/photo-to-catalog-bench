@@ -14,6 +14,7 @@ import pytest
 
 _COMMON_MODULES = (
     "benchmark.common",
+    "benchmark.common.cache",
     "benchmark.common.determinism",
     "benchmark.common.logging_setup",
     "benchmark.common.models",

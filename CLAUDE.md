@@ -24,7 +24,7 @@ photo-to-catalog-bench measures how well three ways of finding a catalog product
 
 Delete each line below once it stops being true, and this section when it is empty.
 
-- Only the package skeleton exists; none of the `bench` commands is implemented, and the `eval` environment has no scripts yet. List each script under Commands when its task adds it.
+- Only the package skeleton and the `bench cache` commands exist; the other `bench` commands are not implemented. List each script under Commands when its task adds it.
 - The section 2 checks have not run and `docs/data-notes.md` doesn't exist. Pipeline code that depends on unconfirmed data or API facts waits until they pass (`DESIGN.md` section 2).
 
 ## Workflow
@@ -99,6 +99,7 @@ Requires Python 3.11 or later and hatch (`pipx install hatch`, or `pip install -
 - Lint: `hatch run dev:lint .`
 - Type check: `hatch run dev:typecheck`
 - Pipeline: each logical command of `DESIGN.md` section 9.3 (`bench data fetch`, `bench data prepare`, `bench verify ...`, `bench index build`, `bench run`, `bench replay`, `bench analyze`, `bench report`, `bench cache ...`) is a module under `scripts/`, run as `hatch run eval:<script> [args]`. Run order is in section 9.5.
+- Cache commands (`DESIGN.md` section 5.9): `hatch run eval:cache-stats`, `hatch run eval:cache-purge --namespace <ns>` (deletes paid-for entries; see Guardrails) and `hatch run eval:cache-verify [--sample N]`. Each takes `--config` (default `config.yaml`) and reads `paths.cache_file`.
 
 API keys come from the environment: `COHERE_API_KEY` (embedding and rerank) and `VLM_API_KEY` (the pinned VLM).
 

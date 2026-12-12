@@ -37,6 +37,9 @@ packages = ["benchmark"]
 dependencies = []
 
 [tool.hatch.envs.eval.scripts]
+cache-stats = "python -m scripts.cache_stats {args}"
+cache-purge = "python -m scripts.cache_purge {args}"
+cache-verify = "python -m scripts.cache_verify {args}"
 
 # dev environment: tests, lint, type check (run by CI).
 [tool.hatch.envs.dev]
