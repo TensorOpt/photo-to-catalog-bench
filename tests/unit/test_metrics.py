@@ -174,3 +174,10 @@ def test_metrics_row_error_names_variant_and_query() -> None:
 
 def test_ranking_depth_is_the_config_constant() -> None:
     assert RANKING_DEPTH == 100
+
+
+def test_metrics_row_relevant_at_rank_50_pins_the_100_depth() -> None:
+    row = metrics_row("A", "q1", [*_filler(49), "g", "h"], {"g"})
+    assert (row["hit@1"], row["hit@5"], row["hit@100"]) == (0, 0, 1)
+    assert _close(row["mrr@100"], 1 / 50)
+    assert row["first_relevant_rank"] == 50
