@@ -7,7 +7,9 @@ asserted on an injected ``sleep`` and clock, so nothing sleeps for real beyond f
 
 from __future__ import annotations
 
+import calendar
 import dataclasses
+import http.client
 import email.utils
 import json
 import logging
@@ -250,6 +252,7 @@ class Harness:
         self.scheme = scheme
         self._tls_getter = tls_getter
         self.sleeps: list[float] = []
+        self.perf_offset_ns = 0  # injected time added to the real perf counter
         self.clock = Clock()
         self.wall_now = 1_700_000_000.0
         self._servers: list[StubServer] = []
@@ -261,6 +264,17 @@ class Harness:
         self._servers.append(server)
         return server
 
+    def _sleep(self, seconds: float) -> None:
+        """Record the wait and advance the injected perf clock instead of sleeping."""
+        self.sleeps.append(seconds)
+        self.advance_perf_ms(seconds * 1000.0)
+
+    def advance_perf_ms(self, milliseconds: float) -> None:
+        self.perf_offset_ns += int(milliseconds * 1e6)
+
+    def perf_ns(self) -> int:
+        return time.perf_counter_ns() + self.perf_offset_ns
+
     def client(self, **config_changes: Any) -> HttpClient:
         config = dataclasses.replace(BASE_CONFIG, **config_changes)
         context = self._tls_getter().client_context if self.scheme == "https" else None
@@ -268,9 +282,10 @@ class Harness:
             config,
             rng=derive_rng(7, "http_backoff"),
             ssl_context=context,
-            sleep=self.sleeps.append,
+            sleep=self._sleep,
             monotonic=self.clock,
             wall_clock=lambda: self.wall_now,
+            perf_counter_ns=self.perf_ns,
         )
         self._clients.append(client)
         return client
@@ -724,6 +739,52 @@ def test_retry_after_on_503_is_honoured(plain: Harness) -> None:
     assert plain.sleeps == [pytest.approx(2.0, abs=SLEEP_ABS_TOL)]
 
 
+def _slow_connect(monkeypatch: pytest.MonkeyPatch, h: Harness, *, advance_ms: float, fail_first: bool) -> None:
+    """Make every ``connect()`` take ``advance_ms`` of injected time; the first one may time out."""
+    original = http.client.HTTPConnection.connect
+    calls = {"n": 0}
+
+    def connect(self: http.client.HTTPConnection) -> None:
+        calls["n"] += 1
+        h.advance_perf_ms(advance_ms)
+        if fail_first and calls["n"] == 1:
+            raise TimeoutError("connect timed out")
+        original(self)
+
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", connect)
+
+
+def test_a_timed_out_connect_counts_in_the_failed_attempt_and_the_call(
+    plain: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect_ms = 2000.0
+    _slow_connect(monkeypatch, plain, advance_ms=connect_ms, fail_first=True)
+    server = plain.server(ok_handler)
+    _, record = post(plain.client(), server)
+    assert record.attempts == 2
+    first = record.failed_attempts[0]
+    assert first.error_code == "timeout" and first.status is None
+    assert first.ms >= connect_ms
+    assert record.ms_incl_retries >= connect_ms + connect_ms + plain.sleeps[0] * 1000.0  # both connects, backoff
+    assert record.ms is not None and record.ms < connect_ms  # the successful attempt's own timed region
+
+
+def test_reconnect_before_a_retry_is_in_ms_incl_retries_but_not_in_ms(
+    plain: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect_ms = 1500.0
+    _slow_connect(monkeypatch, plain, advance_ms=connect_ms, fail_first=False)
+    # 503 with Connection: close evicts the connection, so the retry must connect again.
+    server = plain.server(lambda r: Reply(status=503, headers={"Connection": "close"}) if r.conn_id == 0 else Reply())
+    _, record = post(plain.client(), server)
+    backoff_ms = plain.sleeps[0] * 1000.0
+    assert record.attempts == 2
+    # Only the second connect counts: the one before the first attempt is excluded, as for ms.
+    assert connect_ms + backoff_ms <= record.ms_incl_retries < 2 * connect_ms + backoff_ms
+    assert record.failed_attempts[0].ms < connect_ms  # first attempt: connect excluded
+    assert record.ms is not None and record.ms < connect_ms  # successful attempt: connect excluded
+
+
 def test_backoff_doubles_with_jitter_and_stops_after_max_retries(plain: Harness) -> None:
     server = plain.server(lambda _r: Reply(status=503, body=b"down"))
     client = plain.client()
@@ -852,6 +913,12 @@ def test_retry_delay_parses_an_http_date() -> None:
     assert _delay(email.utils.formatdate(now + 7200.0, usegmt=True), now=now) is None
     past = _delay(email.utils.formatdate(now - 100.0, usegmt=True), now=now)
     assert past is not None and abs(past) < TIME_ABS_TOL
+
+
+def test_retry_delay_asctime_date_is_read_as_utc() -> None:
+    now = float(calendar.timegm((1994, 11, 6, 8, 49, 37)))
+    delay = _delay("Sun Nov  6 08:49:42 1994", now=now)  # asctime format carries no zone
+    assert delay is not None and abs(delay - 5.0) < TIME_ABS_TOL
 
 
 def test_retry_delay_unparseable_retry_after_falls_back_to_backoff(caplog: pytest.LogCaptureFixture) -> None:
@@ -1021,6 +1088,29 @@ def test_download_failure_leaves_only_the_part_file(plain: Harness, tmp_path: Pa
     assert info.value.error_code == "connection"
     assert not dest.exists()
     assert (tmp_path / "obj.bin.part").stat().st_size >= cut
+
+
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="/dev/full is needed to fail a write")
+def test_download_local_write_error_propagates_without_retry(plain: Harness, tmp_path: Path) -> None:
+    server = plain.server(lambda _r: Reply(body=BLOB))
+    dest = tmp_path / "obj.bin"
+    (tmp_path / "obj.bin.part").symlink_to("/dev/full")  # every write fails with ENOSPC
+    client = plain.client()
+    with pytest.raises(OSError) as info:
+        client.download(server.url("/obj"), dest, expected_size=len(BLOB), timeout_s=TIMEOUT_S)
+    assert not isinstance(info.value, ProviderError)
+    assert len(server.requests) == 1 and plain.sleeps == []
+    assert not dest.exists()
+
+
+def test_download_mid_stream_timeout_has_no_status(plain: Harness, tmp_path: Path) -> None:
+    short_timeout_s = 0.3
+    server = plain.server(lambda _r: Reply(body=BLOB[:1000], content_length=len(BLOB)))  # then silence
+    client = plain.client(max_retries=0)
+    with pytest.raises(ProviderError) as info:
+        client.download(server.url("/obj"), tmp_path / "obj.bin", expected_size=len(BLOB), timeout_s=short_timeout_s)
+    assert info.value.error_code == "timeout" and info.value.status is None
+    assert not (tmp_path / "obj.bin").exists()
 
 
 def test_download_http_errors_follow_the_retry_policy(plain: Harness, tmp_path: Path) -> None:

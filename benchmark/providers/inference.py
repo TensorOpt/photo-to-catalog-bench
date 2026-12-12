@@ -37,7 +37,8 @@ import selectors
 import ssl
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -144,6 +145,8 @@ def _retry_after_seconds(value: str, wall_clock: Callable[[], float]) -> float |
         when = email.utils.parsedate_to_datetime(text)
     except (TypeError, ValueError):
         return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)  # asctime format and "-0000" carry no zone: HTTP dates are UTC
     return max(0.0, when.timestamp() - wall_clock())
 
 
@@ -196,14 +199,26 @@ class _Pooled:
 class _Exchange:
     """State of one attempt's request and response, readable even when the attempt raised."""
 
+    perf: Callable[[], int]
+    attempt_start_ns: int = field(init=False)  # before any connect of this attempt
     started_ns: int | None = None  # None while the timer has not started (connect failed)
     reused: bool | None = None  # whether the connection came from the pool; set on first checkout
     stale_reconnects: int = 0
 
-    def elapsed_ms(self) -> float:
-        if self.started_ns is None:
-            return 0.0
-        return (time.perf_counter_ns() - self.started_ns) / 1e6
+    def __post_init__(self) -> None:
+        self.attempt_start_ns = self.perf()
+
+    def success_ms(self, end_ns: int) -> float:
+        """The timed region: request and response on an open connection (the connect is outside)."""
+        assert self.started_ns is not None
+        return (end_ns - self.started_ns) / 1e6
+
+    def failed_ms(self, end_ns: int, *, first_attempt: bool) -> float:
+        """A failed attempt's whole wall time (DESIGN.md §5.6): a connect that failed, or that a
+        retry made, is included; only the connect before the first attempt's timer is not."""
+        if self.started_ns is None or not first_attempt:
+            return (end_ns - self.attempt_start_ns) / 1e6
+        return (end_ns - self.started_ns) / 1e6
 
 
 def _is_healthy(conn: http.client.HTTPConnection) -> bool:
@@ -255,6 +270,7 @@ class HttpClient:
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
+        perf_counter_ns: Callable[[], int] = time.perf_counter_ns,
     ) -> None:
         self._config = config
         self._rng = rng
@@ -262,6 +278,7 @@ class HttpClient:
         self._sleep = sleep
         self._monotonic = monotonic
         self._wall_clock = wall_clock
+        self._perf = perf_counter_ns
         self._pool: dict[_Target, _Pooled] = {}
 
     def close(self) -> None:
@@ -348,7 +365,7 @@ class HttpClient:
             pooled, reused = self._checkout(target, timeout_s)
             if exchange.reused is None:
                 exchange.reused = reused
-            exchange.started_ns = time.perf_counter_ns()
+            exchange.started_ns = self._perf()
             try:
                 pooled.conn.request(method, path, body=body, headers=dict(headers))
                 return pooled.conn.getresponse()
@@ -430,26 +447,25 @@ class HttpClient:
         if via_proxy:
             request_headers["Cache-Control"] = "no-cache"
         failed: list[FailedAttempt] = []
-        total_ms = 0.0
+        call_start_ns: int | None = None  # start of the first attempt's timed region
         stale_total = 0
         max_attempts = self._config.max_retries + 1
         for attempt in range(1, max_attempts + 1):
             if rate_limiter is not None:
                 rate_limiter.acquire()
-            exchange = _Exchange()
+            exchange = _Exchange(self._perf)
             status: int | None = None
             error_code: str
             body_text = ""
             retry_after: str | None = None
             cache_status: str | None = None
             parsed: dict[str, Any] | None = None
-            ms = 0.0
             try:
                 response = self._send(exchange, target, "POST", path, request_headers, data, timeout_s)
                 status = response.status
                 ok = 200 <= status < 300
                 raw = response.read() if ok else response.read(_MAX_ERROR_BODY + 1)
-                ms = exchange.elapsed_ms()
+                end_ns = self._perf()
                 if not ok and len(raw) > _MAX_ERROR_BODY:
                     raw = raw[:_MAX_ERROR_BODY]
                     self._evict(target)  # the rest of the body is unread
@@ -466,14 +482,18 @@ class HttpClient:
             except (OSError, http.client.HTTPException) as exc:
                 # TimeoutError is an OSError; IncompleteRead and BadStatusLine are HTTPExceptions.
                 self._evict(target)
-                ms = exchange.elapsed_ms()
+                end_ns = self._perf()
                 status = None  # no complete response, whatever status line arrived first
                 error_code = _error_code_of(exc)
                 body_text = str(exc) or type(exc).__name__
             stale_total += exchange.stale_reconnects
+            if call_start_ns is None:
+                # A connect that failed on the first attempt is part of the call; a successful one is not.
+                call_start_ns = exchange.attempt_start_ns if exchange.started_ns is None else exchange.started_ns
+            total_ms = (end_ns - call_start_ns) / 1e6
             if error_code == "":
-                assert parsed is not None
-                total_ms += ms
+                assert parsed is not None and exchange.started_ns is not None
+                ms = exchange.success_ms(end_ns)
                 record = CallRecord(
                     attempts=attempt,
                     failed_attempts=tuple(failed),
@@ -486,8 +506,8 @@ class HttpClient:
                     cache_status=cache_status,
                 )
                 return JsonResponse(parsed, record)
+            ms = exchange.failed_ms(end_ns, first_attempt=attempt == 1)
             failed.append(FailedAttempt(attempt, error_code, status, ms))
-            total_ms += ms
             retryable = error_code in ("timeout", "connection") or (
                 status is not None and self._retryable_status(status)
             )
@@ -512,7 +532,6 @@ class HttpClient:
                 provider, error_code, attempt, max_attempts, delay, body_text[:200],
             )
             self._sleep(delay)
-            total_ms += delay * 1000.0
         raise AssertionError("unreachable: the loop returns or raises on its last attempt")
 
     @staticmethod
@@ -560,20 +579,17 @@ class HttpClient:
             request_headers = dict(headers or {})
             if offset > 0:
                 request_headers["Range"] = f"bytes={offset}-"
-            exchange = _Exchange()
+            exchange = _Exchange(self._perf)
             status: int | None = None
             error_code = ""
             detail = ""
             retry_after: str | None = None
+            streaming: http.client.HTTPResponse | None = None
             try:
                 response = self._send(exchange, target, "GET", path, request_headers, None, timeout_s)
                 status = response.status
                 if status in (200, 206):
-                    error_code, detail = self._stream_to_part(response, part, offset, status, expected_size)
-                    if error_code == "":
-                        self._finish(target, response)
-                    else:
-                        self._evict(target)  # a short or unread stream: the connection is out of step
+                    streaming = response  # streamed below, outside this network-only try
                 elif status == 416 and offset > 0 and not restarted:
                     response.read(_MAX_ERROR_BODY)
                     self._finish(target, response)
@@ -593,6 +609,21 @@ class HttpClient:
             except (OSError, http.client.HTTPException) as exc:
                 self._evict(target)
                 error_code, detail = _error_code_of(exc), str(exc) or type(exc).__name__
+                status = None
+            if streaming is not None:
+                try:
+                    error_code, detail = self._stream_to_part(streaming, part, offset, status, expected_size)
+                except BaseException:
+                    # A local file error propagates unchanged; the body is unread, so the
+                    # connection cannot serve another request.
+                    self._evict(target)
+                    raise
+                if error_code == "":
+                    self._finish(target, streaming)
+                else:
+                    self._evict(target)  # a short or unread stream: the connection is out of step
+                if error_code in ("timeout", "connection"):
+                    status = None  # no complete response
             if error_code == "":
                 os.replace(part, dest)
                 return
@@ -613,7 +644,7 @@ class HttpClient:
 
     @staticmethod
     def _stream_to_part(
-        response: http.client.HTTPResponse, part: Path, offset: int, status: int, expected_size: int
+        response: http.client.HTTPResponse, part: Path, offset: int, status: int | None, expected_size: int
     ) -> tuple[str, str]:
         """Write the response body to ``part``; return ``("", "")`` on success, else an error code
         (``short_stream`` when the stream ended before ``expected_size``) and a detail text."""
@@ -625,9 +656,12 @@ class HttpClient:
         else:
             mode = "wb"
         written = offset if status == 206 else 0
-        with part.open(mode) as out:
+        with part.open(mode) as out:  # file errors propagate: they are not network errors
             while True:
-                chunk = response.read(_DOWNLOAD_CHUNK)  # b"" at an early end, without an exception
+                try:
+                    chunk = response.read(_DOWNLOAD_CHUNK)  # b"" at an early end, without an exception
+                except (OSError, http.client.HTTPException) as exc:
+                    return _error_code_of(exc), str(exc) or type(exc).__name__
                 if not chunk:
                     break
                 out.write(chunk)
