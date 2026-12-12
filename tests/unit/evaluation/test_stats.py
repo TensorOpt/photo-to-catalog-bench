@@ -674,7 +674,8 @@ def test_mean_ci_matches_direct_default_rng_computation() -> None:
     idx = np.random.default_rng(SEED).integers(0, array.size, size=(boot_b, array.size))
     expected = np.percentile(array[idx].mean(axis=1), [2.5, 97.5])
     assert math.isclose(ci.estimate, float(array.mean()), abs_tol=VALUE_ABS_TOL)
-    assert np.array_equal([ci.ci_lo, ci.ci_high], expected)
+    # tail = (1 - 0.95) / 2 * 100 is not exactly 2.5, so compare to a tolerance, not bits
+    assert np.allclose([ci.ci_lo, ci.ci_high], expected, rtol=0.0, atol=VALUE_ABS_TOL)
 
 
 def test_mean_ci_is_deterministic_and_constant_input_has_zero_width() -> None:
