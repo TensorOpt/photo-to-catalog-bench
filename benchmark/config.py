@@ -782,6 +782,11 @@ def _parse_http(b: _Block) -> HttpConfig:
         backoff_cap_s=b.take("backoff_cap_s", _float(gt=0)),
         index_rate_limit_rps=b.take("index_rate_limit_rps", _nullable(_float(gt=0))),
     )
+    if cfg.backoff_cap_s < cfg.backoff_base_s:
+        raise _fail(
+            b.child_path("backoff_cap_s"),
+            f"must be at least backoff_base_s ({cfg.backoff_base_s}), got {cfg.backoff_cap_s}",
+        )
     b.done()
     return cfg
 
@@ -826,6 +831,13 @@ def _parse_family(b: _Block) -> Family:
         metrics=b.take("metrics", _metrics),
         contrasts=b.take("contrasts", _contrasts),
     )
+    # A duplicate or empty entry silently changes the Holm family size (DESIGN.md §6.5).
+    if not cfg.contrasts:
+        raise _fail(b.child_path("contrasts"), "expected a non-empty list of contrasts")
+    if len(set(cfg.contrasts)) != len(cfg.contrasts):
+        raise _fail(b.child_path("contrasts"), "duplicate contrast pair")
+    if len(set(cfg.metrics)) != len(cfg.metrics):
+        raise _fail(b.child_path("metrics"), "duplicate metric")
     b.done()
     return cfg
 
@@ -927,7 +939,7 @@ def load_config(path: str | Path) -> Config:
     )
     variants_block.done()
     config = Config(
-        seed=root.take("seed", _int()),
+        seed=root.take("seed", _int(ge=0)),
         paths=_parse_paths(root.block("paths")),
         dataset=_parse_dataset(root.block("dataset")),
         defaults=_parse_defaults(root.block("defaults")),
@@ -998,18 +1010,20 @@ def require_prices(
     prices: Prices,
     *,
     model_ids: Iterable[str],
-    generative_model_ids: Iterable[str] = (),
+    generative_model_ids: Iterable[str],
     image_input_for: Iterable[str] = (),
     gpu: bool = False,
 ) -> None:
     """``ConfigError`` listing every missing or null price entry the caller needs (DESIGN.md §9.6).
 
-    Each model ID needs ``unit`` and ``input``; a generative model priced ``per_1m_tokens`` also
-    needs ``output``; each ID in ``image_input_for`` needs ``image_input``; ``gpu`` asks for
-    ``gpu.type`` and ``gpu.price_per_hour``.
+    Each model ID in ``model_ids`` or ``generative_model_ids`` needs ``unit`` and ``input``. A
+    generative model also needs ``output`` when its unit is ``per_1m_tokens`` or null (null
+    could still turn out to be ``per_1m_tokens``); ``per_1k_search_units`` needs ``input``
+    only. Each ID in ``image_input_for`` needs ``image_input``; ``gpu`` asks for ``gpu.type``
+    and ``gpu.price_per_hour``. Pass ``generative_model_ids=()`` when no model generates text.
     """
     generative = set(generative_model_ids)
-    ids = list(dict.fromkeys(model_ids))
+    ids = list(dict.fromkeys([*model_ids, *sorted(generative)]))
     image_ids = list(dict.fromkeys(image_input_for))
     missing: list[str] = []
     for model_id in dict.fromkeys([*ids, *image_ids]):
@@ -1022,8 +1036,12 @@ def require_prices(
                 missing.append(f"models.{model_id}.unit")
             if entry.input is None:
                 missing.append(f"models.{model_id}.input")
-            if model_id in generative and entry.unit == "per_1m_tokens" and entry.output is None:
-                missing.append(f"models.{model_id}.output")
+            if model_id in generative:
+                if entry.unit in ("per_1m_tokens", None):
+                    if entry.output is None:
+                        missing.append(f"models.{model_id}.output")
+                elif entry.unit != "per_1k_search_units":
+                    raise ValueError(f"impossible price unit {entry.unit!r} for {model_id}")
         if model_id in image_ids and entry.image_input is None:
             missing.append(f"models.{model_id}.image_input")
     if gpu:

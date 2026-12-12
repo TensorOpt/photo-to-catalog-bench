@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from benchmark.config import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_YAML = REPO_ROOT / "config.yaml"
 PRICES_YAML = REPO_ROOT / "prices.yaml"
+ABS_TOL = 1e-6
 SECRET_ENV_VARS = ("COHERE_API_KEY", "VLM_API_KEY")
 
 
@@ -76,6 +78,35 @@ def _load_prices(tmp_path: Path, raw: dict[str, Any]) -> Prices:
     return load_prices(_write(tmp_path, raw, "prices.yaml"))
 
 
+def test_negative_seed_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="seed"):
+        _load(tmp_path, _set(_raw_config(), "seed", -1))
+    assert _load(tmp_path, _set(_raw_config(), "seed", 0)).seed == 0
+
+
+@pytest.mark.parametrize("key", ["metrics", "contrasts"])
+def test_family_entries_must_be_non_empty(tmp_path: Path, key: str) -> None:
+    raw = _set(_raw_config(), f"stats.families.secondary.{key}", [])
+    with pytest.raises(ConfigError, match=rf"stats\.families\.secondary\.{key}"):
+        _load(tmp_path, raw)
+
+
+def test_family_duplicates_rejected(tmp_path: Path) -> None:
+    raw = _set(_raw_config(), "stats.families.primary.contrasts", [["B", "A"], ["B", "A"]])
+    with pytest.raises(ConfigError, match=r"stats\.families\.primary\.contrasts.*duplicate"):
+        _load(tmp_path, raw)
+    raw = _set(_raw_config(), "stats.families.primary.metrics", ["hit@5", "hit@5"])
+    with pytest.raises(ConfigError, match=r"stats\.families\.primary\.metrics.*duplicate"):
+        _load(tmp_path, raw)
+
+
+def test_backoff_cap_below_base_rejected(tmp_path: Path) -> None:
+    raw = _set(_raw_config(), "http.backoff_cap_s", 0.5)
+    with pytest.raises(ConfigError, match=r"http\.backoff_cap_s"):
+        _load(tmp_path, raw)
+    _load(tmp_path, _set(_raw_config(), "http.backoff_cap_s", 1))  # equal to base is fine
+
+
 # --- shipped files ---------------------------------------------------------------------------
 
 
@@ -88,7 +119,7 @@ def test_shipped_config_loads_without_env(tmp_path: Path) -> None:
     assert config.models.embed.api_key == Secret("COHERE_API_KEY")
     assert config.models.embed.output_dimension is None
     assert config.models.vlm.provider == PIN_BEFORE_RUN
-    assert config.models.vlm.temperature == 0
+    assert math.isclose(config.models.vlm.temperature, 0.0, abs_tol=ABS_TOL)
     assert config.models.vlm.extra_params == {}
     assert config.dataset.spin.max_queries == 1000
     assert config.stats.families.primary.contrasts == (("B", "A"), ("C", "A"))
@@ -98,7 +129,7 @@ def test_shipped_config_loads_without_env(tmp_path: Path) -> None:
     assert config.variants.b_dinov2.revision is None
     assert config.variants.a_large.vlm is None
     assert config.proxy.layer is None
-    assert config.http.timeout_s.vlm == 60
+    assert math.isclose(config.http.timeout_s.vlm, 60.0, abs_tol=ABS_TOL)
 
 
 def test_shipped_prices_load() -> None:
@@ -112,7 +143,8 @@ def test_shipped_prices_load() -> None:
     }
     embed = prices.models["embed-v5.0-pro"]
     assert embed.unit == "per_1m_tokens"
-    assert embed.input == pytest.approx(0.12)
+    assert embed.input is not None
+    assert math.isclose(embed.input, 0.12, abs_tol=ABS_TOL)
     assert embed.image_input is None
     assert embed.looked_up == "2026-12-11"
     assert prices.models["rerank-v5.0-pro"].unit is None
@@ -454,7 +486,8 @@ def test_a_large_inherits_unset_fields(tmp_path: Path) -> None:
     assert large.provider == vlm.provider
     assert large.base_url == vlm.base_url
     assert large.api_key == vlm.api_key
-    assert large.temperature == pytest.approx(0.2)
+    assert large.temperature is not None
+    assert math.isclose(large.temperature, 0.2, abs_tol=ABS_TOL)
     assert large.max_tokens_field == vlm.max_tokens_field
     assert large.extra_params == {"seed": 7}
     assert large.prompt_file == vlm.prompt_file
@@ -638,11 +671,13 @@ def test_require_prices_lists_every_missing_key_in_one_message() -> None:
 
 def test_require_prices_only_checks_what_is_asked() -> None:
     prices = load_prices(PRICES_YAML)
-    require_prices(prices, model_ids=["embed-v5.0-pro"])  # no image_input, no gpu needed
+    require_prices(prices, model_ids=["embed-v5.0-pro"], generative_model_ids=[])  # no image_input, no gpu needed
     with pytest.raises(ConfigError, match="image_input"):
-        require_prices(prices, model_ids=["embed-v5.0-pro"], image_input_for=["embed-v5.0-pro"])
+        require_prices(
+            prices, model_ids=["embed-v5.0-pro"], generative_model_ids=[], image_input_for=["embed-v5.0-pro"]
+        )
     with pytest.raises(ConfigError, match=r"gpu\.type"):
-        require_prices(prices, model_ids=[], gpu=True)
+        require_prices(prices, model_ids=[], generative_model_ids=[], gpu=True)
     # generative output is required only for the listed generative models
     with pytest.raises(ConfigError, match="output"):
         require_prices(prices, model_ids=[PIN_BEFORE_RUN], generative_model_ids=[PIN_BEFORE_RUN])
@@ -661,7 +696,40 @@ def test_require_prices_output_needed_only_for_per_1m_tokens_generative(tmp_path
     require_prices(prices, model_ids=["rerank-v5.0-pro"], generative_model_ids=["rerank-v5.0-pro"])
     with pytest.raises(ConfigError, match=r"models\.gen\.output"):
         require_prices(prices, model_ids=["gen"], generative_model_ids=["gen"])
-    require_prices(prices, model_ids=["gen"])
+    require_prices(prices, model_ids=["gen"], generative_model_ids=[])
+
+
+def test_require_prices_null_unit_generative_lists_unit_input_and_output(tmp_path: Path) -> None:
+    raw = _raw_prices()
+    raw["models"]["gen"] = {
+        "unit": None,
+        "input": None,
+        "output": None,
+        "source": None,
+        "looked_up": None,
+    }
+    prices = _load_prices(tmp_path, raw)
+    with pytest.raises(ConfigError) as exc:
+        require_prices(prices, model_ids=["gen"], generative_model_ids=["gen"])
+    for key in ("unit", "input", "output"):
+        assert f"models.gen.{key}" in str(exc.value)
+
+
+def test_require_prices_is_keyword_only_and_requires_generative_ids() -> None:
+    prices = load_prices(PRICES_YAML)
+    with pytest.raises(TypeError):
+        require_prices(prices, model_ids=["embed-v5.0-pro"])  # type: ignore[call-arg]
+
+
+def test_require_prices_checks_generative_ids_missing_from_model_ids(tmp_path: Path) -> None:
+    prices = load_prices(PRICES_YAML)
+    with pytest.raises(ConfigError) as exc:
+        require_prices(prices, model_ids=[], generative_model_ids=[PIN_BEFORE_RUN, "ghost"])
+    message = str(exc.value)
+    assert f"models.{PIN_BEFORE_RUN}.input" in message
+    assert f"models.{PIN_BEFORE_RUN}.output" in message
+    assert "models.ghost (no entry)" in message
+    assert message.count(f"models.{PIN_BEFORE_RUN}.input") == 1  # each ID once
 
 
 # --- command helpers on the shipped config ---------------------------------------------------
