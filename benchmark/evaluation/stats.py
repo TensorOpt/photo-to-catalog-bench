@@ -198,12 +198,11 @@ class LatencyComparisonResult:
 
 @dataclass(frozen=True)
 class QuantileCI:
-    """A per-system quantile and its percentile bootstrap interval (DESIGN.md §6.2)."""
+    """A per-system statistic (quantile or mean) and its percentile bootstrap interval (DESIGN.md §6.2)."""
 
     estimate: float
     ci_lo: float
     ci_high: float
-
 
 
 class DegenerateFamilyMemberError(ValueError):
@@ -286,6 +285,14 @@ class Comparator:
 
         ci_lo, ci_high = self._bootstrap_ci(array, statistic)
         return QuantileCI(float(np.quantile(array, quantile)), ci_lo, ci_high)
+
+    def mean_ci(self, values: Sequence[float]) -> QuantileCI:
+        """Percentile bootstrap CI of a per-system mean (``estimate`` is the mean), §6.2."""
+        array = np.asarray(values, dtype=np.float64)
+        if array.size == 0:
+            raise ValueError("cannot bootstrap an empty sample")
+        ci_lo, ci_high = self._bootstrap_ci(array, _resampled_mean)
+        return QuantileCI(float(np.mean(array)), ci_lo, ci_high)
 
     # --- rows --------------------------------------------------------------------------------
 

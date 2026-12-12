@@ -25,6 +25,7 @@ from benchmark.evaluation.stats import (
     Contrast,
     DegenerateFamilyMemberError,
     LatencyComparisonResult,
+    QuantileCI,
     _common_qids,
     _fdr_adjust,
     apply_holm_families,
@@ -44,6 +45,16 @@ ALPHA = 0.05
 PERM_B = 10_000
 MCNEMAR_TOL = 0.015  # DESIGN.md §9.4
 VALUE_ABS_TOL = 1e-9
+
+
+def _bits(value: float | None) -> str:
+    """Bit-exact identity of a float (hex form), without float equality."""
+    assert value is not None
+    return float(value).hex()
+
+
+def _ci_bits(ci: QuantileCI) -> tuple[str, str, str]:
+    return _bits(ci.estimate), _bits(ci.ci_lo), _bits(ci.ci_high)
 
 
 def _cfg(**overrides: Any) -> StatsConfig:
@@ -99,9 +110,9 @@ def test_seeded_ci_is_deterministic_across_repeated_compare() -> None:
     rows2 = _compare({"bootstrap_B": 2000}, base, {"B": var})
     for m in METRICS:
         r1, r2 = _row(rows1, "B", m), _row(rows2, "B", m)
-        assert r1.delta_ci_lo == r2.delta_ci_lo
-        assert r1.delta_ci_high == r2.delta_ci_high
-        assert r1.p_value == r2.p_value
+        assert _bits(r1.delta_ci_lo) == _bits(r2.delta_ci_lo)
+        assert _bits(r1.delta_ci_high) == _bits(r2.delta_ci_high)
+        assert _bits(r1.p_value) == _bits(r2.p_value)
 
 
 def test_different_seed_generally_changes_ci() -> None:
@@ -111,7 +122,10 @@ def test_different_seed_generally_changes_ci() -> None:
     r_b = _row(_compare({"bootstrap_B": 2000}, base, {"B": var}, seed=999), "B", "mrr@100")
     assert r_a.delta is not None and r_b.delta is not None
     assert math.isclose(r_a.delta, r_b.delta, abs_tol=VALUE_ABS_TOL)
-    assert (r_a.delta_ci_lo, r_a.delta_ci_high) != (r_b.delta_ci_lo, r_b.delta_ci_high)
+    assert (_bits(r_a.delta_ci_lo), _bits(r_a.delta_ci_high)) != (
+        _bits(r_b.delta_ci_lo),
+        _bits(r_b.delta_ci_high),
+    )
 
 
 def test_bootstrap_B_is_honored(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,6 +149,52 @@ def test_bootstrap_B_is_honored(monkeypatch: pytest.MonkeyPatch) -> None:
     _compare({"bootstrap_B": 1234}, base, {"B": var}, seed=7)
     assert seen_sizes, "bootstrap RNG.integers was never called"
     assert all(size[0] == 1234 for size in seen_sizes)
+
+
+def test_contrast_order_does_not_change_rows() -> None:
+    """Fresh generator per (contrast, metric): iteration order never reaches a CI or p-value."""
+    systems = {
+        "A": _qmap({f"q{i:03d}": float(i % 3) for i in range(30)}),
+        "B": _qmap({f"q{i:03d}": float(i % 3) + (0.4 if i % 2 else -0.1) for i in range(30)}),
+        "C": _qmap({f"q{i:03d}": float((i * 7) % 4) for i in range(30)}),
+    }
+    comparator = _comparator(bootstrap_B=500)
+    forward = comparator.compare(systems, [Contrast("B", "A"), Contrast("C", "A")], METRICS)
+    backward = comparator.compare(systems, [Contrast("C", "A"), Contrast("B", "A")], METRICS)
+    by_key = {(r.system_a, r.metric): r for r in backward}
+    for r in forward:
+        other = by_key[(r.system_a, r.metric)]
+        assert _bits(r.delta_ci_lo) == _bits(other.delta_ci_lo)
+        assert _bits(r.delta_ci_high) == _bits(other.delta_ci_high)
+        assert _bits(r.p_value) == _bits(other.p_value)
+
+
+def test_second_contrast_ci_comes_from_a_fresh_default_rng_seed() -> None:
+    n, boot_b = 30, 500
+    systems = {
+        "A": _qmap({f"q{i:03d}": float(i % 3) for i in range(n)}),
+        "B": _qmap({f"q{i:03d}": float(i % 3) + 0.2 for i in range(n)}),
+        "C": _qmap({f"q{i:03d}": float((i * 7) % 4) for i in range(n)}),
+    }
+    rows = _comparator(SEED, bootstrap_B=boot_b).compare(
+        systems, [Contrast("B", "A"), Contrast("C", "A")], ("mrr@100",)
+    )
+    second = rows[1]
+    deltas = np.array([systems["C"][q]["mrr@100"] - systems["A"][q]["mrr@100"] for q in sorted(systems["A"])])
+    idx = np.random.default_rng(SEED).integers(0, n, size=(boot_b, n))
+    expected = np.percentile(deltas[idx].mean(axis=1), [2.5, 97.5])
+    assert second.delta_ci_lo is not None and second.delta_ci_high is not None
+    assert np.array_equal([second.delta_ci_lo, second.delta_ci_high], expected)
+
+
+def test_monte_carlo_permutation_p_matches_direct_default_rng_draw() -> None:
+    """Pins the house draw API: substituting ``derive_rng`` in the permutation path fails."""
+    deltas = np.random.default_rng(4).normal(0.2, 1.0, size=40)
+    p = _perm_p(deltas, SEED)
+    signs = np.random.default_rng(SEED).choice(np.array([-1.0, 1.0]), size=(PERM_B, deltas.size))
+    perm_stats = np.abs((signs * deltas).mean(axis=1))
+    count = int(np.sum(perm_stats >= abs(float(np.mean(deltas)))))
+    assert _bits(p) == _bits((1 + count) / (PERM_B + 1))
 
 
 def test_constant_difference_has_zero_width_ci() -> None:
@@ -384,7 +444,7 @@ def test_sign_flip_shifted_example_is_significant() -> None:
 def test_sign_flip_same_seed_identical_and_other_seed_may_differ() -> None:
     deltas = np.random.default_rng(11).normal(0.1, 0.5, size=40)
     first, second = _perm_p(deltas, 42), _perm_p(deltas, 42)
-    assert first == second
+    assert _bits(first) == _bits(second)
     assert 0.0 < first <= 1.0
 
 
@@ -584,7 +644,7 @@ def test_quantile_ci_p95_estimate_and_determinism() -> None:
     values = list(np.random.default_rng(8).gamma(2.0, 300.0, size=200))
     comparator = _comparator(bootstrap_B=500)
     first, second = comparator.quantile_ci(values, 0.95), comparator.quantile_ci(values, 0.95)
-    assert first == second
+    assert _ci_bits(first) == _ci_bits(second)
     assert math.isclose(first.estimate, float(np.quantile(values, 0.95)), abs_tol=1e-9)
     assert first.ci_lo <= first.estimate <= first.ci_high
 
@@ -604,6 +664,31 @@ def test_quantile_ci_rejects_empty_input_and_bad_quantile() -> None:
         comparator.quantile_ci([], 0.5)
     with pytest.raises(ValueError, match="quantile"):
         comparator.quantile_ci([1.0, 2.0], 1.5)
+
+
+def test_mean_ci_matches_direct_default_rng_computation() -> None:
+    values = list(np.random.default_rng(9).uniform(0.0, 1.0, size=50))
+    boot_b = 500
+    ci = _comparator(SEED, bootstrap_B=boot_b).mean_ci(values)
+    array = np.array(values)
+    idx = np.random.default_rng(SEED).integers(0, array.size, size=(boot_b, array.size))
+    expected = np.percentile(array[idx].mean(axis=1), [2.5, 97.5])
+    assert math.isclose(ci.estimate, float(array.mean()), abs_tol=VALUE_ABS_TOL)
+    assert np.array_equal([ci.ci_lo, ci.ci_high], expected)
+
+
+def test_mean_ci_is_deterministic_and_constant_input_has_zero_width() -> None:
+    comparator = _comparator(bootstrap_B=300)
+    values = [0.0, 1.0, 1.0, 0.0, 1.0, 1.0]
+    assert _ci_bits(comparator.mean_ci(values)) == _ci_bits(comparator.mean_ci(values))
+    constant = comparator.mean_ci([1.0] * 12)
+    assert math.isclose(constant.ci_lo, constant.ci_high, abs_tol=VALUE_ABS_TOL)
+    assert math.isclose(constant.estimate, 1.0, abs_tol=VALUE_ABS_TOL)
+
+
+def test_mean_ci_rejects_empty_input() -> None:
+    with pytest.raises(ValueError, match="empty"):
+        _comparator(bootstrap_B=50).mean_ci([])
 
 
 # --- adjustment methods ----------------------------------------------------------------------
