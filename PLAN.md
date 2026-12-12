@@ -176,6 +176,8 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - Adapt `CohereReranker`: `max_tokens_per_doc`, `top_n = len(documents)`, realignment by index, the `meta.billed_units` unit check on every response.
 - Request JSON for image inputs as a placeholder until §2 item 7 confirms it, isolated in one function.
 - Refine `ImageEmbedder` in `benchmark/common/protocols.py` so a caller states whether images are queries or documents (`input_type`, §4.1), as the text `Embedder` does with `embed_queries` and `embed_documents`.
+- Each connector provides a `read_call() -> CallMeta | None` reader for its most recent API call (raw usage, `model_id_returned`), passed to the caching decorators (§10.3, v2.8.14).
+- A caching decorator for the refined `ImageEmbedder` on the existing `CacheScope`, `cache_key` and `_serve_cached` (`embed_image` scope, images keyed by SHA-512, §5.9).
 
 **Acceptance criteria.**
 - Connector tests with fake HTTP responses, no network: request bodies, usage parsing, realignment, missing index raises, wrong billed unit gives `invalid_response`, wrong vector length gives `invalid_response`.
@@ -191,6 +193,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - `Captioner` connectors per provider: message layout (one user message, image first), auth headers, request paths, token-limit field, `temperature` (or omitted), recursive `extra_params` merge with conflicts as `ConfigError`.
 - Caption from text parts only (Gemini `thought` parts and Anthropic `thinking` blocks excluded); Gemini prompt-level blocks checked first; missing `content` or `parts` read with empty defaults.
 - Refusal and token-limit mappings of §5.6; `empty_output`; `a_caption_truncated`; output tokens including Gemini `thoughtsTokenCount`.
+- `read_call() -> CallMeta | None` reader on each captioner (§10.3, v2.8.14), and a caching decorator for `Captioner` on the existing `CacheScope`, `cache_key` and `_serve_cached` (`vlm` scope, `repeat_index` in the key for variability calls, refusals and failures never stored, §5.9).
 
 **Acceptance criteria.** The VLM connector and refusal tests of §9.4: thinking text never reaches the caption; a Gemini prompt-level block gives `refused`; the Gemini URL never contains the key; per provider, content filter, refusal stop, safety finish and empty caption set `refused`; a `max_tokens` stop with text sets `caption_truncated`, without text gives `empty_output`.
 
