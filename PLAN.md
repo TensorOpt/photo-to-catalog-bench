@@ -18,7 +18,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M1.T5 | TO-222 | Persistent-connection HTTP client (`_post_json`) | M1.T1, M1.T2 | signed off |
 | M1.T6 | TO-223 | Cohere embedding and rerank connectors | M1.T4, M1.T5 | todo |
 | M1.T7 | TO-224 | VLM captioner connectors | M1.T4, M1.T5 | todo |
-| M1.T8 | TO-225 | Sample size power check | M1.T2 | in progress |
+| M1.T8 | TO-225 | Sample size power check | M1.T2 | done |
 | M2.T1 | TO-226 | Section 2 data checks (items 1 to 6) | M0.T1 | todo |
 | M2.T2 | TO-227 | `bench data fetch` | M1.T5, M2.T1 | todo |
 | M2.T3 | TO-228 | `bench data prepare`: gallery, documents, catalog images | M2.T2 | todo |
