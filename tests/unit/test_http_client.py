@@ -915,6 +915,17 @@ def test_retry_delay_parses_an_http_date() -> None:
     assert past is not None and abs(past) < TIME_ABS_TOL
 
 
+@pytest.fixture
+def new_york_time(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Run with a non-UTC local zone, so a date wrongly read as local time is off by hours."""
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.usefixtures("new_york_time")
 def test_retry_delay_asctime_date_is_read_as_utc() -> None:
     now = float(calendar.timegm((1994, 11, 6, 8, 49, 37)))
     delay = _delay("Sun Nov  6 08:49:42 1994", now=now)  # asctime format carries no zone
