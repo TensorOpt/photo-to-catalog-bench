@@ -6,7 +6,7 @@ Suggested repo: `TensorOpt/photo-to-catalog-bench`
 
 ### Changes in v2.8.16
 
-- What a call's retry timing includes: `CallRecord.ms_incl_retries` is the wall time from the start of the first attempt's timed region to the end of the call, so it covers failed attempts (each including any connect it made), backoff and the reconnects before retries; only the connect before the first attempt is excluded, as in `ms`. A failed attempt's `ms` is its whole wall time, including a connect that failed or timed out (5.6, 10.4).
+- What a call's retry timing includes: `CallRecord.ms_incl_retries` is the wall time from the start of the first attempt's timed region to the end of the call, so it covers failed attempts (each including any connect it made), backoff and the reconnects before retries; only the connect before the first attempt is excluded, as in `ms`. A failed attempt's `ms` is its whole wall time, including a connect that failed or timed out (5.2, 5.6, 10.4).
 
 ### Changes in v2.8.15
 
@@ -505,7 +505,7 @@ Shared fields:
 | `rerank_order` | `pro>fast` or `fast>pro` when `a+r-fast` is active; empty otherwise |
 | `session` | 0 for the first session, incremented on each resume (5.7) |
 | `usage_raw` **(calls)** | Raw usage JSON of each API call |
-| `failed_attempts` **(calls)** | List of failed attempts of a call (schema in 10.4) |
+| `failed_attempts` **(calls)** | List of failed attempts of a call (schema in 10.4); each attempt's `ms` is its whole wall time, including a connect that failed or timed out |
 | `cache_status` **(calls)** | Proxy `X-Cache` header per call, if a proxy is used |
 
 Caption pipeline (A and A+R):
@@ -603,7 +603,7 @@ Columns appear in this order: shared fields, caption pipeline, image pipeline, t
 - **Upstream failures.** When the VLM call or the caption embedding fails or the caption is refused, the later calls of the caption pipeline are not made: their attempts are 0 and their error fields stay empty (they did not fail themselves). `analyze` and `replay` count A, A+R and `a+r-fast` as misses whenever `a_error` is set or `a_refused` is true; the same holds for B and C when `q_error` is set. The two rerank calls are independent: when A succeeded and both A+R and `a+r-fast` are active, a failure of one rerank call (`r_error` or `v_a_r_fast_error`) never skips the other, so `rerank_order` cannot move failures from one to the other.
 - **Recorded:** attempts **per API call** (`a_vlm_attempts`, `a_embed_attempts`, `r_attempts`, `q_attempts`; 1 means success on the first try, 0 means never called), the list of failed attempts in `calls_{ts}.jsonl` (schema in 10.4), and the final error code per stage group (`a`, `r`, `q`). Latency fields hold the **successful attempt only**; the `*_incl_retries` fields hold the wall time including failed attempts and backoff.
 - **Latency eligibility, per system.** A query is latency-eligible for a system when every call in **that system's own chain** succeeded on the first attempt (`attempts == 1`, no error code), with no refusal and no local cache hit: A needs `a_vlm` and `a_embed` and a caption that was not refused; A+R needs everything A needs plus `r`; B and C need `q`; a variant needs its own calls plus the main calls it builds on (`a+r-fast`: A's chain; `a-large`, `b-dinov2`, `b-siglip2`: only their own). `compare_latency()` uses the intersection of the two systems' eligible sets and reports it as `n_common`. So a rerank retry, which only touches A+R, does not remove a query from A vs B or A vs C. Report each system's eligible count and the reasons for exclusion.
-- **Latency sensitivity row:** queries whose calls all succeeded eventually (retries allowed, no failure, no refusal), using the `*_incl_retries` fields. Queries with a failure or a refusal have no complete pipeline to time and are left out of every latency analysis; they appear only in the accuracy analysis, as misses.
+- **Latency sensitivity row:** queries whose calls all succeeded eventually (retries allowed, no failure, no refusal), using the `*_incl_retries` fields (built from each call's `CallRecord.ms_incl_retries`, defined in 5.2). Queries with a failure or a refusal have no complete pipeline to time and are left out of every latency analysis; they appear only in the accuracy analysis, as misses.
 - **Accuracy statistics:** retried queries count normally. A failure after all retries counts as a **miss** for every system that depends on the failed call (a caption-pipeline failure: A and A+R; a rerank failure: A+R only; a query-embedding failure: B and C). Report the counts, and a sensitivity row that excludes these queries from all systems.
 - **Refusal rule.** The VLM connector sets `refused = true` if the caption is empty after stripping whitespace, or if the provider signals a refusal or safety stop. The mapping is fixed per provider in the connector and confirmed against the pinned provider's documentation (section 2 item 9):
   - OpenAI-compatible chat APIs: `finish_reason == "content_filter"`, or `bool(message.get("refusal"))` (some compatible servers return an empty string rather than null);
