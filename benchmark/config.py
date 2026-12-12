@@ -383,7 +383,7 @@ class _Block:
     def has(self, key: str) -> bool:
         return key in self._raw
 
-    def keys(self) -> list[str]:
+    def names(self) -> list[str]:
         return sorted(self._raw)
 
     def take(self, key: str, parse: Parser[T], default: Any = _REQUIRED) -> T:
@@ -950,7 +950,7 @@ def load_prices(path: str | Path) -> Prices:
     currency = root.take("currency", _enum(("USD",)))
     models_block = root.block("models")
     models = {
-        model_id: _parse_model_price(models_block.block(model_id)) for model_id in models_block.keys()
+        model_id: _parse_model_price(models_block.block(model_id)) for model_id in models_block.names()
     }
     models_block.done()
     gpu = _parse_gpu_price(root.block("gpu"))
