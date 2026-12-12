@@ -11,7 +11,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | Id | Jira | Task | Depends on | Status |
 |---|---|---|---|---|
 | M0.T1 | TO-217 | Initial repo setup | none | signed off |
-| M1.T1 | TO-218 | Common models, protocols, ranking, logging, determinism helpers | M0.T1 | todo |
+| M1.T1 | TO-218 | Common models, protocols, ranking, logging, determinism helpers | M0.T1 | in progress |
 | M1.T2 | TO-219 | Config and prices loader | M1.T1 | todo |
 | M1.T3 | TO-220 | CSV and JSON artifact writers | M1.T2 | todo |
 | M1.T4 | TO-221 | Local SQLite cache and `bench cache` commands | M1.T1, M1.T2 | todo |
