@@ -45,12 +45,12 @@ def test_hit_at_5_boundary() -> None:
 
 def test_hit_at_100_boundary() -> None:
     assert hit_at_k([*_filler(99), "g"], {"g"}, 100) == 1
-    assert hit_at_k([*_filler(100), "g"], {"g"}, 100) == 0
+    assert hit_at_k(_filler(100), {"g"}, 100) == 0
 
 
 def test_reciprocal_rank_cutoff() -> None:
     assert _close(reciprocal_rank([*_filler(99), "g"], {"g"}, 100), 1 / 100)
-    assert _close(reciprocal_rank([*_filler(100), "g"], {"g"}, 100), 0.0)
+    assert _close(reciprocal_rank(_filler(100), {"g"}, 100), 0.0)
 
 
 def test_no_hit_ranking() -> None:
@@ -81,13 +81,34 @@ def test_several_relevant_products_do_not_add_up() -> None:
     assert _close(reciprocal_rank(ranking, {"g1", "g2", "g3"}, 100), 1.0)
 
 
-def test_duplicate_in_ranking_first_occurrence_counts() -> None:
-    assert first_relevant_rank(["a", "g", "g"], {"g"}) == 2
+def test_ranking_of_exactly_100_is_valid() -> None:
+    assert first_relevant_rank([*_filler(99), "g"], {"g"}) == 100
 
 
-def test_empty_relevant_set_is_a_miss() -> None:
-    assert first_relevant_rank(["a", "b"], set()) is None
-    assert hit_at_k(["a", "b"], set(), 5) == 0
+def test_duplicate_in_ranking_raises() -> None:
+    with pytest.raises(ValueError, match="duplicate"):
+        first_relevant_rank(["a", "g", "g"], {"g"})
+    with pytest.raises(ValueError, match="duplicate"):
+        metrics_row("A", "q1", ["a", "a"], {"g"})
+
+
+def test_empty_relevant_set_raises() -> None:
+    with pytest.raises(ValueError, match="relevant set is empty"):
+        first_relevant_rank(["a", "b"], set())
+    with pytest.raises(ValueError, match="relevant set is empty"):
+        hit_at_k(["a", "b"], set(), 5)
+    with pytest.raises(ValueError, match="relevant set is empty"):
+        metrics_row("A", "q1", [], set())
+
+
+def test_ranking_longer_than_100_raises() -> None:
+    long_ranking = [*_filler(100), "g"]
+    with pytest.raises(ValueError, match="at most 100"):
+        first_relevant_rank(long_ranking, {"g"})
+    with pytest.raises(ValueError, match="at most 100"):
+        reciprocal_rank(long_ranking, {"g"}, 100)
+    with pytest.raises(ValueError, match="at most 100"):
+        metrics_row("A", "q1", long_ranking, {"g"})
 
 
 @pytest.mark.parametrize("k", [0, -1])

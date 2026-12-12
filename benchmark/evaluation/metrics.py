@@ -14,6 +14,9 @@ from typing import Any
 HIT_CUTOFFS: tuple[int, ...] = (1, 5, 100)
 """The k of the ``hit@k`` columns of ``metrics_{ts}.csv`` (DESIGN.md §6.1, §10.4)."""
 
+RANKING_DEPTH = 100
+"""Longest valid ranking (DESIGN.md §6.1)."""
+
 MRR_CUTOFF = 100
 """The k of ``mrr@100`` (DESIGN.md §6.1)."""
 
@@ -23,8 +26,23 @@ def _require_positive(k: int) -> None:
         raise ValueError(f"k must be positive, got {k}")
 
 
+def _check_inputs(ranking: Sequence[str], relevant: Collection[str]) -> None:
+    """Reject inputs DESIGN.md §6.1 calls an error: they are upstream bugs, never scored."""
+    if len(ranking) > RANKING_DEPTH:
+        raise ValueError(f"a ranking holds at most {RANKING_DEPTH} products, got {len(ranking)}")
+    if len(set(ranking)) != len(ranking):
+        raise ValueError("a ranking holds unique product IDs, found a duplicate")
+    if not relevant:
+        raise ValueError("the relevant set is empty")
+
+
 def first_relevant_rank(ranking: Sequence[str], relevant: Collection[str]) -> int | None:
-    """1-based rank of the first relevant product, or ``None`` when there is none."""
+    """1-based rank of the first relevant product, or ``None`` on a miss (DESIGN.md §6.1).
+
+    Raises ``ValueError`` for a ranking longer than 100 or with a duplicate product ID, and for an
+    empty relevant set. The public functions all go through this check.
+    """
+    _check_inputs(ranking, relevant)
     for rank, product_id in enumerate(ranking, start=1):
         if product_id in relevant:
             return rank
