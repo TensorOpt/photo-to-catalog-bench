@@ -1,0 +1,142 @@
+# Data notes
+
+Findings of the `DESIGN.md` section 2 data checks (items 1 to 6) and of probes. Every finding has a date, the object keys it rests on and how each number was computed. Items 7 to 10 (model and API checks) are not covered here; they need paid calls and are run later.
+
+All probes were run on **2026-12-12** against `https://amazon-berkeley-objects.s3.amazonaws.com` (anonymous HTTPS, no AWS tooling, no paid API) with Python 3.13 and Pillow 13.0.0. The scripts live in `scratch/abo_probe/` and the downloads in `scratch/abo/` and `scratch/abo_list/` (gitignored, not committed). Key counts and sizes come from a full `ListObjectsV2` listing of the bucket (1,391,751 keys, `?list-type=2` with continuation tokens, no delimiter, saved as `scratch/abo_list/all_keys.tsv`).
+
+## Stop conditions (summary)
+
+| Condition (`DESIGN.md` section 2) | Hit? | Numbers |
+|---|---|---|
+| Renders exist only inside the archive | **HIT** | MVR renders are not individual objects. The only individually listed renders are 273 keys of one demo model, `B075X4QMX3`, under `static_html/assets/` (website assets, group `G01C6`). All other renders are only in `archives/abo-benchmark-material.tar` (289,993,809,920 bytes). Item 3. |
+| `abo-mvr.csv.xz` has no group IDs | no | Column `group_id`, 29,988 groups. Item 2. |
+| Fewer than 300 usable groups | no | 1,210 usable groups (train 450, validation 452, test 308), of 1,334 groups with renders. Item 6. |
+| More than a handful of `spin_id`s shared across different MVR groups | borderline | 13 `spin_id`s touch two MVR groups: 1 is shared by two listings that sit in different groups, 12 belong to a single listing that is itself in two groups. Item 6. |
+
+## 1. License
+
+Checked 2026-12-12, keys `LICENSE-CC-BY-4.0.txt` (14,527 bytes), `README.md` (4,132), `listings/README.md`, `images/README.md`, `spins/README.md`, `3dmodels/README.md`, `index.html` (48,296).
+
+- The bucket's license file is the **Creative Commons Attribution 4.0 International Public License** (CC BY 4.0); its first line reads "Creative Commons Attribution 4.0 International Public License". The root `README.md` and the four sub-READMEs say "This work is licensed under the Creative Commons Attribution 4.0 International Public License", and `index.html` says "CC BY 4.0-licensed dataset of Amazon products" and links the CC BY 4.0 badge.
+- `grep -i "BY-NC\|NonCommercial\|Non-Commercial"` over the license file, every README and `index.html` finds nothing. The non-commercial (CC BY-NC 4.0) wording of the AWS Open Data registry does not appear anywhere in the bucket.
+- Attribution required by the README: credit the data to "Amazon.com"; credit for building the dataset, archives and benchmark sets to Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora (Amazon.com), Jasmine Collins (UC Berkeley) and Jitendra Malik. The README also says "You may not apply legal terms ... that legally restrict others", which is the standard "no additional restrictions" term.
+- Answer: **CC BY 4.0 applies in the bucket itself.** The AWS registry listing disagrees (CC BY-NC 4.0); this note cannot resolve that from inside the bucket, so the owner may keep treating the data as non-commercial until the registry entry is checked. Not confirmed: the registry page itself (not read).
+
+## 2. `abo-mvr.csv.xz`
+
+Key `benchmarks/abo-mvr.csv.xz`, 4,149,476 bytes, downloaded in full and decompressed locally (`xz -dc`, 31,339,439 bytes). Script: `scratch/abo_probe/` ad-hoc Python over `csv.DictReader`.
+
+- **Columns:** `split_set, class_id, group_id, image_id, image_type, path, meta`. 352,716 data rows, one header line.
+- **`split_set` values (exact labels):** `train`, `val-query`, `val-target`, `test-query`, `test-target`. `image_type` is `image` (catalog image, 196,932 rows) or `render` (155,784 rows).
+- **Rows, groups and instances per split** (`class_id` is the instance):
+
+| `split_set` | rows | `image_type` | groups | `class_id`s | render 3D models |
+|---|---|---|---|---|---|
+| `train` | 298,840 | 187,912 `image`, 110,928 `render` | 29,132 | 49,066 | 4,407 |
+| `val-query` | 21,528 | `render` | 529 | 854 | 883 |
+| `val-target` | 4,707 | `image` | 529 | 854 | 0 |
+| `test-query` | 23,328 | `render` | 327 | 836 | 901 |
+| `test-target` | 4,313 | `image` | 327 | 836 | 0 |
+
+  The 836 test instances match the paper. Total groups: 29,988.
+- **Group IDs are included** (`group_id`, for example `G000J`), so the relevance groups of 3.5 come straight from this file. A `class_id` belongs to exactly one group; a group can hold several `class_id`s (5,565 groups do).
+- **Groups in more than one split: 0.** Every `group_id` appears under exactly one of train, val, test (29,132 + 529 + 327 = 29,988; `val-query` and `val-target` of one group are always both present). Because a group never spans splits, "any row in the validation split" (3.3) is the same as "`split_set` is `val-query` or `val-target`".
+- **What the rows carry:**
+  - `image` rows: `image_id` is a catalog image ID (an `images.csv.gz` key) and `path` its `images/small/` path; `meta` is `<item_id>[+<item_id>...]:<role>`, where `role` is `main` (46,470), `other` (150,411), `mixed` (12, several items) or the whole meta is `unlisted` (39). `val-target` and `test-target` rows are the catalog images of the evaluation groups (about 10.5 per group).
+  - `render` rows: `image_id` is `<3dmodel_id>:env<e>-view<v>` (for example `B01N2PLWIL:env0-view10`), `path` is `<train|test>/<3dmodel_id>/render/<e>/render_<v>.jpg`, `meta` is `azimuth:<n>+elevation:<n>`. The path root `train/` or `test/` does not follow `split_set` (`test-query` rows mostly use `train/`; 2,400 `test-query` and 1,800 `val-query` rows use `test/`). Environment maps `env0`, `env1`, `env2` (52,008, 51,784, 51,992 rows); 5,519 of the 6,191 render models have exactly 24 views (3 environments x 8 views), 288 have 16, the rest more.
+  - Candidate renders therefore **are named by `abo-mvr.csv.xz`** (the `render` rows), as 3.1 allows. The 3D model ID equals the listing's `item_id` (checked: `3dmodel_id == item_id` for all 7,960 listings that have a `3dmodel_id`).
+- **Renders exist for all three splits:** 478 train groups (110,928 rows, 4,407 models), 529 validation groups (883 models), 327 test groups (901 models); 1,334 groups in total (the paper's 1,334).
+- **Query pool per group:** one group holds 1 to many render models (734 groups have 1, 287 have 2, 123 have 3, 83 have 4, 25 have 6, 23 have 5, a few more).
+
+## 3. Rendered query images (BG renders)
+
+**Result: the renders are NOT exposed as individual objects. Stop condition hit.**
+
+Checked 2026-12-12 with a full bucket listing (1,391,751 keys), a complete listing of `3dmodels/`, tar header reads and HEAD requests.
+
+- **Bucket layout** (keys, objects, bytes, from the full listing): `3dmodels/original/` 7,953 `.glb` files, 165,629,968,372 bytes (no render files); `images/small/` 398,212 objects, 2,941,213,940 bytes; `images/original/` 398,212 objects, 117,959,191,034 bytes; `spins/original/` 586,584 objects, 41,984,257,720 bytes; `listings/metadata/` 16 files, 87,437,341 bytes; `benchmarks/` 1 object (`benchmarks/abo-mvr.csv.xz`); `archives/` 7 objects, `static_html/` 754 objects.
+- **Key search:** the 1,391,751 keys contain 275 keys with "render" in them. 273 are `static_html/assets/B075X4QMX3/render/<e>/render_<n>.jpg` (one demo model of the website, in group `G01C6`, validation) and 2 are website images (`render_collection_bright*.png/.jpg`). No `train/`, `test/` or `benchmarks/<model>/render/...` key exists. The MVR `path` values (for example `train/B01N2PLWIL/render/0/render_10.jpg`) match no key of the listing under any prefix.
+- **Where the renders are:** `archives/abo-benchmark-material.tar`, 289,993,809,920 bytes (HEAD: `Content-Length: 289993809920`, `Accept-Ranges: bytes`). Its members are `abo-benchmark-material/<3dmodel_id>/<kind>/...` with kinds `base_color`, `depth`, `metallic_roughness`, `normal`, `render` (`render/<e>/render_<n>.jpg`), `segmentation` and `metadata.json`. Read by hopping 700 tar headers from offset 0 with 512-byte `Range` reads (model `B07QVRRMLK`: 277 header entries under `render/` (directories and files; the files about 60 KB each, for example 59,612 and 60,494 bytes, starting at byte offset 6,197,760); its `base_color`, `depth`, `metallic_roughness`, `normal` and `segmentation` blocks sit around them).
+- **Coverage of the MVR models, sampled:** 80 random 256 KiB `Range` reads (`scratch/abo_probe/tarsample.py`, seed 1, 20,971,520 bytes) found tar headers of 80 distinct models; 63 of them (79%) are MVR render models (44 train, 12 `val-query`, 7 `test-query`), so the archive holds renders for all three splits. A full member count was not taken (the tar has no index; counting would need millions of header reads), so exact coverage of the 6,191 render models in the tar is **could not confirm**; it is only sampled.
+- **Consequence for `bench data fetch`:** selective fetch of individual renders as described in 3.1 is not possible. The only options are downloading the 290 GB archive or reading members with `Range` requests (the tar is uncompressed and the member layout is predictable per model only after reading its headers; a model's `render/` block starts at a header offset that is not listed anywhere). **This needs a decision by `fable`/the owner before M2.T2.**
+- **Other archives:** the other archives checked (`abo-listings.tar`, `abo-images-small.tar`, `abo-images-original.tar`, `abo-spins.tar`) all start with the layout of their individual objects (`listings/metadata/...`, `images/small/<xx>/...`, `images/original/<xx>/...`, `spins/original/<xx>/<spin_id>/...`) plus `LICENSE-CC-BY-4.0.txt`; the archives add nothing the individual objects lack.
+
+## 4. Listings metadata
+
+Keys `listings/metadata/listings_{0..9,a..f}.json.gz` (16 files, 87,437,341 bytes in total; the largest is 5,581,270 bytes), each line one JSON object, UTF-8. The same data is in `archives/abo-listings.tar` (87,480,320 bytes, which holds the same 16 files plus the README and license; first members read by `Range`), in `listings/listings.json.gz` (84,346,984 bytes) and in `listings/listings.json` (905,831,718 bytes); **individual files exist, so the tar is not needed**. 147,702 listings in total (matches the README). Script: `scratch/abo_probe/listings.py`.
+
+- **Keys per listing and how many listings have them:** `item_id`, `item_name`, `product_type`, `country`, `marketplace`, `domain_name` (147,702 each); `brand` 147,643; `main_image_id` 147,127; `node` 140,749; `other_image_id` 137,976; `bullet_point` 131,570; `item_keywords` 126,776; `model_number` 124,091; `color` 116,180; `item_weight` 106,194; `model_name` 81,579; `material` 53,585; `item_dimensions` 43,338; `style` 43,188; `color_code` 18,243; `spin_id` 8,222; `fabric_type` 8,193; `3dmodel_id` 7,960; `model_year` 7,765; `item_shape` 5,066; `pattern` 4,590; `product_description` 4,240; `finish_type` 1,536. All DESIGN-expected fields exist. **The link to a 360° spin is `spin_id`** (string such as `07034c59`).
+- **Identity:** a listing is identified by `(item_id, domain_name)`, not by `item_id` alone. 1,932 `item_id`s occur in more than one domain (for example `B084LLQH9N` in `amazon.ca` and `amazon.nl`); 0 duplicates of the pair. `abo-mvr.csv` refers to listings by `item_id` only (the `meta` column and the 3D model ID), and 6 `3dmodel_id`s occur on more than one listing. **`DESIGN.md` uses `product_id` without defining it; whatever it is must be unique per listing, so it cannot be bare `item_id`.**
+- **Fields that carry language tags** (value is a list of `{"language_tag", "value"}`): `brand`, `bullet_point`, `color` (also `standardized_values`), `item_name`, `model_name`, `material`, `style`, `item_keywords`, `fabric_type`, `finish_type`, `item_shape`, `pattern`, `product_description`. **No language tag:** `product_type` and `model_number` (both are lists of `{"value": ...}`; `product_type` always has exactly 1 element, `model_number` has 0 or 1; the listings README says `product_type` is a string, which is wrong for this file), and `node`, `item_weight`, `item_dimensions`, `color_code`, `model_year`.
+- **Language tags:** 33 distinct tags in `item_name`. English ones: `en_AE`, `en_AU`, `en_CA`, `en_GB`, `en_IN`, `en_SG`, `en_US`. **A bare `en` tag occurs nowhere** (0 occurrences in any field); the "bare `en` after every `en_*`" branch of 3.2 is never used by this data. No tag differs only by case.
+- **Several English tags on one field** (counts of listings that have more than one `en*` tag in the field): `item_name` 133, `brand` 133, `bullet_point` 117, `color` 101, `material` 63, `model_name` 13. The common pair is `en_CA` + `en_US` (93 of 133 for `item_name`). Winners of the 3.2 rule for `item_name`: `en_IN` 76,437; `en_US` 26,424; `en_GB` 8,112; `en_CA` 6,726; `en_AU` 2,142; `en_AE` 1,555; `en_SG` 1,338; **no English tag: 24,968 listings** (so 122,734 of 147,702 listings have an English `item_name`, 83.1%). Other fields without an English tag: `brand` 29,055 of 147,643; `bullet_point` 18,089 of 131,570; `color` 17,662 of 116,180; `material` 6,645 of 53,585; `model_name` 6,905 of 81,579.
+- **Multi-valued under the winning tag:** `item_name` and `brand` and `model_name` never have more than one value per tag. `bullet_point`: 110,483 of the 113,481 listings with an English winner have several bullets, and 618 of them contain an exact duplicate (so the duplicate drop of 3.2 does something). `color` 14 listings, `material` 1,240 listings have several values under the winning tag. Empty values: 35 empty `bullet_point` values and 1 empty `color` value (the others are non-empty).
+- **Image fields:** `main_image_id` missing for 575 listings, 166 listings have neither main nor other images. Every ID in `main_image_id` and `other_image_id` is a key of `images/metadata/images.csv.gz` (0 unresolved); 42 images in `images.csv.gz` are referenced by no listing.
+
+## 5. Images
+
+### Small images and `images/metadata`
+
+Key `images/metadata/images.csv.gz` (6,430,535 bytes): columns `image_id, height, width, path`; 398,212 rows; `image_id` and `path` unique. `path` has the form `<xx>/<8 hex>.<ext>` (`jpg` 398,210 rows, `png` 2). **`height` and `width` are the original image's size, not the small one's** (the README says so; confirmed against sampled files below).
+
+- **Coverage:** `images/small/<path>` exists as an individual object for every one of the 398,212 rows (0 missing, 0 extra), and so does `images/original/<path>`. `archives/abo-images-small.tar` (3,253,381,120 bytes) is therefore not needed; the sum of the individual small objects is 2,941,213,940 bytes (the tar adds directory entries, metadata and block padding). Largest small object 60,691 bytes; median 6,698; 12 objects under 500 bytes.
+- **Resolution (small):** a seeded sample of 170 images of gallery listings (`random.Random(20261212).sample` over the sorted image IDs of listings with an English `item_name`, GET of `images/small/<path>`, 1,177,654 bytes) all have **long side exactly 256 px** (170 of 170); short side minimum 19, median 219, maximum 256. Images whose original is not larger than 256 px are kept at the original size and not upscaled (3 of the 17 such images fetched: 106x106, 111x111, 122x122; `images.csv.gz` lists exactly 17 images with long side <= 256 and the other 398,195 are larger). 1 of the 170 sampled small images has a short side under `min_image_side` = 32 (`61uOat3I-ML`, 19x256 from a 194x2560 original). From `images.csv.gz`, an image whose original has a short side under 32 px, or whose scaled short side `round(short x 256 / long)` is under 32, would fail the validity rule: 844 of the 398,212 images, 12 of them with an original short side under 32. These counts are predictions from `images.csv.gz`; only the one sampled case is verified by decoding.
+- **Mode and format (small), sample of 170 JPEG plus the 2 PNGs:** JPEG 170/170, mode RGB 167, `L` (greyscale) 3, **progressive 0**, EXIF orientation tag absent in all, no ICC profile or transparency, all decode with `img.load()`. So CMYK, palette and alpha are not seen in the JPEG sample (rate is below about 2% at 95% confidence, rule of three). The two `.png` small images (`21LlmxUCtTS`, `A1t1gB+cySL`, keys `images/small/46/4689906d.png` and `images/small/dc/dc7e130d.png`) are 256x144 PNGs, modes `1` (1-bit) and `RGB`; both belong to a Japanese listing (`B01M8GDFH0`, `amazon.co.jp`) that is not in the gallery, so 3.6 would only meet them if the gallery rules change. **Prepare writes `catalog_small/<image_id>.jpg`, so a PNG would always be re-encoded.**
+- **Greyscale rate:** 3 of 170 (1.8%).
+
+### Originals
+
+- `images/original/<path>` is an individual object for every image (398,212 objects, 117,959,191,034 bytes; largest 4,355,066 bytes). `archives/abo-images-original.tar` is 118,271,436,800 bytes. A sample of 15 originals (GET) were baseline RGB JPEGs, long side 500 to 2,560 px (median 2,200), no EXIF orientation.
+- **Original bytes for the query groups:** the gallery listings (see item 6) of the 1,334 groups with renders are 7,116 listings with 37,091 distinct images, **21,696,872,373 bytes** (21.7 GB) as originals and 289,358,843 bytes as small images. The MVR csv's own `image` rows for those groups are 32,372 images (17,066,338,763 bytes as originals). The whole gallery (122,592 listings) has 331,084 distinct images, 99,619,136,777 bytes as originals and 2,458,216,763 bytes as small images.
+
+### Spins
+
+- **Metadata key:** `spins/metadata/spins.csv.gz` (7,737,458 bytes); columns `spin_id, azimuth, image_id, height, width, path`; 586,584 rows, 8,209 sequences. `abo-spins.tar` (42,446,704,640 bytes) is not needed.
+- **Frames are individual objects:** `spins/original/<xx>/<spin_id>/<spin_id>_<azimuth:02d>.jpg`, 586,584 objects, 41,984,257,720 bytes; `path` equals that template for every row. 15 seeded random frames fetched (960,901 bytes): all baseline RGB JPEG, long side 912 to 1,302 px, short side 444 to 941, no EXIF orientation. Spin frame sizes in the metadata: height min 42, median 878, 99th percentile 1,041; width min 81, median 1,020, 99th percentile 1,344; longest side 3,000; shortest side 42 (none under 32); 1 sequence has frames of differing dimensions; 2 `image_id`s appear twice.
+- **`spin_id` mapping:** `listings.spin_id` (8,222 listings) resolves to a `spin_id` in `spins.csv.gz` for every listing (0 missing), and every one of the 8,209 sequences is referenced by at least one listing. The 13 extra listings come from 12 `spin_id`s shared by several listings (11 by two listings, 1 by three).
+- **Frames per sequence:** 8,116 sequences have 72 frames, 93 have 24 frames.
+- **Azimuth unit and origin:** `azimuth` is an **integer index in steps of 5 degrees**, not degrees (README: "an integer between 0 and 71 ... in steps of 5"). Sequences with 72 frames use 0..71 contiguously; sequences with 24 frames use 0, 3, 6, ..., 69 (all 93 of them), so those frames are 15 degrees apart. **Frame 0 is azimuth 0 in all 8,209 sequences.** Hence `yaw_deg = 5 x azimuth` is exact for both lengths, and the fallback of 3.4 (`360 x index / n_frames`) gives the same value. Direction of rotation and the physical meaning of 0 are not documented: **could not confirm**.
+
+## 6. Usable query groups and spin counts
+
+Method (scripts `scratch/abo_probe/groups.py`, `final.py`, `spinstats2.py`, output `scratch/abo_list/final.out`):
+
+- **Listing to group:** a listing belongs to the MVR groups of its `main_image_id` and `other_image_id`, looked up among the `image` rows of `abo-mvr.csv` (`image_id` to `group_id`; each catalog image is in exactly one group, 196,932 images). A render's listing is the listing whose `item_id` equals the render's 3D model ID. Joining through the `item_id`s in `meta` instead gives the same groups for 1,334 render groups but assigns 607 listings to two groups because of the duplicated `item_id`s across domains (item 4), so the image join is used; it differs from the meta join for 53 listings.
+- **Gallery** (3.2) = listings with an English `item_name` and at least one image whose predicted small short side is >= 32 (image existence in `images.csv.gz` and the bucket; **pixel decoding of all images was not run**, so validity is predicted from `images.csv.gz`, see item 5): **122,592 listings** (of 147,702; 24,968 have no English `item_name`, 142 have one but no valid image).
+- **Usable group** (3.3) = group with renders that has at least one gallery listing whose 3D model has renders.
+
+| split | groups with renders | with any gallery listing | **usable** (gallery listing with renders) | render models |
+|---|---|---|---|---|
+| train | 478 | 460 | **450** | 4,417 |
+| validation | 529 | 452 | **452** | 885 |
+| test | 327 | 308 | **308** | 901 |
+| total | 1,334 | 1,220 | **1,210** | 6,203 |
+
+  (The render model counts here are per group, so a model in two groups counts twice; the `abo-mvr.csv` has 6,191 distinct render models.) Every group with renders has at least one listing with a render; the loss is the English rule alone (28 train, 77 validation and 19 test groups have only non-English render listings); no group is lost to the image rule. **At least 300 usable groups exist (1,210 pooled, 308 in test alone); 452 usable validation groups exist, so the 40 reserved groups of 3.3 can be drawn.**
+- **Renders exist for train and validation instances too:** yes (item 2): train 110,928 rows, `val-query` 21,528, `test-query` 23,328.
+- **Gallery listings with a `spin_id`:** 7,775 (of 8,222 listings with one). Of these, 6,292 are in an MVR group (any of the 29,988 groups) and **1,483 are outside every MVR group**.
+- **Gallery listings outside MVR groups that share a `spin_id` with another listing:** among the 1,483, 6 `spin_id`s are shared by two outside listings each, 12 listings in total, forming 6 `turntable-<spin_id>` groups; 4 outside listings share their `spin_id` with a gallery listing of an MVR group and join that group; the remaining 1,467 `spin_id`s are singletons. Spin groups available for 3.4: 1,427 MVR groups with a spin listing (train 704, validation 429, test 294) + 6 turntable + 1,467 single = **2,900 groups, 2,471 outside the validation split**, enough for `dataset.spin.max_queries` = 1,000.
+- **`spin_id` shared by listings of two different MVR groups: 13** (of the 7,775 gallery spin listings). One, `f2e5e742`, is shared by three listings of the same `item_id` `B017YEANB0` in `amazon.co.uk` (no MVR group), `amazon.com` (group `G3D0X`) and `amazon.co.jp` (group `G3XI7`). The other 12 are not sharing between listings: a single listing is in two MVR groups (`0aa5db54` `B07DB92HMS` in `G0EZU` and `G2NFM`; `bd0c5172` in `G0PC0` and `G3GHD`; `6980f957` in `G13L8` and `G2ZNM`; `1a9ce3c1` in `G1GAW` and `G49V7`; `ab091aa0` and `3523ab78` in `G626W` and `G85IV`; `5984185a` and `09d7497f` in `G0POD` and `G52K2`; `79fb55ae` in `G0PC0` and `G1Z05`; `61845858` in `G0DI9` and `G0EZU`; `50ef85cf` in `G0PC0` and `G3U8I`; `299c263c` in `G0EEM` and `G0PC0`). All 12 involve groups with renders. 13 is more than a handful by a strict reading of 3.5; counted as listing pairs it is 1. **Reported for a decision.**
+- **A listing can belong to two MVR groups:** 29 listings of the 54,428 in any group (19 gallery listings; 12 of them in two groups with renders). This contradicts the one-group-per-listing assumption behind `groups.csv` (3.7) and the group lookup in 3.5.
+- **Listings sharing a `main_image_id` (record only):** 21,431 gallery listings share their `main_image_id` with at least one other gallery listing (7,657 images); for 998 of those images the sharing listings belong to different sets of MVR groups. Over all 147,702 listings: 34,860 listings share a `main_image_id` (11,244 images).
+- **Not checked:** whether the render of each usable group's listing is decodable; the renders cannot be fetched individually (item 3).
+
+## Probes
+
+### HTTP and TLS behaviour of the persistent-connection client
+
+Copied from the docstring of `benchmark/providers/inference.py` (Python 3.13.18, OpenSSL 3.x, 2026-12-12; scripts `scratch/probe_sserver.py`, `scratch/probe_tls.py`):
+
+- `SSLSocket.recv(1)` with timeout 0 on a healthy idle TLS connection raises `SSLWantReadError`, also after a TLS 1.3 key update (`openssl s_server`, command `k`) made the socket readable; after a server-side close it gives `b""` (close notification), `ConnectionResetError` or `SSLEOFError`.
+- A read that exceeds the socket timeout raises `TimeoutError`, not an `ssl.SSLError`.
+- `HTTPResponse.read(amt)` on a body cut short returns the short data and then `b""` without an exception, whereas `read()` raises `IncompleteRead`; so streams are checked by byte count.
+
+### S3 listing and object behaviour (2026-12-12)
+
+- `?list-type=2&prefix=...&delimiter=/` with `continuation-token` pages works anonymously; 1,000 keys per response (about 225 KB of XML, 225 bytes per key). `Content-Length`, `Accept-Ranges: bytes`, `ETag` and `Last-Modified` are returned for HEAD on a small object; `Range: bytes=a-b` returned the requested slice for the tar archives.
+- A full-bucket listing (about 1,390 pages) hit one `http.client.IncompleteRead` (chunked response cut after 8,600 bytes) at about page 703; the listing request has to be retried like a download. The retry used `start-after=<last key>`, which also works.
+- The root has no `benchmarks/` listing beyond `abo-mvr.csv.xz`; `GET <prefix>/` on a "directory" returns 404 (no index pages).
+
+### Downloads of this probe (2026-12-12)
+
+All free public reads. Downloaded files: 112,153,955 bytes (metadata and READMEs 106,134,062 bytes, the 200 sampled images 5,915,902 bytes, the 2 PNGs and 3 short-side images, `index.html` 48,296). Range reads of tar headers: about 21.7 MB (80 x 262,144 bytes for the sampling, plus 512-byte header hops). Bucket listing XML: about 315 MB (1,391,751 keys at about 225 bytes). Total about 450 MB. The largest single file downloaded was `spins/metadata/spins.csv.gz` (7,737,458 bytes); `listings/listings.json.gz`, `listings.json` and all archives were not downloaded. Image objects fetched: 205 (170 small sample, 2 small PNGs, 3 small short-side checks, 15 originals, 15 spin frames).
