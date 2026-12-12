@@ -4,6 +4,7 @@ import math
 
 import pytest
 
+from benchmark.config import RANKING_DEPTH
 from benchmark.evaluation.metrics import (
     first_relevant_rank,
     hit_at_k,
@@ -51,6 +52,13 @@ def test_hit_at_100_boundary() -> None:
 def test_reciprocal_rank_cutoff() -> None:
     assert _close(reciprocal_rank([*_filler(99), "g"], {"g"}, 100), 1 / 100)
     assert _close(reciprocal_rank(_filler(100), {"g"}, 100), 0.0)
+
+
+def test_reciprocal_rank_cutoff_below_ranking_length() -> None:
+    ranking = [*_filler(5), "g"]
+    assert _close(reciprocal_rank(ranking, {"g"}, 5), 0.0)
+    assert _close(reciprocal_rank(ranking, {"g"}, 6), 1 / 6)
+    assert _close(reciprocal_rank([*_filler(4), "g"], {"g"}, 5), 1 / 5)
 
 
 def test_no_hit_ranking() -> None:
@@ -148,3 +156,21 @@ def test_metrics_row_empty_ranking() -> None:
     assert _close(row["mrr@100"], 0.0)
     assert row["first_relevant_rank"] is None
     assert row["n_results"] == 0
+
+
+def test_ranking_given_as_a_string_raises() -> None:
+    with pytest.raises(ValueError, match="not a string"):
+        first_relevant_rank("abc", {"a"})
+    with pytest.raises(ValueError, match="not a string"):
+        metrics_row("A", "q1", "abc", {"a"})
+
+
+def test_metrics_row_error_names_variant_and_query() -> None:
+    with pytest.raises(ValueError, match=r"variant 'A\+R', query 'q9'.*relevant set is empty"):
+        metrics_row("A+R", "q9", ["a"], set())
+    with pytest.raises(ValueError, match=r"variant 'B', query 'q8'.*duplicate"):
+        metrics_row("B", "q8", ["a", "a"], {"g"})
+
+
+def test_ranking_depth_is_the_config_constant() -> None:
+    assert RANKING_DEPTH == 100

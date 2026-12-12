@@ -31,6 +31,10 @@ T = TypeVar("T")
 
 PIN_BEFORE_RUN = "PIN_BEFORE_RUN"
 
+#: Depth of a ranked list and the k of Hit@100 and MRR@100 (DESIGN.md §6.1). ``search.top_k`` must
+#: equal it; the metrics import it from here.
+RANKING_DEPTH = 100
+
 #: Whole-value ``${VAR}`` placeholder (DESIGN.md §9.1). Secrets are always their own scalar.
 _ENV_PLACEHOLDER = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 
@@ -832,7 +836,7 @@ def _parse_proxy(b: _Block) -> ProxyConfig:
 
 def _parse_search(b: _Block) -> SearchConfig:
     cfg = SearchConfig(
-        top_k=b.take("top_k", _int(ge=1)),
+        top_k=b.take("top_k", _int(ge=RANKING_DEPTH, le=RANKING_DEPTH)),
         b_initial_k=b.take("b_initial_k", _int(ge=1)),
         overfetch=b.take("overfetch", _int(ge=1)),
         faiss_threads=b.take("faiss_threads", _int(ge=1)),

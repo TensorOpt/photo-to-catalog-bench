@@ -13,6 +13,7 @@ import yaml
 
 from benchmark.config import (
     PIN_BEFORE_RUN,
+    RANKING_DEPTH,
     Config,
     ConfigError,
     Prices,
@@ -76,6 +77,11 @@ def _load(tmp_path: Path, raw: dict[str, Any]) -> Config:
 
 def _load_prices(tmp_path: Path, raw: dict[str, Any]) -> Prices:
     return load_prices(_write(tmp_path, raw, "prices.yaml"))
+
+
+def test_top_k_is_exactly_the_ranking_depth(tmp_path: Path) -> None:
+    config = _load(tmp_path, _set(_raw_config(), "search.top_k", RANKING_DEPTH))
+    assert config.search.top_k == RANKING_DEPTH == 100
 
 
 def test_negative_seed_rejected(tmp_path: Path) -> None:
@@ -320,6 +326,8 @@ def test_wrong_type_rejected(tmp_path: Path, dotted: str, value: Any) -> None:
     [
         ("search.overfetch", 0),
         ("search.top_k", 0),
+        ("search.top_k", 99),
+        ("search.top_k", 101),
         ("search.b_initial_k", 0),
         ("search.faiss_threads", 0),
         ("stats.alpha", 0.0),
