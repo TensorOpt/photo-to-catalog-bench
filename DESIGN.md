@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.11, ready for implementation after the section 2 checks
+Status: design v2.8.12, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.12
+
+- `${VAR}` secrets are checked for form at load but read from the environment only when a connector first needs them, so commands that call no model (`data fetch`, `data prepare`, `analyze`, `report`, `cache`) and the unit tests run without API keys (9.1).
 
 ### Changes in v2.8.11
 
@@ -838,7 +842,7 @@ Follow `TensorOpt/search-rag-evaluation` (section 10):
 - Python 3.11 or later, **hatch** for environments and scripts (`eval` environment for commands, `dev` for `pytest`, `ruff`, `mypy`), the same `.gitlab-ci.yml` jobs (unit tests, lint, type check).
 - Dependencies: `numpy`, `scipy>=1.13` (the `asymptotic` method name of `scipy.stats.wilcoxon`), `pyyaml`, `faiss-cpu`, `pillow`, `imagehash`, `matplotlib`, `jinja2` (report HTML).
 - **No provider SDKs.** All API calls go through the house `_post_json` with retries, rebuilt on stdlib `http.client` with persistent connections instead of `urllib` (10.3).
-- Config as YAML with `${VAR}` secrets, resolved into frozen dataclasses, as in the house `config.py`. Commands use `argparse`.
+- Config as YAML with `${VAR}` secrets, resolved into frozen dataclasses, as in the house `config.py`, with one change: a secret-named key must still be a `${VAR}` placeholder (a literal is a `ConfigError` at load), but the dataclass keeps the variable name and the value is read from the environment only when a connector first uses it; a missing variable is then a `ConfigError` naming it. Commands that call no model therefore need no API keys. Commands use `argparse`.
 - `torch` and `transformers` only as an optional dependency group for the open-weight variants, with the transformers version pinned (3.6).
 - Copy the house `CLAUDE.md` conventions section into this repo's `CLAUDE.md` (no float equality, exhaustive branching on enumerated values, declare the interface a class implements, move with certainty, logging not `print`, narrow exception handling).
 
