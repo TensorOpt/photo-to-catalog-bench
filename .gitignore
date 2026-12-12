@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Benchmark local state (DESIGN.md §9.2)
+data/
+cache/
+logs/
+indexes/
+runs/
+verify/
+scratch/
+.hatch/

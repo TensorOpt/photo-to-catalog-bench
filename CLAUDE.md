@@ -1,0 +1,123 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Message format
+
+Start every message to the user with:
+
+`aye, aye Captain; TL;DR: <one-sentence summary of what follows>`
+
+Reports from one agent to another (subagent results) are exempt.
+
+## Project
+
+photo-to-catalog-bench measures how well three ways of finding a catalog product from a customer photo work: a VLM caption followed by text search (A, plus A+R with reranking), visual search over catalog images (B), and cross-modal search of the photo against the text index (C). It reports accuracy, latency and cost per query with bootstrap CIs and paired significance tests.
+
+- `DESIGN.md` is the source of truth for architecture, methodology and decisions. Read the relevant sections before changing code. When code and `DESIGN.md` disagree on a name or schema, `DESIGN.md` wins.
+- `docs/data-notes.md` holds the findings of the `DESIGN.md` section 2 checks and of every probe.
+- `PLAN.md` holds the task plan and its status. Each task has a Jira ticket under epic [TO-216](https://crsw.atlassian.net/browse/TO-216); the plan id (for example `M1.T3`) and the Jira key (for example `TO-220`) name the same task.
+- Agent roles are in `.claude/agents/`: `fable` (architect, auditor), `opus` (planner, reviewer), `sonnet` (developer).
+- Start sessions with `claude --agent fable`, so the main thread is the architect and can delegate to `opus` and `sonnet`.
+
+## Status
+
+Delete each line below once it stops being true, and this section when it is empty.
+
+- Only the package skeleton exists; none of the `bench` commands is implemented, and the `eval` environment has no scripts yet. List each script under Commands when its task adds it.
+- `.claude/agents/` doesn't exist, so the main session takes the three roles in turn (see Workflow).
+- The section 2 checks have not run and `docs/data-notes.md` doesn't exist. Pipeline code that depends on unconfirmed data or API facts waits until they pass (`DESIGN.md` section 2).
+- The repository can't be pushed from cloud sessions until the Claude GitHub App has access to `TensorOpt/photo-to-catalog-bench`.
+
+## Workflow
+
+Work moves through the roles in a fixed loop. The agent files hold the details.
+
+1. **Design** (`fable`): decisions and their rationale go into `DESIGN.md`. Only `fable` edits it. `sonnet` records section 2 findings and probe results in `docs/data-notes.md`.
+2. **Plan** (`opus`): `PLAN.md` holds milestones and tasks with ids like `M1.T3` and their Jira keys, each with context, dependencies, tasks and acceptance criteria. The Jira ticket carries the same four parts.
+3. **Implement** (`sonnet`): one task per delegation, one commit per task. Corrections after review are separate commits (see Commits).
+4. **Validate** (`opus`): verdict is PASS or CHANGES REQUESTED with `file:line` items.
+5. **Sign off** (`fable`): per milestone, after running the suite and reading the diff.
+
+Task status: `todo` -> `in progress` -> `done` (sonnet) -> `validated` (opus) -> `signed off` (fable).
+
+Subagents start with a fresh context. Every delegation names the Jira key and the `DESIGN.md` sections to read. Without the agent files, one session plays the roles in order: implement, then review its own diff against the acceptance criteria as `opus` would, then sign off after the full suite, lint and type check pass. A task starts only when the tasks it depends on are done.
+
+## Architecture
+
+Commands run in order: `data fetch` -> `data prepare` -> `verify` -> `index build` -> `run` -> `analyze` -> `report` (`DESIGN.md` sections 9.3, 9.5). Each command owns its outputs, so a downstream step can be redone without paying for the upstream ones. The rules that span modules:
+
+- **Who writes what** (sections 3.7, 9.3): `data fetch` writes only `data/raw/`, `data prepare` only `data/prepared/`, and every later command reads data only from `data/prepared/`. No command writes another command's outputs; `analyze` never modifies run files and `report` never computes statistics. Prepare is byte-reproducible for the same inputs and seed.
+- **One helper per rule** (section 3): every seeded pick goes through `derive_rng(seed, purpose, ...)`, after sorting candidates by their fixed key; the built-in `hash()` is never used for seeding. Everything hashed is serialised by the one `canonical_json()`. Bootstrap and permutation draws keep the house `Comparator` seeding (section 10.2).
+- **Fairness by type** (section 4.7): pipelines receive an `ImageQuery` (`query_id`, image bytes, SHA-512) and nothing else. Ground truth stays in the runner. Every system gets the identical materialised query bytes.
+- **Exact search, fixed tie-break** (section 4.1): FAISS `IndexFlatIP` on client-side L2-normalised vectors; ranked lists sort by score descending, then ID ascending. This is the one place where exact float comparison is intended.
+- **Index integrity** (section 4.8): `run` loads indexes only through the one function that checks row count, hashes, model, dimension, preprocessing and gallery. Directory names carry `<cfg8>`, a hash of every index-relevant setting.
+- **One cache, modes set by the command** (section 5.9): one SQLite cache, one key builder, one entry per item. The measured pass is always `write_only`, replay `read_only`, index build and smoke `read_write`; no flag changes this. Failed or refused results are never cached.
+- **Timing lives in the connector** (section 5.3): latency is `CallRecord.ms` from inside the HTTP client or the synchronised GPU timer, never a timer around a caching decorator. Connections are persistent, handshakes and stale-connection checks happen before the timer, and requests run at concurrency 1.
+- **No provider SDKs** (sections 9.1, 10.3): every API call goes through `_post_json` on stdlib `http.client`.
+- **Pre-registered statistics** (section 6.5): only a measured MVR run on the `full` gallery at `small` resolution is confirmatory. The two Holm families in `config.yaml -> stats.families` are the pre-registration; changing them after a run must be stated in the report.
+- **Paid guard** (section 9.6): `index build` and `run` refuse to start without prices for every model they call, and a full build or measured run needs `--confirm-cost` after an estimate.
+- **House code is copied, not imported** (section 10): modules come from `TensorOpt/search-rag-evaluation` at commit `af05a46` and are adapted here. Sections 10.5 and 10.6 list what must be written new or must not be reused (the house `Evaluator` among them).
+
+## Principles
+
+- **Simple, working solutions first.** Choose the most direct implementation that meets the requirement, and make it work before making it elegant. Match the style of surrounding code.
+- **DRY.** Every rule, constant, schema, and piece of knowledge has exactly one home. This applies to knowledge, not to any two lines that happen to look alike: don't extract an abstraction from a single occurrence.
+- **YAGNI.** Build what the current task needs. No speculative options, extension points, or configuration for hypothetical futures. If something seems useful later, ask `fable` to note it under "Later" in `DESIGN.md` instead of building it.
+- **SOLID.** Single responsibility per class and module. Pipelines depend on the protocols in `benchmark/common/protocols.py`, never on a provider's wire format. A new model is a new connector, not an edit to a pipeline.
+- **Standard library first.** `DESIGN.md` section 9.1 lists the allowed dependencies. Add another only when the standard library can't reasonably do the job; justify it in the commit message and add it to `pyproject.toml`.
+- **Don't assume API or runtime behavior.** When unsure how a library, API, or Python feature behaves, probe it: write a minimal script in `scratch/` (gitignored), run it, and record the finding with its date and version in `docs/data-notes.md` or in a comment next to the code that depends on it. A probe that calls a paid API needs the user's go-ahead (see Guardrails).
+- **TDD, in this order:**
+  1. Skeleton: modules, classes, signatures, types, docstrings, bodies raising `NotImplementedError`.
+  2. Unit tests, including edge cases and failure paths.
+  3. Run the tests and confirm they fail for the expected reason.
+  4. Implement until the tests pass.
+  5. Refactor with the tests green, then run the full suite, lint and type check.
+- **Think about what can go wrong.** Before implementing, list the edge cases and failure modes (bad input, partial failure, provider errors, retries, refusals, encoding, ties) and cover them with tests or explicit handling. `DESIGN.md` sections 5.6 and 9.4 are the starting list.
+
+## Conventions
+
+Copied from the house repository's `CLAUDE.md` (`DESIGN.md` section 9.1) and adapted.
+
+- **Declare the interface a concrete class satisfies.** Every concrete implementation, or its shared base, explicitly subclasses the ABC or `Protocol` it fulfils (for example `_BaseEmbedder(_Connector, Embedder)`, `CohereReranker` via `_BaseReranker(_Connector, RerankClient)`), even for structural `Protocol`s where Python does not require it. This makes implementations greppable and lets mypy check conformance at the class definition.
+- **Move with certainty.** Resolve unknowns at build time, not at runtime. If a dependency's capability, version or behavior is uncertain, pin the version that guarantees it and call it directly. No runtime feature detection (`getattr(mod, "feature", None)` probes) and no best-effort fallbacks.
+- **Never test float equality.** Don't compare floats with `==` or `!=` (including `== 0.0`). Use `math.isclose(a, b, abs_tol=1e-6)`, or `np.isclose(x, y, rtol=0.0, atol=1e-6)` for arrays, with a named tolerance (for example `ZERO_ABS_TOL = 1e-6`). The one exception is the FAISS cut-off tie check of `DESIGN.md` section 4.1.
+- **Exhaustive branching on enumerated values.** When behavior branches on an enumerated or config value, handle every valid value explicitly and raise a clear error on no match. Never fall through to a silent default.
+- **Descriptive names, without padding.** Prefer `mean_delta` over `obs`; a short idiomatic name is fine where context makes it plain (`idx`, `rank`, `k`).
+- **Handle exceptions meaningfully, never `except ...: pass`.** Catch the specific exception. If the condition is expected, say so: log at `debug` or `info` and continue (prefer `try/except/else`). If it is unexpected, log a `warning` or `error` with context, or let it propagate. Don't widen a `try` to swallow errors you did not mean to catch.
+- **Use logging, not `print()`.** Get a logger with `benchmark.common.logging_setup.get_logger(__name__)` and call `setup_logging()` once per entry point, passing the run's timestamp so the log lines up with the run's artifacts. The verify commands' Markdown summaries on stdout are the documented exception (`DESIGN.md` section 9.3).
+- **Check names and schemas against `DESIGN.md` before changing them,** and keep code and design consistent.
+- **Cross-references** in code and docs point only to `DESIGN.md` sections (for example `DESIGN.md §5.9`) or `docs/data-notes.md`, never to task ids or other transient documents. Re-point any reference in copied house code to the matching `DESIGN.md` section.
+
+## Commands
+
+Requires Python 3.11 or later and hatch (`pipx install hatch`, or `pip install --user hatch`). hatch creates the environments on first use. The open-weight variants (`b-dinov2`, `b-siglip2`) also need a CUDA GPU and the optional dependency group.
+
+- Tests: `hatch run dev:test`
+- One test file: `hatch run dev:test tests/unit/test_config.py`
+- One test by name: `hatch run dev:test -k test_name`
+- Lint: `hatch run dev:lint .`
+- Type check: `hatch run dev:typecheck`
+- Pipeline: each logical command of `DESIGN.md` section 9.3 (`bench data fetch`, `bench data prepare`, `bench verify ...`, `bench index build`, `bench run`, `bench replay`, `bench analyze`, `bench report`, `bench cache ...`) is a module under `scripts/`, run as `hatch run eval:<script> [args]`. Run order is in section 9.5.
+
+API keys come from the environment: `COHERE_API_KEY` (embedding and rerank) and `VLM_API_KEY` (the pinned VLM).
+
+## Commits
+
+The user has authorized agents to commit and push to a working branch without asking (2026-12-12). Never push to `main`.
+
+- Commit on the working branch: in a cloud session, the branch the session was assigned; otherwise a branch named after the Jira key. Push it after each commit.
+- Format: Conventional Commits, `<type>(<scope>): <summary>`. Pick the type from the content: `feat`, `fix`, `test`, `refactor`, `docs`, `build`, or `chore`.
+- The scope is the task's Jira key, for example `chore(TO-217): initial repo setup` or `feat(TO-218): add derive_rng and canonical_json`. Work outside any task uses the epic key, `TO-216`.
+- One commit per implemented task.
+- Corrections requested by the reviewer go in a new commit with the same scope. Never amend or squash them into the implementation commit.
+- Each role commits its own changes before handing back, so the working tree is clean at every handoff.
+
+## Guardrails
+
+- Never call a paid model API (Cohere embed or rerank, the VLM) unless the user explicitly asked for it in the current session. That covers commands that spend money without `--confirm-cost`: `bench verify cross-modal`, `bench verify rerank-pointwise`, `bench index build` (its cost probe embeds 100 items), `bench run --smoke` and `bench run --resume`. Never pass `--confirm-cost` or `--fill-missing-rerank` unless asked. Unit tests use stubbed clients and fake HTTP responses, never the network.
+- Ask before running `bench data fetch`, which downloads several GB. Never pass `--allow-large-fetch` (all original images, about 110 GB per `DESIGN.md` section 3.1) unless asked.
+- Never modify or delete files in `data/raw/`, `data/prepared/` (only `bench data prepare` writes there), existing run directories in `runs/`, or index directories in `indexes/`. Never run `bench cache purge` or delete `cache/cache.sqlite`: cache entries were paid for.
+- Pinning the VLM (`PIN_BEFORE_RUN` in `config.yaml`) and filling in `prices.yaml` are the owner's decisions. Don't fill them in.
+- No prompt tuning or model selection on measured queries; use only the reserved smoke groups (`DESIGN.md` section 4.7).
+- Never put secrets in code, config, cache keys, logs or artifacts. Config refers to them as `${VAR}`.

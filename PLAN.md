@@ -1,0 +1,536 @@
+# PLAN.md
+
+Task plan for the photo-to-catalog retrieval benchmark, Jira epic [TO-216](https://crsw.atlassian.net/browse/TO-216). `DESIGN.md` is the source of truth; every task names the sections it implements. Section numbers below (§) refer to `DESIGN.md`.
+
+Each task has one Jira ticket under TO-216, and its Jira key is the commit scope, for example `feat(TO-218): add derive_rng and canonical_json`.
+
+Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
+
+## Overview
+
+| Id | Jira | Task | Depends on | Status |
+|---|---|---|---|---|
+| M0.T1 | TO-217 | Initial repo setup | none | done |
+| M1.T1 | TO-218 | Common models, protocols, ranking, logging, determinism helpers | M0.T1 | todo |
+| M1.T2 | TO-219 | Config and prices loader | M1.T1 | todo |
+| M1.T3 | TO-220 | CSV and JSON artifact writers | M1.T2 | todo |
+| M1.T4 | TO-221 | Local SQLite cache and `bench cache` commands | M1.T1, M1.T2 | todo |
+| M1.T5 | TO-222 | Persistent-connection HTTP client (`_post_json`) | M1.T1, M1.T2 | todo |
+| M1.T6 | TO-223 | Cohere embedding and rerank connectors | M1.T4, M1.T5 | todo |
+| M1.T7 | TO-224 | VLM captioner connectors | M1.T4, M1.T5 | todo |
+| M1.T8 | TO-225 | Sample size power check | M1.T2 | todo |
+| M2.T1 | TO-226 | Section 2 data checks (items 1 to 6) | M0.T1 | todo |
+| M2.T2 | TO-227 | `bench data fetch` | M1.T5, M2.T1 | todo |
+| M2.T3 | TO-228 | `bench data prepare`: gallery, documents, catalog images | M2.T2 | todo |
+| M2.T4 | TO-229 | `bench data prepare`: relevance groups and MVR queries | M2.T3, M1.T8 | todo |
+| M2.T5 | TO-230 | `bench data prepare`: turntable (spin) query set | M2.T4 | todo |
+| M3.T1 | TO-231 | `bench verify cross-modal` and `bench verify rerank-pointwise` | M1.T6, M2.T4 | todo |
+| M3.T2 | TO-232 | Section 2 API checks (items 7 to 10) | M3.T1 | todo |
+| M4.T1 | TO-233 | Exact search with deterministic cut-off and B's adaptive k | M1.T1 | todo |
+| M4.T2 | TO-234 | `bench index build` and checked index loading | M4.T1, M1.T6, M1.T3, M2.T3 | todo |
+| M4.T3 | TO-235 | Open-weight image variants (`b-dinov2`, `b-siglip2`) | M4.T2 | todo |
+| M5.T1 | TO-236 | Caption and image pipelines | M4.T2, M1.T7 | todo |
+| M5.T2 | TO-237 | `bench run`: measured live pass and materialisation | M5.T1, M1.T3 | todo |
+| M5.T3 | TO-238 | `bench run`: resume, materialize, smoke and budget guard | M5.T2 | todo |
+| M5.T4 | TO-239 | `bench run --variability` | M5.T3 | todo |
+| M5.T5 | TO-240 | `bench replay` | M5.T3 | todo |
+| M6.T1 | TO-241 | Retrieval metrics | M1.T1 | todo |
+| M6.T2 | TO-242 | Statistics: house `Comparator` with five extensions | M1.T2 | todo |
+| M6.T3 | TO-243 | `bench analyze` | M5.T2, M6.T1, M6.T2 | todo |
+| M6.T4 | TO-244 | `bench report` | M6.T3 | todo |
+| M7.T1 | TO-245 | Build the `small-mvr` and `full` indexes (paid) | M3.T2, M4.T2 | todo |
+| M7.T2 | TO-246 | Pin the VLM, its settings and prices (owner) | M1.T7, M3.T2 | todo |
+| M7.T3 | TO-247 | Smoke run and end-to-end check (paid) | M7.T1, M7.T2, M5.T3, M6.T4 | todo |
+| M7.T4 | TO-248 | Measured primary run, analysis and report (paid) | M7.T3 | todo |
+| M7.T5 | TO-249 | Optional runs: spin set, `small` gallery, variants, variability (paid) | M7.T4, M4.T3, M5.T4 | todo |
+| M7.T6 | TO-250 | Search-engine deployment path for the report (section 2 item 11) | M0.T1 | todo |
+
+Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HTTP responses. M3.T2 and M7 spend money and need the owner's go-ahead (`CLAUDE.md`, Guardrails).
+
+---
+
+## M0: Repository setup
+
+### M0.T1: Initial repo setup (TO-217)
+
+**Context.** The repository holds only a license and a one-line README. Before any code, it needs the design, the agent rules, the plan, and the tooling of the house repository `TensorOpt/search-rag-evaluation` (§9.1, §9.2, §10.1).
+
+**Dependencies.** None.
+
+**Tasks.**
+- Add `DESIGN.md`, `CLAUDE.md` (adapted to this project), `README.md` and `PLAN.md`.
+- `.gitignore`: add `data/`, `cache/`, `logs/`, `indexes/`, `runs/`, `verify/`, `scratch/`.
+- `pyproject.toml` (hatchling, Python >= 3.11): project dependencies of §9.1 (`numpy`, `scipy>=1.13`, `pyyaml`, `faiss-cpu`, `pillow`, `imagehash`, `matplotlib`, `jinja2`); an optional dependency group for `torch` and a pinned `transformers`; hatch environments `eval` (command scripts) and `dev` (`pytest`, `ruff`, `mypy`, scripts `test`, `lint`, `typecheck`) as in the house repo; ruff and mypy settings.
+- Package skeleton of §9.2: `benchmark/` with its subpackages, `scripts/`, `tests/unit/`, `docs/`, `config/doc_template.txt`, `prompts/caption_v1.txt` (text of §4.2).
+- CI running the three dev jobs (unit tests, lint, type check). The repository is on GitHub, so this is a GitHub Actions workflow mirroring the house `.gitlab-ci.yml` jobs.
+- `NOTICE` (or file headers) carrying the MIT notice of the house code that later tasks copy.
+
+**Acceptance criteria.**
+- `hatch run dev:test`, `hatch run dev:lint .` and `hatch run dev:typecheck` pass on the skeleton.
+- The layout matches §9.2; the gitignored directories of §9.2 are ignored.
+- `prompts/caption_v1.txt` matches the prompt in §4.2 byte for byte (plus a final newline).
+- CLAUDE.md's Status section lists only what is still untrue.
+
+---
+
+## M1: Foundations
+
+### M1.T1: Common models, protocols, ranking, logging, determinism helpers (TO-218)
+
+**Context.** Shared types and helpers that every later module uses: the house `ScoredDoc`, `RankedResult`, protocols, `rerank_local` and logging (§10.1), plus this benchmark's types and the two helpers every seeded pick and hash goes through (§3).
+
+**Dependencies.** M0.T1.
+
+**Tasks.**
+- Copy and adapt from the house repo at `af05a46`: `benchmark/common/logging_setup.py` (unchanged), `models.py` (`ScoredDoc`, `RankedResult`), `protocols.py` (`Searcher`, `Reranker`, `RerankClient`, `Embedder`), `ranking.py` (`rerank_local`, tie-break: score descending, then ID ascending). Re-point doc references to `DESIGN.md` sections.
+- Add `ImageQuery` (only `query_id`, image bytes, SHA-512; §4.7), `Product`, `CallRecord` (§10.3, fields of `calls_{ts}.jsonl` in §10.4), and the protocols `ImageEmbedder` and `Captioner`.
+- Add `derive_rng(seed, *parts)` (SHA-256 of `f"{seed}:" + ":".join(parts)`, first 16 bytes big-endian into `numpy.random.SeedSequence`) and `canonical_json(obj)` (§3), each the only implementation.
+- Copy the house layering test (`tests/unit/test_import_graph.py`) adapted to this module list.
+
+**Acceptance criteria.**
+- `derive_rng` gives identical draws in two subprocesses started with different `PYTHONHASHSEED` values; a lint test fails if any module calls the built-in `hash()` (§9.4).
+- `canonical_json` output equals `json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)` and raises on NaN.
+- `ImageQuery` exposes no `group_id` or `product_id`.
+- `rerank_local` raises when the reranker returns a different number of scores and breaks equal scores by ID ascending.
+- Import-graph test passes in a fresh interpreter.
+
+### M1.T2: Config and prices loader (TO-219)
+
+**Context.** All settings come from `config.yaml` and `prices.yaml`, loaded into frozen dataclasses with `${VAR}` secrets, house style (§9.1, §9.7, §10.1).
+
+**Dependencies.** M1.T1.
+
+**Tasks.**
+- Copy `_substitute_env`, `_SECRET_KEY_RE`, `ConfigError` and the `load_config` pattern from the house `config.py`.
+- Frozen dataclasses for every block of §9.7 (`paths`, `dataset`, `defaults`, `models`, `variants`, `http`, `proxy`, `search`, `run`, `stats`, `report`) and for `prices.yaml`.
+- Unknown keys and out-of-range values are `ConfigError`s (`search.overfetch`, `top_k`, `b_initial_k` >= 1; `stats.alpha`, `stats.power.alpha` in (0, 1); `doc_byte_cap` >= 4; `proxy.layer` and `proxy.epoch` set together).
+- `a-large` inheritance from `models.vlm`: a set field replaces the inherited one whole (§10.3).
+- Ship `config.yaml` and `prices.yaml` with the values of §9.7, VLM fields as `PIN_BEFORE_RUN`.
+- Helpers the commands will use: `PIN_BEFORE_RUN` check, null `output_dimension` check, per-command price validation (§9.6).
+
+**Acceptance criteria.**
+- The shipped files load; a literal secret is rejected; `${VAR}` resolves from the environment.
+- `search.overfetch: 0` and `stats.power.alpha: 1.0` raise `ConfigError` (§9.4); an unknown key raises.
+- `a-large` with `extra_params` set does not merge the main VLM's `extra_params`.
+- Price validation lists every missing key for a given command and model set.
+
+### M1.T3: CSV and JSON artifact writers (TO-220)
+
+**Context.** Artifacts must be byte-stable and match the schemas of §5.2 and §10.4 (§10.1, §10.3).
+
+**Dependencies.** M1.T2.
+
+**Tasks.**
+- Copy `write_results_csv`, `write_comparison_csv`, `write_run_config`, `_redact_secrets`, `_float_cell`, `_bool_cell` from the house `io_csv.py`.
+- Add writers for `per_query_{ts}.csv` (column order of §5.2, variant columns in fixed order), `calls_{ts}.jsonl`, `metrics_{ts}.csv` and `latency_comparison_{ts}.csv`; atomic write (temporary name, then rename).
+- Copy the house schema-lint test, checking headers against §10.4.
+
+**Acceptance criteria.**
+- Writing the same rows twice gives byte-identical files; NaN becomes an empty cell; floats use `repr`.
+- `run_config` redacts secrets to their `${VAR}` names.
+- Header lint passes for every artifact schema of §10.4.
+
+### M1.T4: Local SQLite cache and `bench cache` commands (TO-221)
+
+**Context.** Every model call goes through one local cache with per-item granularity and command-set modes (§5.9, §10.3).
+
+**Dependencies.** M1.T1, M1.T2.
+
+**Tasks.**
+- Adapt the house `DiskCache`, `_serve_cached`, `CachingEmbedder`, `CachingRerankClient`: table `cache(namespace, key, value)` with the pragmas of §5.9, SHA-512 keys over canonical JSON requests, zlib-compressed JSON values, float32 vectors as base64.
+- One key builder for all clients; namespaces `<call type>/<model ID>` with the optional proxy suffix.
+- Modes `read_write`, `write_only`, `read_only`, `off`; deduplication only in `read_write`; failed and refused results never stored; `batch` record with the number of items actually sent.
+- Pointwise rerank keys, and the whole-request fallback when `pointwise_cache: false`.
+- Commands `bench cache stats`, `bench cache purge --namespace`, `bench cache verify [--sample N]`.
+
+**Acceptance criteria.** The `cache` tests of §9.4, plus:
+- `batch_size` equals unique items sent in `read_write` (70 of a 96-item chunk with 26 hits) and the shares sum to the batch usage; a `write_only` rerank request of 100 documents with one duplicate stores 99 entries with `batch_size = 100`.
+- A corrupt stored value fails fast; entries persist across instances.
+
+### M1.T5: Persistent-connection HTTP client (TO-222)
+
+**Context.** Latency is measured inside the client, on kept-alive connections, with handshakes and stale-connection checks outside the timer (§5.3, §5.6, §10.3).
+
+**Dependencies.** M1.T1, M1.T2.
+
+**Tasks.**
+- Rebuild the house `_post_json` on `http.client.HTTPSConnection`, one connection per `(scheme, host, port)` per client instance.
+- Return a `CallRecord`: attempts, failed attempts, `ms` of the successful attempt, `ms_incl_retries`, raw usage, `connection_reused`, `stale_reconnects`.
+- Idle check with `selectors` and a non-blocking TLS read; `Keep-Alive` `timeout=` and `max=`; explicit `connect()` before the timer; one transparent resend on a reused connection.
+- Retries per §5.6 (429, 5xx, connection errors, timeouts, `IncompleteRead`, `BadStatusLine`), backoff with jitter and cap, `Retry-After` as seconds or HTTP date up to the timeout; per-call-type timeouts set before every `connect()` and request.
+- Drain every response; bounded error bodies; streaming download helper with `Range` resume for `data fetch`.
+- `ProviderError`, `RateLimiter` (index build only) from the house code; proxy `Cache-Control` and `X-Cache` handling (§5.3).
+
+**Acceptance criteria.** The HTTP client tests of §9.4 (`run` section), including: two calls reuse one connection; a 500 ms TLS handshake delay adds nothing to `ms`; an idle-closed connection is replaced before the timer with attempts 1; a post-handshake TLS record keeps the connection (skipped without `openssl`); a close noticed after sending gives `stale_reconnects = 1`; a 429 with `Retry-After: 6` waits about 6 s despite `backoff_cap_s = 4`; `Retry-After: 3600` with a 60 s timeout stops retries; a body cut short is retried as `connection`; a 3 MB 200 response is read in full; a reconnect keeps the call type's timeout.
+
+### M1.T6: Cohere embedding and rerank connectors (TO-223)
+
+**Context.** Embed 5 Pro serves every text and image embedding; Rerank 5 serves A+R (§4.1, §4.3, §10.1, §10.3).
+
+**Dependencies.** M1.T4, M1.T5.
+
+**Tasks.**
+- Extend the house `CohereEmbedder`: text and image inputs (base64 data URLs), `input_type`, output dimension, `embedding_types`, `truncate: NONE`, batching, client-side L2 normalisation, vector-length check (`invalid_response` on mismatch), image token parsing.
+- Adapt `CohereReranker`: `max_tokens_per_doc`, `top_n = len(documents)`, realignment by index, the `meta.billed_units` unit check on every response.
+- Request JSON for image inputs as a placeholder until §2 item 7 confirms it, isolated in one function.
+
+**Acceptance criteria.**
+- Connector tests with fake HTTP responses, no network: request bodies, usage parsing, realignment, missing index raises, wrong billed unit gives `invalid_response`, wrong vector length gives `invalid_response`.
+- A stubbed vector of norm 3 ranks like its unit-norm version.
+
+### M1.T7: VLM captioner connectors (TO-224)
+
+**Context.** System A captions the photo with the pinned VLM through OpenAI-compatible, Anthropic or Gemini APIs, without SDKs (§4.2, §5.6, §10.3).
+
+**Dependencies.** M1.T4, M1.T5.
+
+**Tasks.**
+- `Captioner` connectors per provider: message layout (one user message, image first), auth headers, request paths, token-limit field, `temperature` (or omitted), recursive `extra_params` merge with conflicts as `ConfigError`.
+- Caption from text parts only (Gemini `thought` parts and Anthropic `thinking` blocks excluded); Gemini prompt-level blocks checked first; missing `content` or `parts` read with empty defaults.
+- Refusal and token-limit mappings of §5.6; `empty_output`; `a_caption_truncated`; output tokens including Gemini `thoughtsTokenCount`.
+
+**Acceptance criteria.** The VLM connector and refusal tests of §9.4: thinking text never reaches the caption; a Gemini prompt-level block gives `refused`; the Gemini URL never contains the key; per provider, content filter, refusal stop, safety finish and empty caption set `refused`; a `max_tokens` stop with text sets `caption_truncated`, without text gives `empty_output`.
+
+### M1.T8: Sample size power check (TO-225)
+
+**Context.** `prepare` and `analyze` report the minimum detectable Hit@1 difference with exact binomial power (§6.7).
+
+**Dependencies.** M1.T2.
+
+**Tasks.**
+- Exact power over `M ~ Binomial(N, d)` with precomputed rejection bounds `c_m` (sentinel -1), integer basis-point grid, `θ` clamped to 1, `"unreachable"` when 80% is not reached; lives in `benchmark/evaluation/stats.py`.
+
+**Acceptance criteria.** The power tests of §9.4: agreement with a 20,000-draw simulation within 0.01 for N = 500, d = 0.2, delta = 0.06; monotonic in delta; no delta above d evaluated; N = 20 gives `"unreachable"`; the d = 0.30 grid ends exactly at 0.30; `c_m = -1` for every `m <= 6` at alpha 0.025 and `c_7 = 0`.
+
+---
+
+## M2: Data
+
+### M2.T1: Section 2 data checks, items 1 to 6 (TO-226)
+
+**Context.** Several data facts come from papers and listings and must be confirmed against the bucket before pipeline code relies on them (§2). The bucket is public and free to read.
+
+**Dependencies.** M0.T1.
+
+**Tasks.**
+- Scratch probes (in `scratch/`) against `https://amazon-berkeley-objects.s3.amazonaws.com`: license files; `abo-mvr.csv.xz` columns, splits, group IDs, groups in several splits; whether BG renders are individual objects; listing fields and language tags (including bare `en`); small-image coverage, `images/metadata`, resolution and mode distribution; spin metadata key, `spin_id` mapping, per-frame azimuth and unit; usable group counts per split; spin and shared-`spin_id` counts.
+- Write `docs/data-notes.md` with each finding, its date and the object keys used.
+
+**Acceptance criteria.**
+- Every item 1 to 6 has a recorded answer or an explicit "could not confirm" with the reason.
+- Any failure that §2 says stops the work (renders only inside the archive, no group IDs, fewer than 300 usable groups, many `spin_id`s shared across MVR groups) is reported to the owner before M2.T2 starts.
+- No paid API call; downloads limited to metadata and samples (no full image archive unless the owner approves).
+
+### M2.T2: `bench data fetch` (TO-227)
+
+**Context.** Fetch downloads the archives and the individual objects the benchmark needs over plain HTTPS, resumably and verifiably (§3.1).
+
+**Dependencies.** M1.T5, M2.T1.
+
+**Tasks.**
+- `ListObjectsV2` paging (`IsTruncated`, `NextContinuationToken`), listings saved under `data/raw/s3_listings/`.
+- Streamed downloads to `.part`, size check against the listing, `Range` resume with the 206/200/416 rules, skip of complete files, `http.fetch_workers` parallel workers each with its own client.
+- Archive extraction with `.extracted` markers.
+- `select_candidates_for_fetch()` in `benchmark/datasets/abo.py` (renders per candidate listing, oversampled spin groups excluding validation-split groups, originals only for galleries set to `original`); `--allow-large-fetch` for `full` at `original`.
+- `data/raw/fetch_manifest.csv` with `ok` and `absent` rows, merged on re-run.
+
+**Acceptance criteria.** The fetch tests of §9.4: selection needs only metadata, listings and small images; originals only for candidate groups; a 2,500-key listing is read across three pages; an interrupted download leaves only a `.part` file and resumes; a short stream is retried with `Range`; spin frames only for the oversampled selection. No test touches the network.
+
+### M2.T3: `bench data prepare`: gallery, documents, catalog images (TO-228)
+
+**Context.** Prepare builds the shared gallery: the English language rule, the product document text, image validity and preprocessing (§3.2, §3.6, §3.7).
+
+**Dependencies.** M2.T2.
+
+**Tasks.**
+- Language rule per field (`en_US`, then alphabetical `en_*`, then bare `en`), bullets from the winning tag without duplicates, `lang_tags`.
+- Document text via `config/doc_template.txt` (jinja2, `StrictUndefined`) with the variable contract and rendering rules; NFC; character and byte caps; `doc_capped`; `max_doc_text_bytes`.
+- Image validity on small images (`img.load()`, `min_image_side`); hard-link predicate or re-encode; `catalog_512` for `original` galleries with the small-file fallback.
+- `products.jsonl`, `catalog_images.csv`, `exclusions.csv`, the parts of `prepare_meta.json` this step owns; canonical sorting; byte-identical reruns.
+
+**Acceptance criteria.** The prepare tests of §9.4 for language, caps, template, image validity, RGBA/EXIF/CMYK handling, `full` membership independent of originals, original fallback rows, and byte-identical reruns.
+
+### M2.T4: `bench data prepare`: relevance groups and MVR queries (TO-229)
+
+**Context.** Relevance groups, reserved warm-up and smoke groups, and one materialised query per group make the primary query set (§3.3, §3.5, §3.6, §6.7).
+
+**Dependencies.** M2.T3, M1.T8.
+
+**Tasks.**
+- Groups: MVR groups, `turntable-<spin_id>` merges, joins into MVR groups, singletons, the two-MVR-group rule; merge counts.
+- Validation-split predicate; 40 reserved groups drawn after filtering; stop below 40 usable validation groups or 300 usable groups.
+- One query per group from the seeded listing order, render validity and `absent` handling, query image materialisation (Lanczos to 768 px, baseline JPEG 90, no metadata), SHA-512.
+- `groups.csv`, `queries_mvr.csv`, `queries/mvr/*.jpg`, `small_galleries` in `products.jsonl`, the remaining `prepare_meta.json` fields including the power check.
+
+**Acceptance criteria.** The prepare tests of §9.4 for reserved groups after filtering, next listing on a failed first pick, `absent` renders, turntable and singleton groups, every query having a relevant product in each gallery, reserved groups never in the measured set, and query bytes matching their recorded SHA-512.
+
+### M2.T5: `bench data prepare`: turntable (spin) query set (TO-230)
+
+**Context.** The optional secondary query set uses real studio frames from angles the catalog lacks, capped and checked for leakage (§3.4).
+
+**Dependencies.** M2.T4.
+
+**Tasks.**
+- Seeded group walk skipping validation-split groups, stopping at `max_queries` or the fetched slice end with a warning; seeded product and frame picks within the yaw window; yaw from metadata or frame index.
+- pHash leakage check after EXIF transpose and alpha compositing, with fallbacks to other frames and products; exclusions as `<product_id>:<frame_index>`.
+- `queries_spin.csv`, `queries/spin/*.jpg`, `small-spin` membership; `max_queries: 0` disables the set.
+
+**Acceptance criteria.** The spin tests of §9.4: frame 6 of 24 has yaw 90°; a 13-group slice with 5 failures gives 8 queries and a warning, reading no frame outside the slice; one query per group; pHash fallback order; `small-spin` contents.
+
+---
+
+## M3: Verification commands
+
+### M3.T1: `bench verify cross-modal` and `bench verify rerank-pointwise` (TO-231)
+
+**Context.** Two standalone checks confirm the assumptions behind system C and the pointwise rerank cache before any index is built (§2 items 7 and 8, §9.3, §9.6).
+
+**Dependencies.** M1.T6, M2.T4.
+
+**Tasks.**
+- `verify cross-modal`: 5 seeded measured MVR queries against own `doc_text` and 20 seeded others; pass at 4 of 5; cache off; null dimension accepted.
+- `verify rerank-pointwise [--model ID]...`: 20 queries by `item_name`, 100 documents each; repeat, permutation and subset requests; tolerance `max(pointwise_tolerance, 3 × noise floor)`; cache off.
+- JSON outputs of §10.4 under `verify/`, Markdown summary on stdout, non-zero exit on failure; cost printed only if prices are set.
+
+**Acceptance criteria.** With stubbed clients: a failing check exits non-zero after writing its JSON; the rerank check refuses to start when the document caps exceed `max_tokens_per_doc`; neither command needs prices or `--confirm-cost`.
+
+### M3.T2: Section 2 API checks, items 7 to 10 (TO-232)
+
+**Context.** Model IDs, dimensions, batch limits, billing units and request shapes must be confirmed against the live APIs (§2 items 7 to 10). This task spends money and needs the owner's keys and go-ahead.
+
+**Dependencies.** M3.T1.
+
+**Tasks.**
+- Confirm the Embed 5 Pro and Rerank 5 facts listed in §2 items 7 and 8; run both verify commands; record results in `docs/data-notes.md`.
+- Set `output_dimension`, `batch_size_image`, `billing_unit`, `query_budget_tokens`, `pointwise_cache` and the confirmed prices.
+- Item 10 only if the model proxy is used.
+
+**Acceptance criteria.** Both verify commands pass (or the fallback of §2 item 8 is configured); every config value marked "set from section 2" is filled; findings recorded with dates.
+
+---
+
+## M4: Indexes
+
+### M4.T1: Exact search with deterministic cut-off and B's adaptive k (TO-233)
+
+**Context.** All systems use exact FAISS search with a tie-safe cut-off; B aggregates images to products with an adaptive k (§4.1, §4.4).
+
+**Dependencies.** M1.T1.
+
+**Tasks.**
+- Over-fetch loop with doubling, clamp to `ntotal`, no `-1` entries, sort by score then entry ID.
+- B: complete boundary tie group, max per product, top 100 products, adaptive nominal k, `b_k_final` and `b_n_images_kept`; `faiss_threads` setting and assertion.
+
+**Acceptance criteria.** The search tests of §9.4: 130 identical vectors with k = 100 keep the 100 smallest IDs; 80 identical vectors return 80 results without `-1`; one product owning more than 1,000 top images still yields 100 products; a product tied at the k-th score with a smaller ID enters the top 100.
+
+### M4.T2: `bench index build` and checked index loading (TO-234)
+
+**Context.** The text and image indexes are built once through the cache, with a cost probe, build logs and integrity metadata, and loaded only through one checking function (§4.8, §5.5, §9.6).
+
+**Dependencies.** M4.T1, M1.T6, M1.T3, M2.T3.
+
+**Tasks.**
+- Index hash and `<cfg8>` directory names; existing-meta comparison; complete-index exit.
+- Cost probe (100 seeded items, `probe_log.jsonl`) without `--confirm-cost`; full build with it; `build_log.jsonl` with sessions; abort on failed batch without final files.
+- `index.faiss`, `index_map.csv`, `index_meta.json` with paid and from-scratch usage and `wall_s_total`.
+- One load function checking row count, both hashes, model, dimension, preprocessing and gallery.
+- Price and `output_dimension` checks; `RateLimiter` only here.
+
+**Acceptance criteria.** The `index` and build-log tests of §9.4, including stale index refused after prepare with another seed, all-cached build with from-scratch cost from batch shares, resumed build appending with `session = 1`, a single 2.2 s call adding 2.2 s, and a complete index left byte-identical.
+
+### M4.T3: Open-weight image variants (TO-235)
+
+**Context.** `b-dinov2` and `b-siglip2` are open-weight references for B, run on a GPU with pad-to-square preprocessing and synchronised timing (§3.6, §4.6, §5.4).
+
+**Dependencies.** M4.T2.
+
+**Tasks.**
+- `benchmark/providers/local_image.py`: processor classes loaded explicitly (`BitImageProcessorPil`, `SiglipImageProcessorPil`), pad to square, resize with the processor's resample, `do_resize=False`; DINOv2 CLS feature, SigLIP2 `SiglipVisionModel` `pooler_output`; fp16 to float32; revision resolved to the commit SHA.
+- GPU timing with `torch.cuda.synchronize()`; `gpu_seconds` usage; `local_embed` cache namespace; variant index builds.
+
+**Acceptance criteria.** The variant tests of §9.4: a 4:1 image keeps the whole object; tensors are 224 × 224 and 384 × 384; the SigLIP2 feature is a 2D float tensor from `pooler_output`. Tests that need a GPU or model weights are skipped when unavailable.
+
+---
+
+## M5: Pipelines and runs
+
+### M5.T1: Caption and image pipelines (TO-236)
+
+**Context.** Each query runs a caption pipeline (A, A+R, `a+r-fast`) and an image pipeline (B and C sharing one embedding), plus variant pipelines (§4.2 to §4.5, §5.1, §5.6).
+
+**Dependencies.** M4.T2, M1.T7.
+
+**Tasks.**
+- Caption pipeline: caption, embed, text search, rerank (Pro and optional Fast in `rerank_order`); upstream failures skip later calls with attempts 0; empty captions never embedded.
+- Image pipeline: one query-image embedding, B and C searches in `search_order`.
+- Pipeline order from one seeded shuffle over a canonical list; per-query record fields and composite timings of §5.2.
+
+**Acceptance criteria.** The pipeline tests of §9.4: B and C share one vector object; A+R never introduces a product outside A's top 100; pipeline order independent of `--variant` flag order; a failing Pro rerank does not block Fast and the reverse; a measured run sends all 100 rerank documents even with duplicates; refused caption gives zero downstream attempts and no cache write.
+
+### M5.T2: `bench run`: measured live pass and materialisation (TO-237)
+
+**Context.** One sequential live pass produces every measurement, logged per query and materialised into the run artifacts (§5.3, §5.7, §10.4).
+
+**Dependencies.** M5.T1, M1.T3.
+
+**Tasks.**
+- Run directory and `run_config_{ts}.json` at start; `write_only` cache, fixed; warm-up of every active pipeline; FAISS thread assertion.
+- `progress.jsonl` with fsync per query (warm-up lines with calls only); materialisation into `per_query`, `result`, `calls` and `query_vectors` files plus diagnostics.
+- Failure limit: finish, materialise, exit non-zero above `max_failure_rate` for a main system.
+- Proxy cache-hit abort; `PIN_BEFORE_RUN` and null dimension refusal; CLI flags of §9.3 for this mode.
+
+**Acceptance criteria.** The `run` tests of §9.4 for: no mode other than `write_only` for measured queries; 3 of 50 failures materialise and exit non-zero with NaN vector rows; `query_vectors` loads with `allow_pickle=False` and has the variant array names; empty-caption handling; warm-up calls present with `phase = warmup` after a kill and `--materialize`.
+
+### M5.T3: `bench run`: resume, materialize, smoke and budget guard (TO-238)
+
+**Context.** Runs must survive crashes, smoke runs feed the cost estimate, and paid runs need explicit approval (§5.7, §9.3, §9.6).
+
+**Dependencies.** M5.T2.
+
+**Tasks.**
+- `--resume`: config, index and query-set hash checks, skip set, warm-up again, `session` increments; `--materialize`; truncated final line handling.
+- `--smoke`: 20 smoke groups, `read_write` cache, `estimate_eligible`, stop on `empty_output`.
+- Budget guard: price checks, smoke-run matching on the `models` block and active variants, estimate × (measured + 20), `--confirm-cost`, `--estimate-from`.
+- Every invalid CLI combination of §9.3 fails before any work.
+
+**Acceptance criteria.** The tests of §9.4 for resume equivalence after 7 of 20 queries, config-hash abort, truncated and corrupt progress lines, smoke eligibility (one `http_500`, all refused), `empty_output` exit, duplicate-document smoke rerank billing, partial rerank hits, caps mismatch refusal, and invalid CLI combinations.
+
+### M5.T4: `bench run --variability` (TO-239)
+
+**Context.** An optional run measures how stable A's captions and results are across repeated calls (§5.8).
+
+**Dependencies.** M5.T3.
+
+**Tasks.**
+- Seeded subset of a run's measured queries, `repeats` captions each, `repeat_index` in cache keys, `write_only`; `variability_{ts}.csv`, `result_{ts}.csv` with `A-rep<i>`, `calls_{ts}.jsonl`; resume by (query, repeat); budget estimate.
+
+**Acceptance criteria.** Different `repeat_index` values give different keys; an interrupted run after 4 of 10 queries resumes at the next pair; no `per_query` or `query_vectors` file is written.
+
+### M5.T5: `bench replay` (TO-240)
+
+**Context.** Replay recomputes rankings for an existing run from its recorded inputs after a change in search or aggregation code (§5.9).
+
+**Dependencies.** M5.T3.
+
+**Tasks.**
+- Indexes from the source run's directories through the integrity check; captions, vectors and rerank scores from the source run; rerank reuse when A's top 100 set is unchanged; missing pairs abort or, with `--fill-missing-rerank --confirm-cost`, are scored live.
+- Failures carried over; `r_billed` and `r_billed_live` rules; temporary directory renamed on success; calls copied plus `replay_fill`.
+
+**Acceptance criteria.** The `replay` tests of §9.4, and replay of an unchanged run reproduces its metrics and comparison files byte for byte (house reproducibility test).
+
+---
+
+## M6: Analysis and report
+
+### M6.T1: Retrieval metrics (TO-241)
+
+**Context.** Accuracy is computed only by `analyze`, from ranked lists and groups (§6.1, §10.5).
+
+**Dependencies.** M1.T1.
+
+**Tasks.**
+- `benchmark/evaluation/metrics.py`: Hit@k, reciprocal rank, first relevant rank, with multiple relevant products per group. Do not reuse the house `Evaluator`.
+
+**Acceptance criteria.** The `metrics` tests of §9.4 on hand-made rankings, including no-hit cases.
+
+### M6.T2: Statistics: house `Comparator` with five extensions (TO-242)
+
+**Context.** Paired bootstrap CIs and tests come from the house `Comparator`, extended for this benchmark's metrics, latency, Holm and two families (§6, §10.2).
+
+**Dependencies.** M1.T2.
+
+**Tasks.**
+- Copy `Comparator`, `Contrast`, `StatsCfg`, `ComparisonResult` and their tests; metric list as a parameter; `compare_latency()` with median-of-differences CI, `share_first_faster` and pinned Wilcoxon; p95 bootstrap helper; Holm; two families applied by one function; contrast direction (alternative, A).
+
+**Acceptance criteria.** The `stats` tests of §9.4: permutation vs exact McNemar within 0.015; latency estimand checks; pinned asymptotic Wilcoxon at N = 30 and N = 400; sign-flip and bootstrap determinism; Holm on hand-computed examples; untestable family member fails without `--allow-degenerate` and gets p = 1.0 with m unchanged.
+
+### M6.T3: `bench analyze` (TO-243)
+
+**Context.** Analyze turns a materialised run into metrics, comparisons, cost tables and `summary.json`, without calling a model (§5.4, §5.6, §6, §7.1, §10.4).
+
+**Dependencies.** M5.T2, M6.T1, M6.T2.
+
+**Tasks.**
+- `metrics_{ts}.csv` (one row per system and measured query, failures as misses); confirmatory detection; families; latency eligibility and exclusions; sensitivity rows; cost per 1,000 queries, cost contrasts, actual spend, indexing cost, GPU ranges; billing-unit check; power for the run's own N; observed discordance; product-type breakdown; example selection; variability shares.
+- `comparison_{ts}.csv`, `latency_comparison_{ts}.csv`, `analysis_{ts}.json`, `summary.json` (strict JSON, nulls for empty denominators).
+- `--allow-high-failure-rate`, `--allow-degenerate`, `--variability-run` validation.
+
+**Acceptance criteria.** The `analyze` tests of §9.4, analyze twice gives identical files, a fully cached smoke run gives null latency and no NaN, spin and smoke runs are not confirmatory.
+
+### M6.T4: `bench report` (TO-244)
+
+**Context.** The report explains the result to a non-technical reader and holds the technical appendix; it reads only `summary.json` and images (§7).
+
+**Dependencies.** M6.T3.
+
+**Tasks.**
+- `report.md` main section and appendix per §7.1 and §7.2; smoke and replay headings; exploratory rows without p-values; Wilcoxon wording of §6.4; limitations of §8.
+- `examples.html` with inline thumbnails; `assets/` copies; plots (Hit@1 and Hit@5 with CIs, latency ECDF, cost per 1,000) as PNG and SVG; `--related-run` links.
+
+**Acceptance criteria.** On a fixture `summary.json`: the report never reads run files; no p-value appears for exploratory rows; empty top-3 lists render as "no result"; the report directory works without `data/`.
+
+---
+
+## M7: Execution
+
+These tasks spend money or need owner decisions; each starts only with the owner's go-ahead.
+
+### M7.T1: Build the `small-mvr` and `full` indexes (TO-245)
+
+**Context.** Indexing cost is reported separately; `small-mvr` first because it is cheap (§5.5, §9.5).
+
+**Dependencies.** M3.T2, M4.T2.
+
+**Tasks.** Probe and build the text and image indexes for `small-mvr`, then `full`; record indexing cost.
+
+**Acceptance criteria.** Four complete indexes pass the load check; paid and from-scratch costs recorded.
+
+### M7.T2: Pin the VLM, its settings and prices (TO-246)
+
+**Context.** System A must use the VLM the target platform deploys; its settings must give non-empty captions within `max_tokens` (§2 item 9, §4.2).
+
+**Dependencies.** M1.T7, M3.T2.
+
+**Tasks.** Owner pins provider, model ID and base URL; confirm item 9 (refusal fields, reasoning, temperature, token-limit field) with 20 test captions; fill `prices.yaml`; record in `docs/data-notes.md`.
+
+**Acceptance criteria.** No `PIN_BEFORE_RUN` remains; 20 test captions are non-empty; prices have source and date.
+
+### M7.T3: Smoke run and end-to-end check (TO-247)
+
+**Context.** The smoke run validates the whole chain on 20 reserved queries and is the source of the measured run's cost estimate (§9.5).
+
+**Dependencies.** M7.T1, M7.T2, M5.T3, M6.T4.
+
+**Tasks.** `bench run --smoke --gallery small`; inspect captions and rankings; check fresh connections per host; `analyze` and `report` on the smoke run.
+
+**Acceptance criteria.** No `empty_output`; about one fresh connection per host; `estimate_eligible: true`; a smoke report headed as such.
+
+### M7.T4: Measured primary run, analysis and report (TO-248)
+
+**Context.** The confirmatory result: MVR queries, `full` gallery, `small` resolution (§6.5, §9.5).
+
+**Dependencies.** M7.T3.
+
+**Tasks.** `bench run --confirm-cost`, then `analyze` and `report`.
+
+**Acceptance criteria.** Failure rate within `max_failure_rate`; `confirmatory: true`; report generated with all sections of §7.
+
+### M7.T5: Optional runs (TO-249)
+
+**Context.** Sensitivity and exploratory runs: spin set, `small` gallery, `original` resolution, variants, caption variability (§9.5 step 6).
+
+**Dependencies.** M7.T4, M4.T3, M5.T4.
+
+**Tasks.** Run the options the owner selects, each with its own `analyze` and `report`; link them from the main report with `--related-run`.
+
+**Acceptance criteria.** Each selected run has a report; the main report links them.
+
+### M7.T6: Search-engine deployment path for the report (TO-250)
+
+**Context.** Report section 7.1 explains how each system maps onto a typical search stack (§2 item 11).
+
+**Dependencies.** M0.T1.
+
+**Tasks.** Find the Elasticsearch versions the target platform's customers run, the status of the multimodal `embedding` inference task, and whether Elastic's Cohere service accepts image input; record with sources in `docs/data-notes.md`.
+
+**Acceptance criteria.** Each question answered with a cited source and date, or marked unconfirmed.

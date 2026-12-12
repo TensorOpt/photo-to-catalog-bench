@@ -1,0 +1,28 @@
+# Unit tests, lint and type check: the three dev-environment jobs of the house
+# .gitlab-ci.yml (DESIGN.md §9.1), on GitHub Actions because this repository is on GitHub.
+# No provider secrets are referenced; tests never touch the network.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [test, lint, typecheck]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install hatch
+      - if: matrix.job == 'test'
+        run: hatch run dev:test tests/unit -q
+      - if: matrix.job == 'lint'
+        run: hatch run dev:lint .
+      - if: matrix.job == 'typecheck'
+        run: hatch run dev:typecheck

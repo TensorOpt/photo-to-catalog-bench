@@ -1,0 +1,5 @@
+You are helping find this exact product in an online catalog.
+Describe the product in the photo as a catalog listing would:
+product type, brand if visible, colour, material, shape, and any
+distinctive features or visible text. Ignore the background.
+Answer with one paragraph of at most 80 words and nothing else.

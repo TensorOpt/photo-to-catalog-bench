@@ -1,2 +1,110 @@
 # photo-to-catalog-bench
-Benchmark for finding the catalog product from a customer photo: VLM caption-then-search vs. visual search vs. cross-modal search, with paired tests, bootstrap CIs, latency and cost per query.
+
+A customer takes a photo of a product and wants the matching catalog entry. A common plan on LLM platforms is to ask a vision-language model (VLM) to describe the photo, embed the description, and run a text search over the catalog. This benchmark measures that plan against two alternatives that need no VLM, all built on the same multimodal embedding model, and reports which one finds the right product more often, how fast, and at what cost.
+
+The point is the method: which approach is better is only known because it was measured, under identical conditions, with confidence intervals and paired significance tests. The benchmark compares a typical implementation of each approach; it does not try to build the best possible system.
+
+**Status:** design complete (`DESIGN.md`, v2.8.11); implementation is starting. `PLAN.md` lists the tasks and their status, each tracked as a Jira ticket under epic TO-216. Only the package skeleton exists so far: the commands below describe the planned interface and do not run yet.
+
+## Systems
+
+| | System | Query | Searches |
+|---|---|---|---|
+| A | Caption, then text search | VLM caption, embedded as text | Text index (one vector per product) |
+| A+R | A with reranking | A's caption, reranked over A's top 100 | Text index |
+| B | Visual search | Photo, embedded as an image | Image index (one vector per catalog image) |
+| C | Cross-modal search | Photo, embedded as an image | The same text index as A |
+
+A vs C isolates the captioning step: same model, same index, and the only difference is whether a VLM first turns the photo into text. A vs B shows what a separate image index adds. Every system uses Cohere Embed 5 Pro; A+R uses Cohere Rerank 5. The VLM is pinned by the owner to the model the target platform actually deploys. Optional exploratory variants: a larger VLM (`a-large`), Rerank 5 Fast (`a+r-fast`), and open-weight image models on a GPU (`b-dinov2`, `b-siglip2`).
+
+## What is measured
+
+- **Accuracy:** Hit@1, Hit@5 and MRR@100 per system, plus A's Hit@100 as the ceiling for A+R.
+- **Latency:** median and p95 per system and per stage, client-side, at concurrency 1 over persistent connections.
+- **Cost:** per 1,000 queries from provider-reported usage, with A's token breakdown; one-time indexing cost reported separately.
+- **Statistics:** percentile bootstrap CIs, paired sign-flip permutation tests for accuracy, Wilcoxon signed-rank for latency, and Holm correction within two pre-registered families. Primary: Hit@1 for A vs B and A vs C. Secondary: Hit@5, MRR@100 and total latency for the same pairs. Everything else is exploratory and reported with CIs only.
+
+`DESIGN.md` section 6 defines each test; section 8 lists the limitations the report must state.
+
+## Data
+
+[Amazon Berkeley Objects (ABO)](https://amazon-berkeley-objects.s3.amazonaws.com/index.html): product listings with English metadata form the catalog, and catalog images form the image index. Queries are the background renders of the ABO multi-view retrieval (MVR) benchmark, one per relevance group, standing in for customer photos; frames from 360° turntable sequences form an optional second query set. Relevance is membership in the same MVR group. Selection, filtering and preprocessing rules are in `DESIGN.md` section 3.
+
+The license is unconfirmed: the AWS Open Data registry lists CC BY-NC 4.0 and the dataset page mentions CC BY 4.0 (`DESIGN.md` section 2, item 1). Treat the data as non-commercial until that check is done.
+
+## Development
+
+```bash
+hatch run dev:test
+```
+
+```bash
+hatch run dev:lint .
+```
+
+```bash
+hatch run dev:typecheck
+```
+
+CI (`.github/workflows/ci.yml`) runs the same three checks.
+
+## Requirements
+
+- Python 3.11 or later and [hatch](https://hatch.pypa.io/) (`pipx install hatch`).
+- A Cohere API key (`COHERE_API_KEY`) and an API key for the pinned VLM (`VLM_API_KEY`).
+- Disk space for the dataset: the small catalog images alone are about 3 GB (`DESIGN.md` section 2, item 5).
+- For the open-weight variants only: a CUDA GPU and the optional `torch`/`transformers` dependency group.
+
+## Running the benchmark
+
+Each command below is a logical name from `DESIGN.md` section 9.3; it runs as `hatch run eval:<script>`. The order follows section 9.5.
+
+1. Run the section 2 checks and write them up in `docs/data-notes.md`.
+2. Fetch and prepare the data: `bench data fetch`, then `bench data prepare`.
+3. Sanity-check the models: `bench verify cross-modal` (images and texts share one vector space) and `bench verify rerank-pointwise` (rerank scores do not depend on the other documents in the request).
+4. Build the indexes, `small-mvr` first, then `full`: `bench index build --index text|image --gallery <gallery>`. Without `--confirm-cost` this embeds a 100-item sample and prints an estimate.
+5. Pin the VLM in `config.yaml` and fill in its price in `prices.yaml`.
+6. Smoke run on 20 reserved queries: `bench run --smoke --gallery small`, then `analyze` and `report` on it as an end-to-end check.
+7. Measured run: `bench run --confirm-cost` (MVR queries, `full` gallery). It needs a smoke run as the source of its cost estimate.
+8. `bench analyze --run <run_id>`, then `bench report --run <run_id>`.
+
+Optional runs: the turntable query set (`--query-set spin`), the `small` gallery, variants (`--variant <id>`), and caption variability (`bench run --variability <run_id>`). If search or aggregation code changes after a run, `bench replay --run <run_id>` recomputes rankings from the run's recorded captions, vectors and rerank scores, without a new live pass.
+
+### Cost safety
+
+- `index build` and every `run` refuse to start while a model they call has no price in `prices.yaml`.
+- A full index build or measured run prints an estimate and needs `--confirm-cost`.
+- Every model call goes through a local SQLite cache (`cache/cache.sqlite`), so rebuilds, smoke runs, replays and re-analysis do not pay twice. The measured pass writes to the cache but never reads from it, so its latency and usage come from real calls.
+- An interrupted run continues with `bench run --resume <run_id>`; at most the query in flight is lost.
+
+## Outputs
+
+Each run lives in `runs/<run_id>/`, where `run_id` is the UTC start time (`YYYYMMDDTHHMMSSZ`):
+
+- `run_config_{ts}.json`: resolved config with secrets redacted, model IDs and revisions, index hashes, host and library versions.
+- `per_query_{ts}.csv`, `result_{ts}.csv`, `calls_{ts}.jsonl`, `query_vectors_{ts}.npz`: per-query measurements, ranked lists, one line per API call, query vectors.
+- From `analyze`: `metrics_{ts}.csv`, `comparison_{ts}.csv`, `latency_comparison_{ts}.csv`, `analysis_{ts}.json`, `summary.json`.
+- From `report`: `report/report.md` (a plain-language summary followed by a technical appendix), `report/examples.html` with side-by-side examples, and plots as PNG and SVG.
+
+Schemas are in `DESIGN.md` section 10.4.
+
+## Repository
+
+| Path | Content |
+|---|---|
+| `DESIGN.md` | Architecture, methodology and decisions; the source of truth |
+| `PLAN.md` | Tasks, dependencies, acceptance criteria and status |
+| `docs/data-notes.md` | Findings of the section 2 checks |
+| `CLAUDE.md` | Working rules for Claude Code agents |
+| `config.yaml`, `prices.yaml` | Models, seeds, sizes and statistics; prices with source and date |
+| `benchmark/` | The package (layout in `DESIGN.md` section 9.2) |
+| `scripts/` | One module per command |
+| `tests/` | Unit tests; no test touches the network |
+
+`data/`, `cache/`, `logs/`, `indexes/`, `runs/` and `verify/` hold local state and are not committed.
+
+## Provenance and license
+
+Parts of the code are adapted from [`TensorOpt/search-rag-evaluation`](https://github.com/TensorOpt/search-rag-evaluation) at commit `af05a46` (MIT License). `DESIGN.md` section 10 lists what is reused and how it changes.
+
+This repository is licensed under the Apache License 2.0; see `LICENSE`. `NOTICE` carries the MIT notice of the adapted house code.

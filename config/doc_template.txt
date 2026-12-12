@@ -1,0 +1,9 @@
+{#- Product document text (DESIGN.md §3.2). Python passes cleaned values: item_name (str),
+    brand, product_type, color, material, model (str or None) and bullets (list of str).
+    The template only orders clauses and omits empty ones; whitespace is normalised afterwards. -#}
+{%- set clauses = [item_name] -%}
+{%- for label, value in [("Brand", brand), ("Type", product_type), ("Color", color), ("Material", material), ("Model", model)] -%}
+{%- if value %}{% set _ = clauses.append(label ~ ": " ~ value) %}{% endif -%}
+{%- endfor -%}
+{%- for bullet in bullets %}{% set _ = clauses.append(bullet) %}{% endfor -%}
+{{ clauses | join(". ") }}.
