@@ -1,0 +1,459 @@
+"""CSV and JSON artifact writers with fixed schemas (DESIGN.md §5.2, §10.1, §10.4).
+
+One writer per artifact of a run directory, each naming its file with the run's UTC timestamp
+``YYYYMMDDTHHMMSSZ`` (DESIGN.md §5.7):
+
+- :func:`write_results_csv`           -> ``result_{ts}.csv``
+- :func:`write_per_query_csv`         -> ``per_query_{ts}.csv``
+- :func:`write_calls_jsonl`           -> ``calls_{ts}.jsonl``
+- :func:`write_metrics_csv`           -> ``metrics_{ts}.csv``
+- :func:`write_comparison_csv`        -> ``comparison_{ts}.csv``
+- :func:`write_latency_comparison_csv` -> ``latency_comparison_{ts}.csv``
+- :func:`write_run_config`            -> ``run_config_{ts}.json``
+
+Serialisation rules (byte-stable files, DESIGN.md §10.1):
+
+- CSVs are UTF-8, comma-separated, ``\\n`` line ends, header present, written with :mod:`csv`.
+- A float cell is ``repr`` of the float; ``None`` and NaN are empty cells. Booleans are lowercase
+  ``true`` and ``false``. No cell holds a list or JSON.
+- Table rows are mappings keyed by column name and must hold exactly the columns of the schema:
+  a missing or unknown column is an error, never a silent default.
+- JSON has sorted keys and no NaN: calls lines use :func:`benchmark.common.determinism.canonical_json`;
+  the run config is the same data, indented for reading.
+- Every file is written to a temporary name in its own directory and then renamed with
+  :func:`os.replace`, so a reader never sees a half-written artifact.
+
+Imports ``benchmark.common`` and ``benchmark.config`` and the standard library only. ``config``
+does not import this module.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import math
+import os
+import tempfile
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from benchmark.common.determinism import canonical_json
+from benchmark.common.logging_setup import get_logger
+from benchmark.common.models import RankedResult
+from benchmark.config import _ENV_PLACEHOLDER, _SECRET_KEY_RE, VARIANT_IDS, Config
+
+logger = get_logger(__name__)
+
+REDACTED = "${REDACTED}"
+
+RESULT_HEADER: tuple[str, ...] = ("variant", "query_id", "product_id", "score", "position")
+
+METRICS_HEADER: tuple[str, ...] = (
+    "variant",
+    "query_id",
+    "hit@1",
+    "hit@5",
+    "hit@100",
+    "mrr@100",
+    "first_relevant_rank",
+    "n_results",
+)
+
+_COMPARISON_STATS: tuple[str, ...] = (
+    "delta",
+    "delta_ci_lo",
+    "delta_ci_high",
+)
+_FAMILY_FLAGS: tuple[str, ...] = (
+    "significant_raw",
+    "in_family",
+    "p_value_adjusted",
+    "significant",
+    "n_common",
+)
+
+COMPARISON_HEADER: tuple[str, ...] = (
+    "system_a",
+    "system_b",
+    "metric",
+    "value_a",
+    "value_b",
+    *_COMPARISON_STATS,
+    "p_value",
+    *_FAMILY_FLAGS,
+)
+
+LATENCY_COMPARISON_HEADER: tuple[str, ...] = (
+    "system_a",
+    "system_b",
+    "metric",
+    "median_a",
+    "median_b",
+    *_COMPARISON_STATS,
+    "share_first_faster",
+    "p_value",
+    *_FAMILY_FLAGS,
+)
+
+# --- per_query_{ts}.csv (DESIGN.md §5.2) ------------------------------------------------------
+
+_PER_QUERY_SHARED: tuple[str, ...] = (
+    "query_id",
+    "group_id",
+    "product_id",
+    "view_id",
+    "frame_index",
+    "query_bytes",
+    "query_width",
+    "query_height",
+    "pipeline_order",
+    "search_order",
+    "rerank_order",
+    "session",
+)
+#: Caption pipeline (A and A+R), in the row order of the §5.2 table. The ``a_`` columns, with the
+#: ``a_`` prefix replaced, are also the columns of variant ``a-large`` ("the same order as A's").
+_PER_QUERY_CAPTION: tuple[str, ...] = (
+    "a_caption",
+    "a_caption_truncated",
+    "a_ms_caption",
+    "a_ms_embed",
+    "a_ms_search",
+    "a_ms_total",
+    "a_vlm_input_tokens",
+    "a_vlm_output_tokens",
+    "a_vlm_image_tokens",
+    "a_embed_tokens",
+    "r_ms_rerank",
+    "r_ms_total",
+    "r_billed",
+    "r_billed_live",
+    "a_vlm_attempts",
+    "a_embed_attempts",
+    "r_attempts",
+    "a_error",
+    "r_error",
+    "a_ms_total_incl_retries",
+    "r_ms_total_incl_retries",
+    "a_refused",
+)
+_PER_QUERY_IMAGE: tuple[str, ...] = (
+    "q_ms_embed",
+    "q_embed_tokens",
+    "q_attempts",
+    "q_error",
+    "q_ms_embed_incl_retries",
+    "b_ms_search",
+    "b_ms_total",
+    "b_ms_total_incl_retries",
+    "b_k_final",
+    "b_n_images_kept",
+    "c_ms_search",
+    "c_ms_total",
+    "c_ms_total_incl_retries",
+)
+_A_RERANK_FAST_SUFFIXES: tuple[str, ...] = (
+    "ms_rerank",
+    "ms_total",
+    "billed",
+    "billed_live",
+    "attempts",
+    "error",
+    "ms_total_incl_retries",
+)
+_OPEN_WEIGHT_SUFFIXES: tuple[str, ...] = (
+    "ms_preprocess",
+    "ms_embed",
+    "ms_search",
+    "ms_total",
+    "gpu_seconds",
+    "k_final",
+    "n_images_kept",
+    "error",
+)
+
+
+def _variant_prefix(variant_id: str) -> str:
+    return "v_" + variant_id.replace("-", "_").replace("+", "_") + "_"
+
+
+def _variant_columns(variant_id: str) -> tuple[str, ...]:
+    """Columns of one variant (DESIGN.md §5.2), in the order of the section."""
+    prefix = _variant_prefix(variant_id)
+    if variant_id == "a-large":
+        return tuple(prefix + c[len("a_") :] for c in _PER_QUERY_CAPTION if c.startswith("a_"))
+    if variant_id == "a+r-fast":
+        return tuple(prefix + s for s in _A_RERANK_FAST_SUFFIXES)
+    if variant_id in ("b-dinov2", "b-siglip2"):
+        return tuple(prefix + s for s in _OPEN_WEIGHT_SUFFIXES)
+    raise ValueError(f"unknown variant {variant_id!r}; expected one of {VARIANT_IDS}")
+
+
+def per_query_header(variants: Sequence[str]) -> tuple[str, ...]:
+    """Header of ``per_query_{ts}.csv`` for the active ``variants``.
+
+    Shared fields, caption pipeline, image pipeline, then the variants in the fixed order of
+    ``VARIANT_IDS`` whatever the order of ``variants`` (DESIGN.md §5.2, never the flag order).
+    """
+    if len(set(variants)) != len(variants):
+        raise ValueError(f"duplicate variant in {list(variants)}")
+    unknown = [v for v in variants if v not in VARIANT_IDS]
+    if unknown:
+        raise ValueError(f"unknown variant {unknown[0]!r}; expected one of {VARIANT_IDS}")
+    header = [*_PER_QUERY_SHARED, *_PER_QUERY_CAPTION, *_PER_QUERY_IMAGE]
+    for variant_id in VARIANT_IDS:
+        if variant_id in variants:
+            header.extend(_variant_columns(variant_id))
+    return tuple(header)
+
+
+# --- calls_{ts}.jsonl (DESIGN.md §10.4) -------------------------------------------------------
+
+CALL_KEYS: frozenset[str] = frozenset(
+    {
+        "query_id",
+        "session",
+        "phase",
+        "pipeline",
+        "system",
+        "call",
+        "model_id",
+        "model_id_returned",
+        "attempts",
+        "connection_reused",
+        "stale_reconnects",
+        "n_items_total",
+        "n_items_cached",
+        "n_items_sent",
+        "failed_attempts",
+        "error_code",
+        "refused",
+        "refusal_reason",
+        "caption_truncated",
+        "ms",
+        "ms_incl_retries",
+        "usage",
+        "cache_keys",
+        "cache_namespace",
+        "cache_status",
+        "local_cache_hit",
+    }
+)
+CALL_PHASES: tuple[str, ...] = ("warmup", "measured", "smoke", "variability", "replay_fill")
+CALL_TYPES: tuple[str, ...] = ("vlm", "embed_text", "embed_image", "rerank", "local_embed")
+
+
+# --- cells ------------------------------------------------------------------------------------
+
+
+def _float_cell(value: float | None) -> str:
+    """Float cell: empty for ``None`` or NaN, else the shortest round-trip ``repr``.
+
+    ``float()`` first, so a numpy float prints as ``0.5`` and not ``np.float64(0.5)``.
+    """
+    if value is None or math.isnan(value):
+        return ""
+    return repr(float(value))
+
+
+def _bool_cell(value: bool | None) -> str:
+    """Boolean cell: lowercase ``true`` or ``false``; ``None`` is empty."""
+    if value is None:
+        return ""
+    return "true" if value else "false"
+
+
+def _cell(value: Any) -> str:
+    """One CSV cell: exhaustive over the scalar types a row may hold."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):  # before int: bool is an int
+        return _bool_cell(value)
+    if isinstance(value, float):
+        return _float_cell(value)
+    if isinstance(value, (int, str)):
+        return str(value)
+    raise TypeError(f"a CSV cell must be None, bool, int, float or str, not {type(value).__name__}")
+
+
+# --- atomic writing ---------------------------------------------------------------------------
+
+
+def _write_atomic(output_dir: str | Path, filename: str, text: str) -> Path:
+    """Write ``text`` (UTF-8) to ``output_dir/filename`` via a temporary name and ``os.replace``."""
+    directory = Path(output_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / filename
+    handle, temp_name = tempfile.mkstemp(dir=directory, prefix=f".{filename}.", suffix=".tmp")
+    replaced = False
+    try:
+        with os.fdopen(handle, "wb") as temp_file:
+            temp_file.write(text.encode("utf-8"))
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+        os.replace(temp_name, path)
+        replaced = True
+    finally:
+        if not replaced:
+            Path(temp_name).unlink(missing_ok=True)
+    logger.info("wrote %s", path)
+    return path
+
+
+def _table_text(header: Sequence[str], rows: Iterable[Sequence[str]]) -> str:
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(header)
+    writer.writerows(rows)
+    return buffer.getvalue()
+
+
+def _check_columns(row: Mapping[str, Any], header: Sequence[str]) -> None:
+    missing = [c for c in header if c not in row]
+    unknown = [c for c in row if c not in header]
+    if missing or unknown:
+        raise ValueError(f"row columns differ from the schema: missing {missing}, unknown {unknown}")
+
+
+def _write_table(
+    header: Sequence[str],
+    rows: Iterable[Mapping[str, Any]],
+    filename: str,
+    output_dir: str | Path,
+) -> Path:
+    cells: list[list[str]] = []
+    for row in rows:
+        _check_columns(row, header)
+        cells.append([_cell(row[column]) for column in header])
+    return _write_atomic(output_dir, filename, _table_text(header, cells))
+
+
+# --- writers ----------------------------------------------------------------------------------
+
+
+def write_results_csv(
+    results_by_variant: Mapping[str, Sequence[RankedResult]],
+    timestamp: str,
+    output_dir: str | Path,
+) -> Path:
+    """Write ``result_{ts}.csv``: one row per ranked doc, ``variant`` = system or variant ID.
+
+    ``position`` is the 1-based index into ``RankedResult.docs``, derived here and never stored
+    (DESIGN.md §10.1). Variants and queries are written in the order given.
+    """
+    rows = [
+        [variant_id, result.query_id, doc.doc_id, _float_cell(doc.score), str(position)]
+        for variant_id, results in results_by_variant.items()
+        for result in results
+        for position, doc in enumerate(result.docs, start=1)
+    ]
+    return _write_atomic(output_dir, f"result_{timestamp}.csv", _table_text(RESULT_HEADER, rows))
+
+
+def write_per_query_csv(
+    rows: Iterable[Mapping[str, Any]],
+    timestamp: str,
+    output_dir: str | Path,
+    *,
+    variants: Sequence[str],
+) -> Path:
+    """Write ``per_query_{ts}.csv``: the scalar fields of DESIGN.md §5.2, one row per query.
+
+    ``variants`` are the active variant IDs; their columns follow the fixed variant order.
+    Every row must hold exactly the columns of :func:`per_query_header`, ``None`` for an empty cell.
+    """
+    return _write_table(per_query_header(variants), rows, f"per_query_{timestamp}.csv", output_dir)
+
+
+def write_calls_jsonl(calls: Iterable[Mapping[str, Any]], timestamp: str, output_dir: str | Path) -> Path:
+    """Write ``calls_{ts}.jsonl``: one canonical JSON object per API call (DESIGN.md §10.4)."""
+    lines: list[str] = []
+    for call in calls:
+        keys = set(call)
+        if keys != CALL_KEYS:
+            raise ValueError(
+                f"call keys differ from the schema: missing {sorted(CALL_KEYS - keys)}, "
+                f"unknown {sorted(keys - CALL_KEYS)}"
+            )
+        if call["phase"] not in CALL_PHASES:
+            raise ValueError(f"unknown call phase {call['phase']!r}; expected one of {CALL_PHASES}")
+        if call["call"] not in CALL_TYPES:
+            raise ValueError(f"unknown call type {call['call']!r}; expected one of {CALL_TYPES}")
+        lines.append(canonical_json(call) + "\n")
+    return _write_atomic(output_dir, f"calls_{timestamp}.jsonl", "".join(lines))
+
+
+def write_metrics_csv(
+    rows: Iterable[Mapping[str, Any]], timestamp: str, output_dir: str | Path
+) -> Path:
+    """Write ``metrics_{ts}.csv``: one row per (system, measured query), columns of §10.4."""
+    return _write_table(METRICS_HEADER, rows, f"metrics_{timestamp}.csv", output_dir)
+
+
+def write_comparison_csv(
+    rows: Iterable[Mapping[str, Any]], timestamp: str, output_dir: str | Path
+) -> Path:
+    """Write ``comparison_{ts}.csv``: the 14-column house schema, one row per (contrast, metric).
+
+    Cells are empty for ``None`` or NaN; flags are lowercase ``true`` and ``false``;
+    ``p_value_adjusted`` and ``significant`` are ``None`` on rows outside a family.
+    """
+    return _write_table(COMPARISON_HEADER, rows, f"comparison_{timestamp}.csv", output_dir)
+
+
+def write_latency_comparison_csv(
+    rows: Iterable[Mapping[str, Any]], timestamp: str, output_dir: str | Path
+) -> Path:
+    """Write ``latency_comparison_{ts}.csv``: one row per (contrast, latency metric), §10.4."""
+    return _write_table(
+        LATENCY_COMPARISON_HEADER, rows, f"latency_comparison_{timestamp}.csv", output_dir
+    )
+
+
+def write_run_config(
+    config: Config,
+    timestamp: str,
+    output_dir: str | Path,
+    *,
+    extra: Mapping[str, Any] | None = None,
+) -> Path:
+    """Write ``run_config_{ts}.json``: the resolved config plus the run's own items (DESIGN.md §5.7).
+
+    The config part is ``Config.snapshot()``, where a secret is already its ``${VAR}`` name: the
+    environment is never read, so a secret value cannot reach the file (DESIGN.md §9.1). ``extra``
+    holds top-level items of the run (resolved models, hashes, mode, diagnostics); it may not reuse
+    a config key, and secret-named keys in it go through :func:`_redact_secrets`. Keys are sorted
+    and the file ends with a newline.
+    """
+    payload = config.snapshot()
+    if extra is not None:
+        clash = sorted(set(extra) & set(payload))
+        if clash:
+            raise ValueError(f"extra items may not overwrite config keys: {clash}")
+        payload.update(_redact_secrets(dict(extra)))
+    text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    return _write_atomic(output_dir, f"run_config_{timestamp}.json", text + "\n")
+
+
+def _redact_secrets(node: Any, *, secret: bool = False) -> Any:
+    """Return a copy of ``node`` where every string under a secret-named key is redacted.
+
+    A key matching ``_SECRET_KEY_RE`` (api_key, token, secret, password, credential) marks its
+    whole subtree as secret. A string there is kept only when it is a whole-value ``${VAR}``
+    placeholder (a name, DESIGN.md §9.1) and becomes ``${REDACTED}`` otherwise. Numbers, booleans
+    and ``None`` are never secret values (``max_tokens: 150``) and stay.
+    """
+    if isinstance(node, Mapping):
+        return {
+            key: _redact_secrets(
+                value, secret=secret or (isinstance(key, str) and _SECRET_KEY_RE.search(key) is not None)
+            )
+            for key, value in node.items()
+        }
+    if isinstance(node, (list, tuple)):
+        return [_redact_secrets(item, secret=secret) for item in node]
+    if secret and isinstance(node, str) and _ENV_PLACEHOLDER.match(node) is None:
+        return REDACTED
+    return node
