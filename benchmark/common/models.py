@@ -1,0 +1,89 @@
+"""Frozen data models (DESIGN.md §3.7, §4.7, §10.1, §10.3). Plain dataclasses, no logic."""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any
+
+
+@dataclass(frozen=True)
+class ScoredDoc:
+    """One scored doc.
+
+    There is intentionally no ``position`` field: position is derived as the 1-based index
+    into ``RankedResult.docs`` at write time so it cannot drift.
+    """
+
+    doc_id: str
+    score: float
+
+
+@dataclass(frozen=True)
+class RankedResult:
+    """One query's ranked list, ordered by position; ``docs[0]`` is rank 1."""
+
+    query_id: str
+    docs: Sequence[ScoredDoc]
+
+
+@dataclass(frozen=True)
+class ImageQuery:
+    """What a pipeline receives for one query (DESIGN.md §4.7): ID, image bytes, SHA-512, nothing else."""
+
+    query_id: str
+    image_bytes: bytes
+    sha512: str
+
+    @classmethod
+    def from_bytes(cls, query_id: str, image_bytes: bytes) -> ImageQuery:
+        """Build a query, computing the lowercase hex SHA-512 of ``image_bytes``."""
+        return cls(query_id, image_bytes, hashlib.sha512(image_bytes).hexdigest())
+
+
+@dataclass(frozen=True)
+class Product:
+    """One row of ``products.jsonl`` (DESIGN.md §3.7), with immutable containers."""
+
+    product_id: str
+    group_id: str
+    small_galleries: tuple[str, ...]
+    item_name: str
+    product_type: str | None
+    doc_text: str
+    doc_capped: bool
+    lang_tags: Mapping[str, str]
+    image_ids: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        # Copy the containers so the row is immutable even when built from lists and dicts.
+        object.__setattr__(self, "small_galleries", tuple(self.small_galleries))
+        object.__setattr__(self, "image_ids", tuple(self.image_ids))
+        object.__setattr__(self, "lang_tags", MappingProxyType(dict(self.lang_tags)))
+
+
+@dataclass(frozen=True)
+class FailedAttempt:
+    """One failed attempt of an API call (``failed_attempts`` in DESIGN.md §10.4)."""
+
+    attempt: int
+    error_code: str
+    status: int | None
+    ms: float
+
+
+@dataclass(frozen=True)
+class CallRecord:
+    """HTTP-level result of one API call (DESIGN.md §10.3)."""
+
+    attempts: int
+    failed_attempts: tuple[FailedAttempt, ...]
+    ms: float | None
+    ms_incl_retries: float
+    usage: Mapping[str, Any] | None
+    connection_reused: bool | None
+    stale_reconnects: int
+    error_code: str | None
+    cache_status: str | None

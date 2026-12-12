@@ -1,0 +1,39 @@
+"""Seeded randomness and canonical JSON (DESIGN.md §3).
+
+``derive_rng`` and ``canonical_json`` are the only implementations of these two rules. Leaf module:
+standard library and numpy only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any
+
+import numpy as np
+
+
+def derive_rng(seed: int, *parts: str) -> np.random.Generator:
+    """Return a generator seeded from ``seed`` and the purpose ``parts`` (DESIGN.md §3).
+
+    SHA-256 of ``f"{seed}:" + ":".join(parts)`` (UTF-8), first 16 bytes as a big-endian unsigned
+    integer, passed to ``numpy.random.SeedSequence``. The built-in ``hash()`` is never used: it is
+    salted per process. Pass a fixed purpose label as the first part, and sort candidates by their
+    fixed key before drawing.
+    """
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise TypeError(f"seed must be an int, got {type(seed).__name__}")
+    for part in parts:
+        if not isinstance(part, str):
+            raise TypeError(f"parts must be str, got {type(part).__name__}")
+    digest = hashlib.sha256(f"{seed}:{':'.join(parts)}".encode()).digest()
+    entropy = int.from_bytes(digest[:16], "big")
+    return np.random.default_rng(np.random.SeedSequence(entropy))
+
+
+def canonical_json(obj: Any) -> str:
+    """Serialise ``obj`` to canonical JSON (DESIGN.md §3); callers encode it as UTF-8.
+
+    Raises ``ValueError`` on NaN or infinity.
+    """
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
