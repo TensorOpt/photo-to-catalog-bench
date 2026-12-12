@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.19, ready for implementation after the section 2 checks
+Status: design v2.8.20, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.20
+
+- `search.top_k` must be exactly 100, the depth of Hit@100 and MRR@100 (6.1), checked at load; a different value would make every ranking invalid or compute the @100 metrics on a shorter list (9.7).
 
 ### Changes in v2.8.19
 
@@ -1082,7 +1086,7 @@ bench cache verify [--sample N]
 
 ### 9.7 Config file schemas
 
-The loader (house style, frozen dataclasses, `${VAR}` secrets) reads exactly these keys; an unknown key is a `ConfigError`. Ranges are checked too: `search.overfetch`, `search.top_k` and `search.b_initial_k` are at least 1 (an over-fetch of 0 would double forever, 4.1); `stats.alpha` and `stats.power.alpha` lie strictly between 0 and 1; `dataset.doc_byte_cap` is at least 4 (one code point). Values shown are the defaults of this document.
+The loader (house style, frozen dataclasses, `${VAR}` secrets) reads exactly these keys; an unknown key is a `ConfigError`. Ranges are checked too: `search.top_k` is exactly 100 (the depth of Hit@100 and MRR@100, 6.1); `search.overfetch` and `search.b_initial_k` are at least 1 (an over-fetch of 0 would double forever, 4.1); `stats.alpha` and `stats.power.alpha` lie strictly between 0 and 1; `dataset.doc_byte_cap` is at least 4 (one code point). Values shown are the defaults of this document.
 
 `config.yaml`:
 
@@ -1172,7 +1176,7 @@ proxy:
   epoch: null                         # model proxy epoch; set together with layer
 
 search:
-  top_k: 100
+  top_k: 100                          # must be 100: depth of Hit@100 and MRR@100 (6.1)
   b_initial_k: 1000
   overfetch: 64                       # 4.1
   faiss_threads: 1                    # 5.3
