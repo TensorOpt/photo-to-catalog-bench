@@ -103,6 +103,8 @@ class ExactSearcher(Searcher):
         self, index: faiss.IndexFlatIP, entry_ids: Sequence[str], *, overfetch: int
     ) -> None:
         _check_ids("entry_ids", entry_ids, index)
+        if overfetch < 1:
+            raise ValueError(f"overfetch must be at least 1, got {overfetch}.")
         self._index = index
         self._entry_ids = entry_ids
         self._overfetch = overfetch
@@ -146,6 +148,8 @@ class ImageProductSearcher(Searcher):
             raise ValueError(
                 f"initial_k and overfetch must be at least 1, got {initial_k}, {overfetch}."
             )
+        if len(set(image_ids)) != len(image_ids):
+            raise ValueError("image_ids contains duplicate image IDs.")
         self._index = index
         self._image_ids = image_ids
         self._product_of_image = dict(zip(image_ids, product_ids, strict=True))

@@ -198,6 +198,26 @@ def test_exact_searcher_validates_id_map_at_construction() -> None:
         ExactSearcher(_index(_unit([0.1, 0.2])), ["a"], overfetch=4)
 
 
+def test_exact_searcher_tie_at_cutoff_keeps_smallest_ids_and_stops_before_ntotal() -> None:
+    # 5 identical top vectors (ids inserted in reverse), 10 entries scoring below the tie.
+    tied_ids = [f"t{n}" for n in reversed(range(5))]
+    low_ids = [f"l{n:02d}" for n in range(10)]
+    angles = [0.1] * 5 + [0.5 + 0.01 * n for n in range(10)]
+    recording = _RecordingIndex(_index(_unit(angles)))
+    searcher = ExactSearcher(cast(Any, recording), tied_ids + low_ids, overfetch=1)
+
+    result = searcher.search(QUERY, top_k=2)
+
+    assert [d.doc_id for d in result] == ["t0", "t1"]  # exactly k, not the whole tie group
+    assert recording.requested == [3, 4, 6]  # doubled until the tie was covered, then stopped
+    assert max(recording.requested) < 15
+
+
+def test_exact_searcher_rejects_non_positive_overfetch() -> None:
+    with pytest.raises(ValueError, match="overfetch"):
+        ExactSearcher(_index(_unit([0.1])), ["a"], overfetch=0)
+
+
 # --- B: image-to-product aggregation and adaptive k (§4.4) ------------------------------------
 
 
@@ -328,3 +348,10 @@ def test_image_product_searcher_validates_alignment_and_settings() -> None:
     searcher = ImageProductSearcher(index, ["a", "b"], ["p", "q"], initial_k=10, overfetch=4)
     with pytest.raises(ValueError, match="top_k"):
         searcher.search(QUERY, top_k=0)
+
+
+def test_image_product_searcher_rejects_duplicate_image_ids() -> None:
+    with pytest.raises(ValueError, match="duplicate"):
+        ImageProductSearcher(
+            _index(_unit([0.1, 0.2])), ["a", "a"], ["p", "q"], initial_k=10, overfetch=4
+        )
