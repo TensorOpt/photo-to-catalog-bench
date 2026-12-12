@@ -48,3 +48,11 @@ def test_common_module_imports_nothing_outside_common(module: str) -> None:
     assert pulled == set(), (
         f"{module} pulled in modules outside benchmark.common at import time: {sorted(pulled)}"
     )
+
+
+def test_config_imports_no_providers_or_datasets() -> None:
+    """The config loader sits above benchmark.common only (DESIGN.md §9.2)."""
+    pulled = _outside_modules_after_importing("benchmark.config")
+    assert pulled == {"benchmark.config"}, (
+        f"benchmark.config pulled in modules beyond itself: {sorted(pulled - {'benchmark.config'})}"
+    )

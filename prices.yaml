@@ -1,0 +1,31 @@
+currency: USD
+models:
+  embed-v5.0-pro:
+    unit: per_1m_tokens
+    input: 0.12                       # text tokens; third-party listing; confirm on Cohere's pricing page
+    image_input: null                 # image tokens (section 2 item 7); equal to input if one rate applies
+    source: https://llm-stats.com/models/embed-v5.0-pro
+    looked_up: 2026-12-11
+  rerank-v5.0-pro:
+    unit: null                        # per_1m_tokens | per_1k_search_units (section 2 item 8)
+    input: null
+    source: null
+    looked_up: null
+  rerank-v5.0-fast:
+    unit: null
+    input: null
+    source: null
+    looked_up: null
+  PIN_BEFORE_RUN:                     # the pinned VLM's model ID
+    unit: per_1m_tokens
+    input: null
+    output: null
+    source: null
+    looked_up: null
+gpu:                                  # open-weight variants only (5.4)
+  type: null                          # for example nvidia-l4
+  price_per_hour: null
+  source: null
+  looked_up: null
+traffic_scenarios:
+  queries_per_day: [1000, 10000]
