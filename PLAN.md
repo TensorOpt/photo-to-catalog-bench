@@ -385,7 +385,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 
 **Context.** The text and image indexes are built once through the cache, with a cost probe, build logs and integrity metadata, and loaded only through one checking function (§4.8, §5.5, §9.6).
 
-**Dependencies.** M4.T1, M1.T6, M1.T3, M2.T3.
+**Dependencies.** M4.T1, M1.T6, M1.T3, M2.T3, M1.T11.
 
 **Tasks.**
 - Index hash and `<cfg8>` directory names; existing-meta comparison; complete-index exit.
@@ -416,7 +416,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 
 **Context.** Each query runs a caption pipeline (A, A+R, `a+r-fast`) and an image pipeline (B and C sharing one embedding), plus variant pipelines (§4.2 to §4.5, §5.1, §5.6).
 
-**Dependencies.** M4.T2, M1.T7.
+**Dependencies.** M4.T2, M1.T7, M1.T11.
 
 **Tasks.**
 - Caption pipeline: caption, embed, text search, rerank (Pro and optional Fast in `rerank_order`); upstream failures skip later calls with attempts 0; empty captions never embedded.
