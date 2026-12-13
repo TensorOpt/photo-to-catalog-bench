@@ -34,23 +34,20 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Protocol, cast, runtime_checkable
 
 import numpy as np
 
 from benchmark.common.determinism import canonical_json, derive_rng, freeze, thaw
 from benchmark.common.logging_setup import get_logger
-from benchmark.common.models import Caption
+from benchmark.common.models import CALL_TYPES, CallRecord, Caption, sha512_hex
 from benchmark.common.protocols import Captioner, Embedder, ImageEmbedder, RerankClient
 
 logger = get_logger(__name__)
 
 #: Bump to invalidate every entry (DESIGN.md §5.9).
 CACHE_FORMAT = 1
-
-#: Call types of the namespaces (DESIGN.md §5.9); the one home, also used by the call records.
-#: ``local_embed`` is never proxied.
-CALL_TYPES: tuple[str, ...] = ("vlm", "embed_text", "embed_image", "rerank", "local_embed")
 
 #: Per-connection busy timeout in milliseconds (DESIGN.md §5.9).
 BUSY_TIMEOUT_MS = 30000
@@ -282,10 +279,84 @@ class DiskCache:
 
 @dataclass(frozen=True)
 class CallMeta:
-    """Raw ``usage`` and ``model_id_returned`` of a connector's most recent API call (DESIGN.md §10.3)."""
+    """What a connector knows about its most recent API request (DESIGN.md §10.3).
 
-    usage: Mapping[str, Any] | None
+    ``record`` is the request's :class:`CallRecord` (attempts, ``ms``, connection reuse, raw usage);
+    ``usage`` is read from it, so the raw usage has one home.
+    """
+
+    record: CallRecord
     model_id_returned: str | None
+
+    @property
+    def usage(self) -> Mapping[str, Any] | None:
+        return self.record.usage
+
+
+@dataclass(frozen=True)
+class HitRecord:
+    """What the store holds about one cache hit: the stored ``model_id_returned`` and ``batch`` record."""
+
+    model_id_returned: str | None
+    batch_size: int
+    usage: Mapping[str, Any] | None
+
+
+@dataclass(frozen=True)
+class CacheReport:
+    """What one public decorator call did (DESIGN.md §10.3).
+
+    ``keys`` are the cache keys in input order. ``n_items_total`` counts the input items,
+    ``n_items_cached`` those served from the store and ``n_items_sent`` those that went to the API
+    (the unique misses in ``read_write``, all of them in ``write_only`` and ``off``). Identical
+    inputs inside one call share a key: a duplicate of a hit counts as cached, a duplicate of a
+    miss is sent once, so ``n_items_cached + n_items_sent`` can be below ``n_items_total``.
+    ``calls`` holds the :class:`CallMeta` of every API request the call made, in order (empty on a
+    full hit); ``hits`` maps each hit key to its stored :class:`HitRecord`.
+    """
+
+    namespace: str
+    keys: tuple[str, ...]
+    n_items_total: int
+    n_items_cached: int
+    n_items_sent: int
+    calls: tuple[CallMeta, ...]
+    hits: Mapping[str, HitRecord]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "keys", tuple(self.keys))
+        object.__setattr__(self, "calls", tuple(self.calls))
+        object.__setattr__(self, "hits", MappingProxyType(dict(self.hits)))
+
+
+class _ReportHolder:
+    """Keeps the :class:`CacheReport` of a decorator's most recent public call."""
+
+    _report: CacheReport | None = None
+
+    def last_report(self) -> CacheReport:
+        """The report of the most recent public call.
+
+        Raises ``RuntimeError`` before any call and after a call that raised: a failed call leaves
+        no report, so a caller never reads the previous call's figures by mistake.
+        """
+        if self._report is None:
+            raise RuntimeError("no report: no call has completed since the last failure or construction")
+        return self._report
+
+    def _begin(self) -> None:
+        self._report = None
+
+    def _finish(self, namespace: str, served: _Served) -> None:
+        self._report = CacheReport(
+            namespace=namespace,
+            keys=tuple(served.keys),
+            n_items_total=served.n_total,
+            n_items_cached=served.n_cached,
+            n_items_sent=served.n_sent,
+            calls=tuple(served.calls),
+            hits=served.hits,
+        )
 
 
 @dataclass(frozen=True)
@@ -331,6 +402,24 @@ def _entry(
     }
 
 
+@dataclass(frozen=True)
+class _Served:
+    """The responses of :func:`_serve_cached` and what it did to produce them (for the report)."""
+
+    responses: list[Any]
+    keys: list[str]
+    n_total: int
+    n_cached: int
+    n_sent: int
+    calls: list[CallMeta]
+    hits: dict[str, HitRecord]
+
+
+def _hit_record(entry: Mapping[str, Any]) -> HitRecord:
+    batch = entry["batch"]
+    return HitRecord(entry["model_id_returned"], batch["batch_size"], batch["usage"])
+
+
 def _serve_cached(
     cache: DiskCache,
     mode: CacheMode,
@@ -339,8 +428,9 @@ def _serve_cached(
     compute: Callable[[list[int]], Computed],
     *,
     chunk_size: int | None = None,
-) -> list[Any]:
-    """Return one response per request, aligned to ``requests`` (DESIGN.md §5.9).
+    items_per_request: int = 1,
+) -> _Served:
+    """Return one response per request, aligned to ``requests``, with a record of what was done (DESIGN.md §5.9).
 
     ``compute`` receives the indexes of the requests to send and returns their responses.
 
@@ -355,23 +445,33 @@ def _serve_cached(
     one call when ``None``), so each call is one API request and each chunk is stored with its own
     batch record (DESIGN.md §10.3). If ``compute`` raises, or returns the wrong number of
     responses, that chunk stores nothing and earlier chunks stay stored.
+
+    ``items_per_request`` is how many items one request stands for (a whole-request rerank entry
+    stands for all its documents); it scales the item counts of the result.
     """
     if chunk_size is not None and chunk_size < 1:
         raise ValueError(f"chunk_size must be at least 1, got {chunk_size}")
-    if not requests:
-        return []
     keys = [cache_key(request) for request in requests]
+    n_total = len(requests) * items_per_request
 
     hits: dict[str, dict[str, Any]] = {}
     match mode:
         case CacheMode.READ_ONLY:
-            hits = cache.get_many(namespace, keys)
+            hits = cache.get_many(namespace, keys) if requests else {}
             missing = list(dict.fromkeys(key for key in keys if key not in hits))
             if missing:
                 raise CacheMissError(namespace, missing)
-            return [hits[key]["response"] for key in keys]
+            return _Served(
+                [hits[key]["response"] for key in keys],
+                keys,
+                n_total,
+                n_total,
+                0,
+                [],
+                {key: _hit_record(entry) for key, entry in hits.items()},
+            )
         case CacheMode.READ_WRITE:
-            hits = cache.get_many(namespace, keys)
+            hits = cache.get_many(namespace, keys) if requests else {}
             first_miss: dict[str, int] = {}
             for index, key in enumerate(keys):
                 if key not in hits:
@@ -383,16 +483,18 @@ def _serve_cached(
         case _:
             raise ValueError(f"unknown cache mode {mode!r}")
 
-    if not to_send:
-        return [hits[key]["response"] for key in keys]
-
+    n_cached = sum(1 for key in keys if key in hits) * items_per_request
+    hit_records = {key: _hit_record(entry) for key, entry in hits.items()}
+    calls: list[CallMeta] = []
     sent_response: dict[int, Any] = {}
-    step = chunk_size or len(to_send)
+    step = chunk_size or len(to_send) or 1
     for start in range(0, len(to_send), step):
         chunk = to_send[start : start + step]
         computed = compute(chunk)
         if len(computed.responses) != len(chunk):
             raise ValueError(f"client returned {len(computed.responses)} responses for {len(chunk)} items sent")
+        if computed.meta is not None:
+            calls.append(computed.meta)
         sent_response.update(zip(chunk, computed.responses, strict=True))
         if mode is CacheMode.READ_WRITE or mode is CacheMode.WRITE_ONLY:
             batch_id = uuid.uuid4().hex
@@ -414,8 +516,10 @@ def _serve_cached(
     if mode is CacheMode.READ_WRITE:
         by_key = {key: entry["response"] for key, entry in hits.items()}
         by_key.update({keys[index]: response for index, response in sent_response.items()})
-        return [by_key[key] for key in keys]
-    return [sent_response[index] for index in range(len(requests))]
+        responses = [by_key[key] for key in keys]
+    else:
+        responses = [sent_response[index] for index in range(len(requests))]
+    return _Served(responses, keys, n_total, n_cached, len(to_send) * items_per_request, calls, hit_records)
 
 
 # --- decorators (DESIGN.md §5.9, §10.3) -------------------------------------------------------
@@ -425,12 +529,18 @@ def _serve_cached(
 CallReader = Callable[[], CallMeta | None]
 
 
-class CachingEmbedder(Embedder):
+def _checked_limit(limit: int, what: str) -> int:
+    if limit < 1:
+        raise ValueError(f"the inner connector's {what} batch limit must be at least 1, got {limit}")
+    return limit
+
+
+class CachingEmbedder(_ReportHolder, Embedder):
     """Serve cached vectors, send only the misses to the inner embedder (DESIGN.md §5.9).
 
-    ``batch_limit`` is the connector's batch limit: the misses go out in chunks of at most that
-    many, one inner call per chunk, each chunk stored with its own ``CallMeta``. It is required:
-    without it one batch record could cover several API requests (DESIGN.md §10.3).
+    The misses go out in chunks of at most the inner embedder's ``text_batch_limit``, one inner
+    call per chunk, each chunk stored with its own ``CallMeta``: one batch record never covers
+    several API requests (DESIGN.md §10.3). :meth:`last_report` describes the latest call.
     """
 
     def __init__(
@@ -440,20 +550,22 @@ class CachingEmbedder(Embedder):
         *,
         mode: CacheMode,
         scope: CacheScope,
-        batch_limit: int,
         read_call: CallReader | None = None,
     ) -> None:
         if scope.call_type != "embed_text":
             raise ValueError(f"CachingEmbedder needs an embed_text scope, got {scope.call_type!r}")
         self._inner, self._cache, self._mode, self._scope = inner, cache, CacheMode(mode), scope
-        if batch_limit < 1:
-            raise ValueError(f"batch_limit must be at least 1, got {batch_limit}")
-        self._read_call, self._batch_limit = read_call, batch_limit
+        self._batch_limit = _checked_limit(inner.text_batch_limit, "text")
+        self._read_call = read_call
         self.id = inner.id
 
     @property
     def dim(self) -> int:
         return self._inner.dim
+
+    @property
+    def text_batch_limit(self) -> int:
+        return self._batch_limit
 
     def counters(self) -> dict[str, int]:
         """Delegate the cost counters; cache hits cost the provider nothing and are not counted."""
@@ -471,6 +583,7 @@ class CachingEmbedder(Embedder):
         input_type: str,
         embed: Callable[[Sequence[str]], list[list[float]]],
     ) -> list[list[float]]:
+        self._begin()
         requests = [self._scope.request({"text": text}, {"input_type": input_type}) for text in texts]
 
         def compute(indexes: list[int]) -> Computed:
@@ -480,18 +593,20 @@ class CachingEmbedder(Embedder):
                 self._read_call() if self._read_call else None,
             )
 
-        # A fresh vector is served from its stored form too, so a miss and a hit are bit-identical.
-        encoded = _serve_cached(
+        served = _serve_cached(
             self._cache, self._mode, self._scope.namespace, requests, compute, chunk_size=self._batch_limit
         )
-        return [decode_vector(item) for item in encoded]
+        self._finish(self._scope.namespace, served)
+        # A fresh vector is served from its stored form too, so a miss and a hit are bit-identical.
+        return [decode_vector(item) for item in served.responses]
 
 
-class CachingImageEmbedder(ImageEmbedder):
+class CachingImageEmbedder(_ReportHolder, ImageEmbedder):
     """Serve cached image vectors, send only the misses to the inner embedder (DESIGN.md §5.9).
 
     One entry per image, keyed by the SHA-512 of the exact bytes sent and by ``input_type``
-    (``query`` or ``document``), never by a path. The ``embed_image`` scope holds the rest.
+    (``query`` or ``document``), never by a path. The ``embed_image`` scope holds the rest. The
+    misses go out in chunks of at most the inner embedder's ``image_batch_limit``.
     """
 
     def __init__(
@@ -501,20 +616,22 @@ class CachingImageEmbedder(ImageEmbedder):
         *,
         mode: CacheMode,
         scope: CacheScope,
-        batch_limit: int,
         read_call: CallReader | None = None,
     ) -> None:
         if scope.call_type != "embed_image":
             raise ValueError(f"CachingImageEmbedder needs an embed_image scope, got {scope.call_type!r}")
         self._inner, self._cache, self._mode, self._scope = inner, cache, CacheMode(mode), scope
-        if batch_limit < 1:
-            raise ValueError(f"batch_limit must be at least 1, got {batch_limit}")
-        self._read_call, self._batch_limit = read_call, batch_limit
+        self._batch_limit = _checked_limit(inner.image_batch_limit, "image")
+        self._read_call = read_call
         self.id = inner.id
 
     @property
     def dim(self) -> int:
         return self._inner.dim
+
+    @property
+    def image_batch_limit(self) -> int:
+        return self._batch_limit
 
     def counters(self) -> dict[str, int]:
         """Delegate the cost counters; cache hits cost the provider nothing and are not counted."""
@@ -532,9 +649,9 @@ class CachingImageEmbedder(ImageEmbedder):
         input_type: str,
         embed: Callable[[Sequence[bytes]], list[list[float]]],
     ) -> list[list[float]]:
+        self._begin()
         requests = [
-            self._scope.request({"image_sha512": hashlib.sha512(image).hexdigest()}, {"input_type": input_type})
-            for image in images
+            self._scope.request({"image_sha512": sha512_hex(image)}, {"input_type": input_type}) for image in images
         ]
 
         def compute(indexes: list[int]) -> Computed:
@@ -544,18 +661,20 @@ class CachingImageEmbedder(ImageEmbedder):
                 self._read_call() if self._read_call else None,
             )
 
-        # As for text, a fresh vector is served from its stored form, so a miss and a hit are bit-identical.
-        encoded = _serve_cached(
+        served = _serve_cached(
             self._cache, self._mode, self._scope.namespace, requests, compute, chunk_size=self._batch_limit
         )
-        return [decode_vector(item) for item in encoded]
+        self._finish(self._scope.namespace, served)
+        # As for text, a fresh vector is served from its stored form, so a miss and a hit are bit-identical.
+        return [decode_vector(item) for item in served.responses]
 
 
-class CachingRerankClient(RerankClient):
+class CachingRerankClient(_ReportHolder, RerankClient):
     """Cache one score per (query, document) pair and send only the unscored documents.
 
     With ``pointwise=False`` (``pointwise_cache: false``, DESIGN.md §9.7) the whole request is one
     entry, keyed with ``top_n`` (the document count, as the connector sends it) and the ordered document list, and is never split.
+    The report counts documents, not entries, in both modes.
     """
 
     def __init__(
@@ -578,7 +697,10 @@ class CachingRerankClient(RerankClient):
         return dict(cast(_Countable, self._inner).counters())
 
     def rerank_scores(self, query: str, documents: Sequence[str]) -> list[float]:
+        self._begin()
+        namespace = self._scope.namespace
         if not documents:
+            self._finish(namespace, _Served([], [], 0, 0, 0, [], {}))
             return []
 
         if self._pointwise:
@@ -590,10 +712,9 @@ class CachingRerankClient(RerankClient):
                 scores = self._inner.rerank_scores(query, [documents[index] for index in indexes])
                 return Computed(scores, self._read_call() if self._read_call else None)
 
-            return cast(
-                list[float],
-                _serve_cached(self._cache, self._mode, self._scope.namespace, requests, compute),
-            )
+            served = _serve_cached(self._cache, self._mode, namespace, requests, compute)
+            self._finish(namespace, served)
+            return cast(list[float], served.responses)
 
         whole = [
             self._scope.request(
@@ -612,15 +733,18 @@ class CachingRerankClient(RerankClient):
                 item_usage=True,
             )
 
-        (result,) = _serve_cached(self._cache, self._mode, self._scope.namespace, whole, compute_whole)
-        return cast(list[float], result)
+        served = _serve_cached(
+            self._cache, self._mode, namespace, whole, compute_whole, items_per_request=len(documents)
+        )
+        self._finish(namespace, served)
+        return cast(list[float], served.responses[0])
 
 
 class _NotStored(Exception):
     """Raised inside ``compute`` to hand a refused caption back without storing it (DESIGN.md §5.9)."""
 
 
-class CachingCaptioner(Captioner):
+class CachingCaptioner(_ReportHolder, Captioner):
     """Serve cached captions; a miss makes one inner call (DESIGN.md §5.9).
 
     One entry per image, keyed by the SHA-512 of the exact bytes sent; the ``vlm`` scope holds the
@@ -629,9 +753,9 @@ class CachingCaptioner(Captioner):
     every repeat keeps its own entry; without it the key has no ``repeat_index`` at all.
 
     Only a successful caption is stored (a truncated one is valid). A refused caption is returned
-    and never stored; a failure raises out of the inner call and stores nothing. The entry holds the text,
-    ``truncated``, the raw stop reason and the three token counts, and a hit returns them; it has
-    no ``record`` (no call was made).
+    and never stored, but its API request is in the report; a failure raises out of the inner call
+    and stores nothing. The entry holds the text, ``truncated``, the raw stop reason and the three
+    token counts, and a hit returns them; it has no ``record`` (no call was made).
     """
 
     def __init__(
@@ -653,14 +777,21 @@ class CachingCaptioner(Captioner):
         self.id = inner.id
 
     def caption(self, image_bytes: bytes) -> Caption:
-        inputs: dict[str, Any] = {"image_sha512": hashlib.sha512(image_bytes).hexdigest()}
+        self._begin()
+        inputs: dict[str, Any] = {"image_sha512": sha512_hex(image_bytes)}
         if self._repeat_index is not None:
             inputs["repeat_index"] = self._repeat_index
+        request = self._scope.request(inputs)
+        namespace = self._scope.namespace
         live: list[Caption] = []
+        live_meta: list[CallMeta] = []
 
         def compute(indexes: list[int]) -> Computed:
             caption = self._inner.caption(image_bytes)
             live.append(caption)
+            meta = self._read_call() if self._read_call else None
+            if meta is not None:
+                live_meta.append(meta)
             if caption.refused:
                 raise _NotStored
             return Computed(
@@ -674,18 +805,19 @@ class CachingCaptioner(Captioner):
                         "image_tokens": caption.image_tokens,
                     }
                 ],
-                self._read_call() if self._read_call else None,
+                meta,
                 item_usage=True,
             )
 
         try:
-            (stored,) = _serve_cached(
-                self._cache, self._mode, self._scope.namespace, [self._scope.request(inputs)], compute
-            )
+            served = _serve_cached(self._cache, self._mode, namespace, [request], compute)
         except _NotStored:
+            self._finish(namespace, _Served([], [cache_key(request)], 1, 0, 1, live_meta, {}))
             return live[0]
+        self._finish(namespace, served)
         if live:  # a miss: return the live caption with its record and tokens
             return live[0]
+        (stored,) = served.responses
         return Caption(
             text=stored["text"],
             truncated=stored["truncated"],

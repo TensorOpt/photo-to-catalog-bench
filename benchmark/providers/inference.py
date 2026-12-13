@@ -55,6 +55,7 @@ from benchmark.common.models import CallRecord, Caption, FailedAttempt
 from benchmark.common.protocols import Captioner, Embedder, ImageEmbedder, RerankClient
 from benchmark.config import (
     PIN_BEFORE_RUN,
+    RERANK_BILLED_FIELD,
     ConfigError,
     EmbedConfig,
     HttpConfig,
@@ -62,6 +63,7 @@ from benchmark.config import (
     RerankConfig,
     Secret,
     VlmConfig,
+    output_dimension_of,
 )
 
 logger = get_logger(__name__)
@@ -85,6 +87,8 @@ _STALE_ERRORS = (
     BrokenPipeError,
     ssl.SSLError,
 )
+#: Error codes of a failure with no complete response, retried under the policy of DESIGN.md §5.6.
+_RETRYABLE_ERROR_CODES = ("timeout", "connection")
 _KEEP_ALIVE_PARAM = re.compile(r"(timeout|max)\s*=\s*(\d+)", re.IGNORECASE)
 
 _Target = tuple[str, str, int]  # (scheme, host, port)
@@ -427,8 +431,11 @@ class HttpClient:
         )
 
     @staticmethod
-    def _retryable_status(status: int) -> bool:
-        return status == _RETRY_STATUS_429 or status >= _RETRY_STATUS_MIN_5XX
+    def _retryable(error_code: str, status: int | None) -> bool:
+        """Whether a failed attempt is retried (DESIGN.md §5.6): no complete response, 429 or 5xx."""
+        if error_code in _RETRYABLE_ERROR_CODES:
+            return True
+        return status is not None and (status == _RETRY_STATUS_429 or status >= _RETRY_STATUS_MIN_5XX)
 
     # --- JSON calls ----------------------------------------------------------------------
 
@@ -523,9 +530,7 @@ class HttpClient:
                 return JsonResponse(parsed, record)
             ms = exchange.failed_ms(end_ns, first_attempt=attempt == 1)
             failed.append(FailedAttempt(attempt, error_code, status, ms))
-            retryable = error_code in ("timeout", "connection") or (
-                status is not None and self._retryable_status(status)
-            )
+            retryable = self._retryable(error_code, status)
             delay: float | None = None
             if retryable and attempt < max_attempts:
                 delay = self._backoff_or_stop(retry_after, attempt - 1, timeout_s)
@@ -645,9 +650,7 @@ class HttpClient:
             if error_code == "invalid_response":
                 part.unlink(missing_ok=True)
                 raise ProviderError(provider, status, url, detail, error_code=error_code)
-            retryable = error_code in ("timeout", "connection", "short_stream") or (
-                status is not None and self._retryable_status(status)
-            )
+            retryable = error_code == "short_stream" or self._retryable(error_code, status)
             delay = None
             if retryable and attempt < max_attempts:
                 delay = self._backoff_or_stop(retry_after, attempt - 1, timeout_s)
@@ -720,9 +723,6 @@ _IMAGE_DATA_URL_PREFIX = "data:image/jpeg;base64,"
 #: unconfirmed until DESIGN.md §2 item 7: the usage field billing an image batch.
 _IMAGE_TOKEN_FIELD = "image_tokens"
 
-#: unconfirmed until DESIGN.md §2 item 8: the ``meta.billed_units`` field of each billing unit.
-_RERANK_BILLED_FIELD: Mapping[str, str] = {"tokens": "input_tokens", "search_units": "search_units"}
-
 
 def _image_inputs(images: Sequence[bytes]) -> dict[str, Any]:
     """The image part of an embed request body: base64 data URLs.
@@ -732,6 +732,17 @@ def _image_inputs(images: Sequence[bytes]) -> dict[str, Any]:
     return {
         _IMAGE_INPUT_FIELD: [_IMAGE_DATA_URL_PREFIX + base64.b64encode(image).decode("ascii") for image in images]
     }
+
+
+def _invalid_response(provider: str, url: str, response: JsonResponse, message: str) -> ProviderError:
+    """An ``invalid_response`` error for a call that succeeded at HTTP level (DESIGN.md §5.6)."""
+    return ProviderError(provider, 200, url, message, error_code="invalid_response", record=response.record)
+
+
+def _call_meta(response: JsonResponse, model_field: str) -> CallMeta:
+    """The :class:`CallMeta` of a response: its record and the model ID it names, if any."""
+    returned = response.body.get(model_field)
+    return CallMeta(response.record, returned if isinstance(returned, str) else None)
 
 
 def _number(value: Any) -> float | None:
@@ -783,10 +794,10 @@ class _CohereConnector:
         return {"n_calls": self._n_calls, "n_docs": self._n_docs, "n_tokens": self._n_tokens}
 
     def read_call(self) -> CallMeta | None:
-        """Raw usage and returned model ID of the most recent API call, ``None`` before the first.
+        """The :class:`CallRecord` and returned model ID of the most recent API call, ``None`` before the first.
 
         A caching decorator reads it right after each inner call, which it keeps to one API
-        request by chunking at :attr:`CohereEmbedder.batch_limit_text` or ``batch_limit_image``.
+        request by chunking at :attr:`CohereEmbedder.text_batch_limit` or ``image_batch_limit``.
         """
         return self._last_call
 
@@ -805,15 +816,11 @@ class _CohereConnector:
         )
         self._n_calls += 1
         self._n_docs += n_docs
-        returned = response.body.get(_MODEL_ID_FIELD)
-        self._last_call = CallMeta(response.record.usage, returned if isinstance(returned, str) else None)
+        self._last_call = _call_meta(response, _MODEL_ID_FIELD)
         return response
 
     def _invalid(self, response: JsonResponse, message: str) -> ProviderError:
-        """An ``invalid_response`` error for a call that succeeded at HTTP level (DESIGN.md §5.6)."""
-        return ProviderError(
-            self.provider, 200, self._url, message, error_code="invalid_response", record=response.record
-        )
+        return _invalid_response(self.provider, self._url, response, message)
 
     def _billed(self, response: JsonResponse, field_name: str) -> float:
         """The number under ``meta.billed_units.<field_name>``, or ``invalid_response``."""
@@ -861,19 +868,29 @@ class CohereEmbedder(_CohereConnector, Embedder, ImageEmbedder):
 
     @property
     def dim(self) -> int:
-        if self._config.output_dimension is None:
-            raise ConfigError("models.embed.output_dimension is null; set it in config.yaml")
-        return self._config.output_dimension
+        return output_dimension_of(self._config)
 
     @property
-    def batch_limit_text(self) -> int:
+    def text_batch_limit(self) -> int:
         """Most texts per API request (``batch_size_text``); the caching decorator chunks at it."""
         return self._config.batch_size_text
 
     @property
-    def batch_limit_image(self) -> int:
+    def image_batch_limit(self) -> int:
         """Most images per API request: ``batch_size_image``, or 1 while it is null (DESIGN.md §9.6)."""
         return 1 if self._config.batch_size_image is None else self._config.batch_size_image
+
+    def _request_params(self) -> dict[str, Any]:
+        """Every request parameter besides the model, the inputs and ``input_type``.
+
+        The one builder: the request body sends it (without the ``None`` entries, which are not
+        sent) and :meth:`cache_scope` keys on all of it, so a parameter added here reaches both.
+        """
+        return {
+            "output_dimension": self._config.output_dimension,
+            "embedding_types": [self._config.embedding_type],
+            "truncate": self._config.truncate,
+        }
 
     def cache_scope(self, call_type: str, proxy: ProxyConfig) -> CacheScope:
         """The cache scope of this connector's ``embed_text`` or ``embed_image`` calls (DESIGN.md §5.9)."""
@@ -885,11 +902,7 @@ class CohereEmbedder(_CohereConnector, Embedder, ImageEmbedder):
             api_path=self._api_path,
             base_url=self._base_url,
             model_id=self._model_id,
-            params={
-                "output_dimension": self._config.output_dimension,
-                "embedding_types": [self._config.embedding_type],
-                "truncate": self._config.truncate,
-            },
+            params=self._request_params(),
             proxy_layer=proxy.layer,
             proxy_epoch=proxy.epoch,
         )
@@ -908,13 +921,13 @@ class CohereEmbedder(_CohereConnector, Embedder, ImageEmbedder):
 
     def _embed_texts(self, texts: Sequence[str], kind: str) -> list[list[float]]:
         return self._embed_batched(
-            texts, kind, self._config.batch_size_text, lambda batch: {"texts": list(batch)}, _TEXT_TOKEN_FIELD
+            texts, kind, self.text_batch_limit, lambda batch: {"texts": list(batch)}, _TEXT_TOKEN_FIELD
         )
 
     def _embed_images(self, images: Sequence[bytes], kind: str) -> list[list[float]]:
         if not images:
             return []
-        return self._embed_batched(images, kind, self.batch_limit_image, _image_inputs, _IMAGE_TOKEN_FIELD)
+        return self._embed_batched(images, kind, self.image_batch_limit, _image_inputs, _IMAGE_TOKEN_FIELD)
 
     def _embed_batched(
         self,
@@ -931,11 +944,8 @@ class CohereEmbedder(_CohereConnector, Embedder, ImageEmbedder):
                 "model": self._model_id,
                 **inputs(batch),
                 "input_type": _INPUT_TYPES[kind],
-                "embedding_types": [self._config.embedding_type],
-                "truncate": self._config.truncate,
+                **{name: value for name, value in self._request_params().items() if value is not None},
             }
-            if self._config.output_dimension is not None:
-                payload["output_dimension"] = self._config.output_dimension
             response = self._post(payload, n_docs=len(batch))
             vectors.extend(self._normalised_vectors(response, expected=len(batch)))
             self._n_tokens += int(self._billed(response, token_field))
@@ -994,6 +1004,14 @@ class CohereReranker(_CohereConnector, RerankClient):
         )
         self._config = config
 
+    def _request_params(self) -> dict[str, Any]:
+        """Every request parameter besides the model, the query, the documents and ``top_n``.
+
+        The one builder of the body and of the cache scope (``top_n`` is the document count and
+        enters the key through the decorator, DESIGN.md §5.9).
+        """
+        return {"max_tokens_per_doc": self._config.max_tokens_per_doc}
+
     def cache_scope(self, proxy: ProxyConfig) -> CacheScope:
         """The cache scope of this connector's ``rerank`` calls (DESIGN.md §5.9)."""
         return CacheScope(
@@ -1002,7 +1020,7 @@ class CohereReranker(_CohereConnector, RerankClient):
             api_path=self._api_path,
             base_url=self._base_url,
             model_id=self._model_id,
-            params={"max_tokens_per_doc": self._config.max_tokens_per_doc},
+            params=self._request_params(),
             proxy_layer=proxy.layer,
             proxy_epoch=proxy.epoch,
         )
@@ -1016,7 +1034,7 @@ class CohereReranker(_CohereConnector, RerankClient):
                 "query": query,
                 "documents": list(documents),
                 "top_n": len(documents),
-                "max_tokens_per_doc": self._config.max_tokens_per_doc,
+                **self._request_params(),
             },
             n_docs=len(documents),
         )
@@ -1027,9 +1045,7 @@ class CohereReranker(_CohereConnector, RerankClient):
         unit = self._config.billing_unit
         if unit is None:
             return  # the verify commands run before DESIGN.md §2 item 8 sets it (DESIGN.md §9.6)
-        if unit not in _RERANK_BILLED_FIELD:
-            raise ValueError(f"unknown rerank billing unit {unit!r}; expected one of {sorted(_RERANK_BILLED_FIELD)}")
-        field_name = _RERANK_BILLED_FIELD[unit]
+        field_name = RERANK_BILLED_FIELD[unit]  # the config parser admits only these units
         usage = response.record.usage
         if usage is None or _number(usage.get(field_name)) is None:
             raise self._invalid(
@@ -1199,8 +1215,8 @@ class _VlmConnector(Captioner):
     def _auth_headers(self, key: str) -> dict[str, str]:
         raise NotImplementedError
 
-    def _connector_body(self, image_b64: str) -> dict[str, Any]:
-        """The request body the connector builds: one user message, image first, no system prompt."""
+    def _connector_body(self, image_b64: str, params: Mapping[str, Any]) -> dict[str, Any]:
+        """The request body the connector builds from ``params``: one user message, image first, no system prompt."""
         raise NotImplementedError
 
     def _reply(self, response: JsonResponse) -> _Reply:
@@ -1212,7 +1228,7 @@ class _VlmConnector(Captioner):
 
     # --- shared -------------------------------------------------------------------------------
     def read_call(self) -> CallMeta | None:
-        """Raw usage and returned model ID of the most recent API call, ``None`` before the first."""
+        """The :class:`CallRecord` and returned model ID of the most recent API call, ``None`` before the first."""
         return self._last_call
 
     def cache_scope(self, proxy: ProxyConfig) -> CacheScope:
@@ -1227,20 +1243,29 @@ class _VlmConnector(Captioner):
             api_path=self._api_path,
             base_url=self._base_url,
             model_id=self.id,
-            params={
-                "prompt": self._prompt,
-                "temperature": self._config.temperature,
-                "max_tokens": self._config.max_tokens,
-                "max_tokens_field": self._config.max_tokens_field,
-                "extra_params": self._config.extra_params,
-            },
+            params=self._request_params(),
             proxy_layer=proxy.layer,
             proxy_epoch=proxy.epoch,
         )
 
+    def _request_params(self) -> dict[str, Any]:
+        """Every setting that can change the request, apart from the image.
+
+        The one builder: :meth:`_body` builds the request from it and :meth:`cache_scope` keys on
+        all of it, so a parameter added here reaches both.
+        """
+        return {
+            "prompt": self._prompt,
+            "temperature": self._config.temperature,
+            "max_tokens": self._config.max_tokens,
+            "max_tokens_field": self._config.max_tokens_field,
+            "extra_params": self._config.extra_params,
+        }
+
     def _body(self, image_b64: str) -> dict[str, Any]:
-        body = self._connector_body(image_b64)
-        _merge_extra_params(body, self._config.extra_params)
+        params = self._request_params()
+        body = self._connector_body(image_b64, params)
+        _merge_extra_params(body, params["extra_params"])
         return body
 
     def caption(self, image_bytes: bytes) -> Caption:
@@ -1255,8 +1280,7 @@ class _VlmConnector(Captioner):
             via_proxy=self._via_proxy,
             usage_path=self._usage_path,
         )
-        returned = response.body.get(self._model_field)
-        self._last_call = CallMeta(response.record.usage, returned if isinstance(returned, str) else None)
+        self._last_call = _call_meta(response, self._model_field)
         reply = self._reply(response)
         input_tokens, output_tokens, image_tokens = self._tokens(response.record.usage)
         refused = reply.stop is _Stop.REFUSAL
@@ -1286,9 +1310,7 @@ class _VlmConnector(Captioner):
         )
 
     def _invalid(self, response: JsonResponse, message: str) -> ProviderError:
-        return ProviderError(
-            self.provider, 200, self._url, message, error_code="invalid_response", record=response.record
-        )
+        return _invalid_response(self.provider, self._url, response, message)
 
     def _stop(self, response: JsonResponse, reason: Any) -> _Stop:
         """The meaning of the provider's stop reason; an unknown or missing one is ``invalid_response``."""
@@ -1320,7 +1342,7 @@ class OpenAiCaptioner(_VlmConnector):
     def _auth_headers(self, key: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {key}"}
 
-    def _connector_body(self, image_b64: str) -> dict[str, Any]:
+    def _connector_body(self, image_b64: str, params: Mapping[str, Any]) -> dict[str, Any]:
         body: dict[str, Any] = {
             "model": self.id,
             "messages": [
@@ -1328,14 +1350,14 @@ class OpenAiCaptioner(_VlmConnector):
                     "role": "user",
                     "content": [
                         {"type": "image_url", "image_url": {"url": f"data:{_VLM_IMAGE_MEDIA_TYPE};base64,{image_b64}"}},
-                        {"type": "text", "text": self._prompt},
+                        {"type": "text", "text": params["prompt"]},
                     ],
                 }
             ],
-            self._config.max_tokens_field: self._config.max_tokens,
+            params["max_tokens_field"]: params["max_tokens"],
         }
-        if self._config.temperature is not None:
-            body["temperature"] = self._config.temperature
+        if params["temperature"] is not None:
+            body["temperature"] = params["temperature"]
         return body
 
     def _reply(self, response: JsonResponse) -> _Reply:
@@ -1385,10 +1407,10 @@ class AnthropicCaptioner(_VlmConnector):
     def _auth_headers(self, key: str) -> dict[str, str]:
         return {"x-api-key": key, "anthropic-version": _ANTHROPIC_VERSION}
 
-    def _connector_body(self, image_b64: str) -> dict[str, Any]:
+    def _connector_body(self, image_b64: str, params: Mapping[str, Any]) -> dict[str, Any]:
         body: dict[str, Any] = {
             "model": self.id,
-            "max_tokens": self._config.max_tokens,
+            "max_tokens": params["max_tokens"],
             "messages": [
                 {
                     "role": "user",
@@ -1397,13 +1419,13 @@ class AnthropicCaptioner(_VlmConnector):
                             "type": "image",
                             "source": {"type": "base64", "media_type": _VLM_IMAGE_MEDIA_TYPE, "data": image_b64},
                         },
-                        {"type": "text", "text": self._prompt},
+                        {"type": "text", "text": params["prompt"]},
                     ],
                 }
             ],
         }
-        if self._config.temperature is not None:
-            body["temperature"] = self._config.temperature
+        if params["temperature"] is not None:
+            body["temperature"] = params["temperature"]
         return body
 
     def _reply(self, response: JsonResponse) -> _Reply:
@@ -1449,17 +1471,17 @@ class GeminiCaptioner(_VlmConnector):
     def _auth_headers(self, key: str) -> dict[str, str]:
         return {"x-goog-api-key": key}
 
-    def _connector_body(self, image_b64: str) -> dict[str, Any]:
-        generation: dict[str, Any] = {"maxOutputTokens": self._config.max_tokens}
-        if self._config.temperature is not None:
-            generation["temperature"] = self._config.temperature
+    def _connector_body(self, image_b64: str, params: Mapping[str, Any]) -> dict[str, Any]:
+        generation: dict[str, Any] = {"maxOutputTokens": params["max_tokens"]}
+        if params["temperature"] is not None:
+            generation["temperature"] = params["temperature"]
         return {
             "contents": [
                 {
                     "role": "user",
                     "parts": [
                         {"inlineData": {"mimeType": _VLM_IMAGE_MEDIA_TYPE, "data": image_b64}},
-                        {"text": self._prompt},
+                        {"text": params["prompt"]},
                     ],
                 }
             ],

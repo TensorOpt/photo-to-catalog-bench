@@ -39,10 +39,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from benchmark.common.cache import CALL_TYPES
 from benchmark.common.determinism import canonical_json
 from benchmark.common.logging_setup import get_logger
-from benchmark.common.models import RankedResult
+from benchmark.common.models import CALL_TYPES, RankedResult
 from benchmark.config import _ENV_PLACEHOLDER, _SECRET_KEY_RE, VARIANT_IDS, Config
 
 logger = get_logger(__name__)

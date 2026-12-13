@@ -53,13 +53,17 @@ class Reranker(ABC):
 class Embedder(Protocol):
     """A text-embedding provider connector.
 
-    ``id`` is the model ID; ``dim`` the output dimensionality.
+    ``id`` is the model ID; ``dim`` the output dimensionality; ``text_batch_limit`` the largest
+    number of texts one API request takes (the caching decorator chunks its misses at it,
+    DESIGN.md §10.3).
     """
 
     id: str
 
     @property
     def dim(self) -> int: ...
+    @property
+    def text_batch_limit(self) -> int: ...
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]: ...
     def embed_queries(self, texts: Sequence[str]) -> list[list[float]]: ...
 
@@ -70,13 +74,17 @@ class ImageEmbedder(Protocol):
 
     The caller states whether the images are queries or catalog documents (DESIGN.md §4.1), as the
     text ``Embedder`` does with ``embed_queries`` and ``embed_documents``: the provider's
-    ``input_type`` differs, so the same image embeds differently.
+    ``input_type`` differs, so the same image embeds differently. ``image_batch_limit`` is the
+    largest number of images one API request takes (1 while ``batch_size_image`` is null,
+    DESIGN.md §9.6).
     """
 
     id: str
 
     @property
     def dim(self) -> int: ...
+    @property
+    def image_batch_limit(self) -> int: ...
     def embed_image_documents(self, images: Sequence[bytes]) -> list[list[float]]: ...
     def embed_image_queries(self, images: Sequence[bytes]) -> list[list[float]]: ...
 

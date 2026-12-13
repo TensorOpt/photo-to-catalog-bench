@@ -645,7 +645,10 @@ def _read_yaml(path: str | Path) -> Mapping[str, Any]:
 
 _VLM_PROVIDERS = ("openai", "anthropic", "gemini", PIN_BEFORE_RUN)
 _MAX_TOKENS_FIELDS = ("max_tokens", "max_completion_tokens")
-_BILLING_UNITS = ("tokens", "search_units")
+#: The ``meta.billed_units`` field of each rerank billing unit, the one home of the unit names
+#: (``models.rerank.billing_unit``). unconfirmed until DESIGN.md §2 item 8.
+RERANK_BILLED_FIELD: Mapping[str, str] = MappingProxyType({"tokens": "input_tokens", "search_units": "search_units"})
+_BILLING_UNITS = tuple(RERANK_BILLED_FIELD)
 _IMAGE_RESOLUTIONS = ("small", "original")
 
 #: VLM fields shared by ``models.vlm`` and the overridable part of ``variants.a-large``.
@@ -1051,10 +1054,16 @@ def require_vlm_pinned(config: Config) -> None:
         )
 
 
+def output_dimension_of(embed: EmbedConfig) -> int:
+    """``models.embed.output_dimension``; ``ConfigError`` if it is null (DESIGN.md §9.6)."""
+    if embed.output_dimension is None:
+        raise ConfigError("models.embed.output_dimension is null; set it in config.yaml")
+    return embed.output_dimension
+
+
 def require_output_dimension(config: Config) -> None:
     """``ConfigError`` if ``models.embed.output_dimension`` is null (DESIGN.md §9.6)."""
-    if config.models.embed.output_dimension is None:
-        raise ConfigError("models.embed.output_dimension is null; set it in config.yaml")
+    output_dimension_of(config.models.embed)
 
 
 def require_prices(

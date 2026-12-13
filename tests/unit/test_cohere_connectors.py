@@ -275,7 +275,7 @@ def test_image_batches_follow_batch_size_image() -> None:
 def test_image_batch_size_null_means_one_image_per_call() -> None:
     # Verify commands and `run` embed query images one per call (DESIGN.md §9.6).
     embedder, http = make_embedder(batch_size_image=None)
-    assert embedder.batch_limit_image == 1
+    assert embedder.image_batch_limit == 1
     assert len(embedder.embed_image_queries([IMAGE_A])) == 1
     embedder.embed_image_queries([IMAGE_A, IMAGE_B])
     assert [len(call.payload["images"]) for call in http.sent] == [1, 1, 1]
@@ -283,7 +283,7 @@ def test_image_batch_size_null_means_one_image_per_call() -> None:
 
 def test_the_connector_exposes_its_batch_limits() -> None:
     embedder, _ = make_embedder(batch_size_text=7, batch_size_image=3)
-    assert (embedder.batch_limit_text, embedder.batch_limit_image) == (7, 3)
+    assert (embedder.text_batch_limit, embedder.image_batch_limit) == (7, 3)
 
 
 def test_empty_input_makes_no_call() -> None:
@@ -501,7 +501,6 @@ def test_a_chunked_decorator_stores_one_api_request_per_batch_record(cache: Disk
         mode=CacheMode.READ_WRITE,
         scope=embedder.cache_scope("embed_text", NO_PROXY),
         read_call=embedder.read_call,
-        batch_limit=embedder.batch_limit_text,
     )
     cached.embed_documents(["a", "b", "c", "d", "e"])
     assert [len(call.payload["texts"]) for call in http.sent] == [2, 2, 1]
@@ -527,7 +526,6 @@ def test_cached_image_embedder_over_the_connector(cache: DiskCache) -> None:
         mode=CacheMode.READ_WRITE,
         scope=embedder.cache_scope("embed_image", NO_PROXY),
         read_call=embedder.read_call,
-        batch_limit=embedder.batch_limit_image,
     )
     first = cached.embed_image_queries([IMAGE_A, IMAGE_B])
     again = cached.embed_image_queries([IMAGE_A, IMAGE_B])

@@ -11,6 +11,15 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+#: Call types of the cache namespaces and of the call records (DESIGN.md §5.9, §10.4); the one
+#: home. ``local_embed`` is never proxied.
+CALL_TYPES: tuple[str, ...] = ("vlm", "embed_text", "embed_image", "rerank", "local_embed")
+
+
+def sha512_hex(data: bytes) -> str:
+    """Lowercase hex SHA-512 of ``data``: the one image hash of the query, the cache key and the index."""
+    return hashlib.sha512(data).hexdigest()
+
 
 @dataclass(frozen=True)
 class ScoredDoc:
@@ -43,7 +52,7 @@ class ImageQuery:
     @classmethod
     def from_bytes(cls, query_id: str, image_bytes: bytes) -> ImageQuery:
         """Build a query, computing the lowercase hex SHA-512 of ``image_bytes``."""
-        return cls(query_id, image_bytes, hashlib.sha512(image_bytes).hexdigest())
+        return cls(query_id, image_bytes, sha512_hex(image_bytes))
 
 
 @dataclass(frozen=True)
