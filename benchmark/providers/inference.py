@@ -29,6 +29,7 @@ Probe findings (Python 3.13.18, OpenSSL 3.x, 2026-12-12; ``scratch/``):
 from __future__ import annotations
 
 import base64
+import copy
 import email.utils
 import http.client
 import json
@@ -41,6 +42,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -49,15 +51,17 @@ import numpy as np
 
 from benchmark.common.cache import CacheScope, CallMeta
 from benchmark.common.logging_setup import get_logger
-from benchmark.common.models import CallRecord, FailedAttempt
-from benchmark.common.protocols import Embedder, ImageEmbedder, RerankClient
+from benchmark.common.models import CallRecord, Caption, FailedAttempt
+from benchmark.common.protocols import Captioner, Embedder, ImageEmbedder, RerankClient
 from benchmark.config import (
+    PIN_BEFORE_RUN,
     ConfigError,
     EmbedConfig,
     HttpConfig,
     ProxyConfig,
     RerankConfig,
     Secret,
+    VlmConfig,
 )
 
 logger = get_logger(__name__)
@@ -1054,3 +1058,459 @@ class CohereReranker(_CohereConnector, RerankClient):
                 f"no score for input indices {missing[:10]} ({len(missing)} of {n_documents} documents unscored)",
             )
         return [score for score in scores if score is not None]
+
+
+# --- VLM captioner connectors (DESIGN.md §4.2, §5.6, §10.3) ----------------------------------
+
+#: Everything below marked ``unconfirmed until DESIGN.md §2 item 9`` is a fact about a provider's
+#: API that is taken from its public documentation and not yet checked against the pinned model
+#: (that needs paid calls). Each sits in one named place so the confirmation edits one line.
+
+#: Request paths appended to ``base_url`` (DESIGN.md §10.3). The Gemini API version is
+#: unconfirmed until DESIGN.md §2 item 9.
+_OPENAI_PATH = "/chat/completions"
+_ANTHROPIC_PATH = "/v1/messages"
+_GEMINI_PATH = "/v1beta/models/{model_id}:generateContent"
+#: ``anthropic-version`` header (DESIGN.md §10.3).
+_ANTHROPIC_VERSION = "2023-06-01"
+#: unconfirmed until DESIGN.md §2 item 9: prepared images are JPEG (DESIGN.md §3.6) and every
+#: provider accepts it as base64 input.
+_VLM_IMAGE_MEDIA_TYPE = "image/jpeg"
+#: unconfirmed until DESIGN.md §2 item 9: the response field holding the model that answered.
+_OPENAI_MODEL_FIELD = "model"
+_ANTHROPIC_MODEL_FIELD = "model"
+_GEMINI_MODEL_FIELD = "modelVersion"
+#: unconfirmed until DESIGN.md §2 item 9: usage fields. OpenAI and Anthropic output counts already
+#: include hidden reasoning; Gemini reports ``thoughtsTokenCount`` apart and bills it as output.
+_OPENAI_INPUT_TOKENS = "prompt_tokens"
+_OPENAI_OUTPUT_TOKENS = "completion_tokens"
+_OPENAI_IMAGE_TOKENS = ("prompt_tokens_details", "image_tokens")
+_ANTHROPIC_INPUT_TOKENS = "input_tokens"
+_ANTHROPIC_OUTPUT_TOKENS = "output_tokens"
+_GEMINI_INPUT_TOKENS = "promptTokenCount"
+_GEMINI_OUTPUT_TOKENS = "candidatesTokenCount"
+_GEMINI_THOUGHT_TOKENS = "thoughtsTokenCount"
+_GEMINI_DETAILS = "promptTokensDetails"
+_GEMINI_IMAGE_MODALITY = "IMAGE"
+
+
+class _Stop(StrEnum):
+    """What a provider's stop reason means for the caption (DESIGN.md §5.6)."""
+
+    NORMAL = "normal"
+    TOKEN_LIMIT = "token_limit"
+    REFUSAL = "refusal"
+
+
+@dataclass(frozen=True)
+class _StopMap:
+    """One provider's stop reasons, by meaning. Any other value is ``invalid_response``."""
+
+    normal: frozenset[str]
+    token_limit: frozenset[str]
+    refusal: frozenset[str]
+
+    def classify(self, reason: str) -> _Stop | None:
+        if reason in self.normal:
+            return _Stop.NORMAL
+        if reason in self.token_limit:
+            return _Stop.TOKEN_LIMIT
+        if reason in self.refusal:
+            return _Stop.REFUSAL
+        return None
+
+
+#: The mappings of DESIGN.md §5.6, confirmed against the pinned provider in §2 item 9.
+_OPENAI_STOPS = _StopMap(frozenset({"stop"}), frozenset({"length"}), frozenset({"content_filter"}))
+_ANTHROPIC_STOPS = _StopMap(frozenset({"end_turn", "stop_sequence"}), frozenset({"max_tokens"}), frozenset({"refusal"}))
+_GEMINI_STOPS = _StopMap(
+    frozenset({"STOP"}),
+    frozenset({"MAX_TOKENS"}),
+    frozenset({"SAFETY", "IMAGE_SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"}),
+)
+
+
+@dataclass(frozen=True)
+class _Reply:
+    """What a provider's response says about the caption, before the shared refusal rule."""
+
+    text: str
+    stop_reason: str
+    stop: _Stop
+
+
+def _merge_extra_params(body: dict[str, Any], extra: Mapping[str, Any], path: str = "") -> None:
+    """Merge ``extra`` into ``body`` recursively, deep-copying every value.
+
+    A key present in both with at least one non-mapping side is a ``ConfigError`` (DESIGN.md §10.3):
+    the connector owns it. ``extra`` is never mutated nor aliased by ``body``.
+    """
+    for key, value in extra.items():
+        where = f"{path}{key}"
+        if key not in body:
+            body[key] = copy.deepcopy(value)
+        elif isinstance(body[key], dict) and isinstance(value, Mapping):
+            _merge_extra_params(body[key], value, where + ".")
+        else:
+            raise ConfigError(f"models.vlm.extra_params sets {where!r}, which the connector already sets")
+
+
+class _VlmConnector(Captioner):
+    """Shared VLM plumbing: one image plus the fixed prompt in, one :class:`Caption` out.
+
+    A subclass states its provider's wire format: path, headers, request body, response reading,
+    stop mapping and usage fields. This base owns what is common: the ``extra_params`` merge, the
+    one POST through ``HttpClient.post_json`` (whose ``CallRecord.ms`` is the only timing,
+    DESIGN.md §5.3), the API key read from its :class:`Secret` on the first call, the refusal and
+    truncation rule of DESIGN.md §5.6 and :meth:`read_call`.
+
+    A refusal is returned as ``Caption(refused=True)``; ``empty_output`` and every HTTP or format
+    failure raise :class:`ProviderError`. Token counts are the total billed input and output of
+    DESIGN.md §5.2; image tokens are informational and never added to the input.
+    """
+
+    provider: str
+    _stops: _StopMap
+    _usage_path: tuple[str, ...] = ("usage",)
+    _model_field: str
+
+    def __init__(self, config: VlmConfig, http: HttpClient, *, timeout_s: float, via_proxy: bool = False) -> None:
+        self._http = http
+        self._config = config
+        self._base_url = config.base_url.rstrip("/")
+        self._api_path = self._path(config.model_id)
+        self._url = self._base_url + self._api_path
+        self._timeout_s = timeout_s
+        self._via_proxy = via_proxy
+        self._prompt = config.prompt_file.read_text(encoding="utf-8")
+        self._headers: dict[str, str] | None = None
+        self._last_call: CallMeta | None = None
+        self.id = config.model_id
+        self._body("")  # a key set by extra_params and the connector is a ConfigError now, not mid-run
+
+    # --- provider wire format -----------------------------------------------------------------
+    def _path(self, model_id: str) -> str:
+        raise NotImplementedError
+
+    def _auth_headers(self, key: str) -> dict[str, str]:
+        raise NotImplementedError
+
+    def _connector_body(self, image_b64: str) -> dict[str, Any]:
+        """The request body the connector builds: one user message, image first, no system prompt."""
+        raise NotImplementedError
+
+    def _reply(self, response: JsonResponse) -> _Reply:
+        raise NotImplementedError
+
+    def _tokens(self, usage: Mapping[str, Any] | None) -> tuple[int | None, int | None, int | None]:
+        """``(input, output, image)`` tokens of a usage object; ``None`` where not reported."""
+        raise NotImplementedError
+
+    # --- shared -------------------------------------------------------------------------------
+    def read_call(self) -> CallMeta | None:
+        """Raw usage and returned model ID of the most recent API call, ``None`` before the first."""
+        return self._last_call
+
+    def cache_scope(self, proxy: ProxyConfig) -> CacheScope:
+        """The cache scope of this connector's ``vlm`` calls (DESIGN.md §5.9).
+
+        Holds the full prompt text and every setting that can change the output; the secret and the
+        image are not part of it (the image enters the key as its SHA-512).
+        """
+        return CacheScope(
+            call_type="vlm",
+            provider=self.provider,
+            api_path=self._api_path,
+            base_url=self._base_url,
+            model_id=self.id,
+            params={
+                "prompt": self._prompt,
+                "temperature": self._config.temperature,
+                "max_tokens": self._config.max_tokens,
+                "max_tokens_field": self._config.max_tokens_field,
+                "extra_params": self._config.extra_params,
+            },
+            proxy_layer=proxy.layer,
+            proxy_epoch=proxy.epoch,
+        )
+
+    def _body(self, image_b64: str) -> dict[str, Any]:
+        body = self._connector_body(image_b64)
+        _merge_extra_params(body, self._config.extra_params)
+        return body
+
+    def caption(self, image_bytes: bytes) -> Caption:
+        if self._headers is None:
+            self._headers = self._auth_headers(self._config.api_key.value())
+        response = self._http.post_json(
+            self._url,
+            self._body(base64.b64encode(image_bytes).decode("ascii")),
+            headers=self._headers,
+            provider=self.provider,
+            timeout_s=self._timeout_s,
+            via_proxy=self._via_proxy,
+            usage_path=self._usage_path,
+        )
+        returned = response.body.get(self._model_field)
+        self._last_call = CallMeta(response.record.usage, returned if isinstance(returned, str) else None)
+        reply = self._reply(response)
+        input_tokens, output_tokens, image_tokens = self._tokens(response.record.usage)
+        refused = reply.stop is _Stop.REFUSAL
+        truncated = reply.stop is _Stop.TOKEN_LIMIT
+        if not refused and not reply.text.strip():
+            if truncated:
+                # Typically hidden reasoning used the whole budget; the same settings give the same result.
+                raise ProviderError(
+                    self.provider,
+                    200,
+                    self._url,
+                    f"stopped at the token limit ({reply.stop_reason}) without visible text",
+                    error_code="empty_output",
+                    record=response.record,
+                )
+            refused = True
+        return Caption(
+            text=reply.text,
+            truncated=truncated and not refused,
+            refused=refused,
+            stop_reason=reply.stop_reason,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            image_tokens=image_tokens,
+            record=response.record,
+        )
+
+    def _invalid(self, response: JsonResponse, message: str) -> ProviderError:
+        return ProviderError(
+            self.provider, 200, self._url, message, error_code="invalid_response", record=response.record
+        )
+
+    def _stop(self, response: JsonResponse, reason: Any) -> _Stop:
+        """The meaning of the provider's stop reason; an unknown or missing one is ``invalid_response``."""
+        stop = self._stops.classify(reason) if isinstance(reason, str) else None
+        if stop is None:
+            raise self._invalid(response, f"unknown or missing stop reason {reason!r}")
+        return stop
+
+    def _count(self, usage: Mapping[str, Any] | None, name: str) -> int | None:
+        value = _number(usage.get(name)) if usage is not None else None
+        return None if value is None else int(value)
+
+
+class OpenAiCaptioner(_VlmConnector):
+    """OpenAI-compatible ``/chat/completions`` (DESIGN.md §10.3).
+
+    Bearer auth; the token limit goes in the field named by ``models.vlm.max_tokens_field``.
+    Refusal: ``finish_reason == "content_filter"`` or a truthy ``message.refusal``; token limit:
+    ``finish_reason == "length"``. ``completion_tokens`` already includes reasoning.
+    """
+
+    provider = "openai"
+    _stops = _OPENAI_STOPS
+    _model_field = _OPENAI_MODEL_FIELD
+
+    def _path(self, model_id: str) -> str:
+        return _OPENAI_PATH
+
+    def _auth_headers(self, key: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {key}"}
+
+    def _connector_body(self, image_b64: str) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "model": self.id,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": f"data:{_VLM_IMAGE_MEDIA_TYPE};base64,{image_b64}"}},
+                        {"type": "text", "text": self._prompt},
+                    ],
+                }
+            ],
+            self._config.max_tokens_field: self._config.max_tokens,
+        }
+        if self._config.temperature is not None:
+            body["temperature"] = self._config.temperature
+        return body
+
+    def _reply(self, response: JsonResponse) -> _Reply:
+        choices = response.body.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        if not isinstance(choice, Mapping):
+            raise self._invalid(response, "response has no choices[0]")
+        finish = choice.get("finish_reason")
+        stop = self._stop(response, finish)
+        message = choice.get("message", {})
+        if not isinstance(message, Mapping):
+            raise self._invalid(response, "choices[0].message is not an object")
+        text = message.get("content", "")
+        if text is None:
+            text = ""
+        if not isinstance(text, str):
+            raise self._invalid(response, "choices[0].message.content is not a string")
+        reason = str(finish)
+        if message.get("refusal"):  # some compatible servers send "" instead of null
+            stop, reason = _Stop.REFUSAL, f"{finish} (message.refusal)"
+        return _Reply(text, reason, stop)
+
+    def _tokens(self, usage: Mapping[str, Any] | None) -> tuple[int | None, int | None, int | None]:
+        details = _walk(usage, _OPENAI_IMAGE_TOKENS[:-1]) if usage is not None else None
+        return (
+            self._count(usage, _OPENAI_INPUT_TOKENS),
+            self._count(usage, _OPENAI_OUTPUT_TOKENS),
+            self._count(details, _OPENAI_IMAGE_TOKENS[-1]),
+        )
+
+
+class AnthropicCaptioner(_VlmConnector):
+    """Anthropic Messages API, ``/v1/messages`` (DESIGN.md §10.3).
+
+    ``x-api-key`` plus ``anthropic-version``; the token limit is always ``max_tokens``. The caption
+    is the concatenation of ``text`` blocks; ``thinking`` and ``redacted_thinking`` blocks are
+    skipped. Refusal: ``stop_reason == "refusal"``; token limit: ``"max_tokens"``. ``output_tokens``
+    already includes thinking; image tokens are not reported separately.
+    """
+
+    provider = "anthropic"
+    _stops = _ANTHROPIC_STOPS
+    _model_field = _ANTHROPIC_MODEL_FIELD
+
+    def _path(self, model_id: str) -> str:
+        return _ANTHROPIC_PATH
+
+    def _auth_headers(self, key: str) -> dict[str, str]:
+        return {"x-api-key": key, "anthropic-version": _ANTHROPIC_VERSION}
+
+    def _connector_body(self, image_b64: str) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "model": self.id,
+            "max_tokens": self._config.max_tokens,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {"type": "base64", "media_type": _VLM_IMAGE_MEDIA_TYPE, "data": image_b64},
+                        },
+                        {"type": "text", "text": self._prompt},
+                    ],
+                }
+            ],
+        }
+        if self._config.temperature is not None:
+            body["temperature"] = self._config.temperature
+        return body
+
+    def _reply(self, response: JsonResponse) -> _Reply:
+        reason = response.body.get("stop_reason")
+        stop = self._stop(response, reason)
+        blocks = response.body.get("content", [])
+        if not isinstance(blocks, list):
+            raise self._invalid(response, "content is not a list")
+        texts: list[str] = []
+        for block in blocks:
+            if isinstance(block, Mapping) and block.get("type") == "text":
+                text = block.get("text", "")
+                if not isinstance(text, str):
+                    raise self._invalid(response, "a text block has no string text")
+                texts.append(text)
+        return _Reply("".join(texts), str(reason), stop)
+
+    def _tokens(self, usage: Mapping[str, Any] | None) -> tuple[int | None, int | None, int | None]:
+        return self._count(usage, _ANTHROPIC_INPUT_TOKENS), self._count(usage, _ANTHROPIC_OUTPUT_TOKENS), None
+
+
+class GeminiCaptioner(_VlmConnector):
+    """Google Gemini ``generateContent`` (DESIGN.md §10.3).
+
+    The key goes only in ``x-goog-api-key``, never in the URL, because ``ProviderError`` and the log
+    record the URL. The token limit is ``generationConfig.maxOutputTokens``. ``promptFeedback.
+    blockReason`` is checked first (``candidates`` is often absent on a prompt-level block); a
+    candidate without ``content`` or ``parts`` reads with empty defaults. The caption is the
+    concatenation of the parts without ``"thought": true``. Output tokens are ``candidatesTokenCount
+    + thoughtsTokenCount`` (a missing count is 0, none reported gives ``None``), since Gemini bills
+    thinking as output but reports it apart; image tokens come from ``promptTokensDetails`` and are
+    already inside the input total.
+    """
+
+    provider = "gemini"
+    _stops = _GEMINI_STOPS
+    _usage_path = ("usageMetadata",)
+    _model_field = _GEMINI_MODEL_FIELD
+
+    def _path(self, model_id: str) -> str:
+        return _GEMINI_PATH.format(model_id=model_id)
+
+    def _auth_headers(self, key: str) -> dict[str, str]:
+        return {"x-goog-api-key": key}
+
+    def _connector_body(self, image_b64: str) -> dict[str, Any]:
+        generation: dict[str, Any] = {"maxOutputTokens": self._config.max_tokens}
+        if self._config.temperature is not None:
+            generation["temperature"] = self._config.temperature
+        return {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"inlineData": {"mimeType": _VLM_IMAGE_MEDIA_TYPE, "data": image_b64}},
+                        {"text": self._prompt},
+                    ],
+                }
+            ],
+            "generationConfig": generation,
+        }
+
+    def _reply(self, response: JsonResponse) -> _Reply:
+        feedback = response.body.get("promptFeedback")
+        block = feedback.get("blockReason") if isinstance(feedback, Mapping) else None
+        if block:
+            return _Reply("", f"promptFeedback.blockReason={block}", _Stop.REFUSAL)
+        candidates = response.body.get("candidates")
+        candidate = candidates[0] if isinstance(candidates, list) and candidates else None
+        if not isinstance(candidate, Mapping):
+            raise self._invalid(response, "response has no candidates[0] and no promptFeedback.blockReason")
+        reason = candidate.get("finishReason")
+        stop = self._stop(response, reason)
+        content = candidate.get("content", {})
+        parts = content.get("parts", []) if isinstance(content, Mapping) else None
+        if not isinstance(parts, list):
+            raise self._invalid(response, "candidates[0].content.parts is not a list")
+        texts: list[str] = []
+        for part in parts:
+            if isinstance(part, Mapping) and "text" in part and not part.get("thought"):
+                if not isinstance(part["text"], str):
+                    raise self._invalid(response, "a part has a non-string text")
+                texts.append(part["text"])
+        return _Reply("".join(texts), str(reason), stop)
+
+    def _tokens(self, usage: Mapping[str, Any] | None) -> tuple[int | None, int | None, int | None]:
+        candidates = self._count(usage, _GEMINI_OUTPUT_TOKENS)
+        thoughts = self._count(usage, _GEMINI_THOUGHT_TOKENS)
+        output = None if candidates is None and thoughts is None else (candidates or 0) + (thoughts or 0)
+        image: int | None = None
+        details = usage.get(_GEMINI_DETAILS) if usage is not None else None
+        if isinstance(details, list):
+            for entry in details:
+                if isinstance(entry, Mapping) and entry.get("modality") == _GEMINI_IMAGE_MODALITY:
+                    image = self._count(entry, "tokenCount")
+        return self._count(usage, _GEMINI_INPUT_TOKENS), output, image
+
+
+def make_captioner(
+    config: VlmConfig, http: HttpClient, *, timeout_s: float, via_proxy: bool = False
+) -> OpenAiCaptioner | AnthropicCaptioner | GeminiCaptioner:
+    """The connector for ``config.provider``; ``ConfigError`` for ``PIN_BEFORE_RUN`` or an unknown one."""
+    match config.provider:
+        case "openai":
+            return OpenAiCaptioner(config, http, timeout_s=timeout_s, via_proxy=via_proxy)
+        case "anthropic":
+            return AnthropicCaptioner(config, http, timeout_s=timeout_s, via_proxy=via_proxy)
+        case "gemini":
+            return GeminiCaptioner(config, http, timeout_s=timeout_s, via_proxy=via_proxy)
+        case _:
+            raise ConfigError(
+                f"models.vlm.provider is {config.provider!r}; expected one of openai, anthropic, gemini "
+                f"(the VLM must be pinned, not {PIN_BEFORE_RUN})"
+            )

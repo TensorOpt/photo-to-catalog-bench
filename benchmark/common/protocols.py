@@ -17,7 +17,7 @@ from typing import Protocol, runtime_checkable
 
 import numpy as np
 
-from benchmark.common.models import ScoredDoc
+from benchmark.common.models import Caption, ScoredDoc
 
 
 class Searcher(ABC):
@@ -84,11 +84,16 @@ class ImageEmbedder(Protocol):
 
 @runtime_checkable
 class Captioner(Protocol):
-    """A VLM captioning connector: one caption per image."""
+    """A VLM captioning connector: one :class:`Caption` per image (DESIGN.md §5.6).
+
+    A refusal is a result (``refused = True``), not an exception, so a caller can record it and the
+    cache can decline to store it; a failed call (HTTP error, ``invalid_response``,
+    ``empty_output``) raises ``ProviderError``.
+    """
 
     id: str
 
-    def caption(self, image_bytes: bytes) -> str: ...
+    def caption(self, image_bytes: bytes) -> Caption: ...
 
 
 @runtime_checkable

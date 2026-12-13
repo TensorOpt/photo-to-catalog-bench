@@ -8,8 +8,9 @@ One file, one table ``cache(namespace, key, value)``, one entry per item. The pi
   are zlib-compressed canonical JSON. A corrupt stored value or database fails fast.
 - :func:`_serve_cached` implements the four :class:`CacheMode` values and the per-item
   granularity: only the misses reach the client, results come back aligned to the input.
-- :class:`CachingEmbedder`, :class:`CachingImageEmbedder` and :class:`CachingRerankClient` decorate
-  the ``Embedder``, ``ImageEmbedder`` and ``RerankClient`` protocols. Failed or refused results are never stored: a client that raises
+- :class:`CachingEmbedder`, :class:`CachingImageEmbedder`, :class:`CachingRerankClient` and
+  :class:`CachingCaptioner` decorate the ``Embedder``, ``ImageEmbedder``, ``RerankClient`` and
+  ``Captioner`` protocols. Failed or refused results are never stored: a client that raises
   stores nothing (DESIGN.md §5.9).
 
 The mode is a constructor argument chosen by the command; no flag or config key sets it
@@ -40,7 +41,8 @@ import numpy as np
 
 from benchmark.common.determinism import canonical_json, derive_rng
 from benchmark.common.logging_setup import get_logger
-from benchmark.common.protocols import Embedder, ImageEmbedder, RerankClient
+from benchmark.common.models import Caption
+from benchmark.common.protocols import Captioner, Embedder, ImageEmbedder, RerankClient
 
 logger = get_logger(__name__)
 
@@ -612,6 +614,71 @@ class CachingRerankClient(RerankClient):
 
         (result,) = _serve_cached(self._cache, self._mode, self._scope.namespace, whole, compute_whole)
         return cast(list[float], result)
+
+
+class _NotStored(Exception):
+    """Raised inside ``compute`` to hand a refused caption back without storing it (DESIGN.md §5.9)."""
+
+
+class CachingCaptioner(Captioner):
+    """Serve cached captions; a miss makes one inner call (DESIGN.md §5.9).
+
+    One entry per image, keyed by the SHA-512 of the exact bytes sent; the ``vlm`` scope holds the
+    full prompt and every setting. ``repeat_index`` is part of the key only for the caption
+    variability calls (DESIGN.md §5.8): there one decorator per repeat, in ``write_only`` mode, so
+    every repeat keeps its own entry; without it the key has no ``repeat_index`` at all.
+
+    Only a successful caption is stored (a truncated one is valid). A refused caption is returned
+    and never stored; a failure raises out of the inner call and stores nothing. A caption served
+    from the cache has no ``record`` (no call was made) and no token counts.
+    """
+
+    def __init__(
+        self,
+        inner: Captioner,
+        cache: DiskCache,
+        *,
+        mode: CacheMode,
+        scope: CacheScope,
+        repeat_index: int | None = None,
+        read_call: CallReader | None = None,
+    ) -> None:
+        if scope.call_type != "vlm":
+            raise ValueError(f"CachingCaptioner needs a vlm scope, got {scope.call_type!r}")
+        if repeat_index is not None and repeat_index < 0:
+            raise ValueError(f"repeat_index must be >= 0, got {repeat_index}")
+        self._inner, self._cache, self._mode, self._scope = inner, cache, CacheMode(mode), scope
+        self._repeat_index, self._read_call = repeat_index, read_call
+        self.id = inner.id
+
+    def caption(self, image_bytes: bytes) -> Caption:
+        inputs: dict[str, Any] = {"image_sha512": hashlib.sha512(image_bytes).hexdigest()}
+        if self._repeat_index is not None:
+            inputs["repeat_index"] = self._repeat_index
+        live: list[Caption] = []
+
+        def compute(indexes: list[int]) -> Computed:
+            caption = self._inner.caption(image_bytes)
+            live.append(caption)
+            if caption.refused:
+                raise _NotStored
+            return Computed(
+                [{"text": caption.text, "truncated": caption.truncated, "stop_reason": caption.stop_reason}],
+                self._read_call() if self._read_call else None,
+                item_usage=True,
+            )
+
+        try:
+            (stored,) = _serve_cached(
+                self._cache, self._mode, self._scope.namespace, [self._scope.request(inputs)], compute
+            )
+        except _NotStored:
+            return live[0]
+        if live:  # a miss: return the live caption with its record and tokens
+            return live[0]
+        return Caption(
+            text=stored["text"], truncated=stored["truncated"], refused=False, stop_reason=stored["stop_reason"]
+        )
 
 
 # --- verify (DESIGN.md §5.9) ------------------------------------------------------------------

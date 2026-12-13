@@ -87,3 +87,26 @@ class CallRecord:
     stale_reconnects: int
     error_code: str | None
     cache_status: str | None
+
+
+@dataclass(frozen=True)
+class Caption:
+    """One VLM caption (DESIGN.md §4.2, §5.2, §5.6).
+
+    ``refused`` is the connector's refusal verdict (an empty caption after stripping, or a
+    provider refusal or safety signal); ``text`` then holds whatever text came back, possibly
+    empty, and is never sent to embedding. ``truncated`` is a stop at the token limit with
+    visible text (``a_caption_truncated``). ``stop_reason`` is the raw provider reason for
+    ``calls_{ts}.jsonl``. The token fields come from the usage object and follow DESIGN.md §5.2
+    (``None`` when the provider reports none). ``record`` is the HTTP-level result of the call,
+    ``None`` when the caption was served from the cache.
+    """
+
+    text: str
+    truncated: bool
+    refused: bool
+    stop_reason: str | None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    image_tokens: int | None = None
+    record: CallRecord | None = None
