@@ -12,7 +12,8 @@ about 290 GB whose members are in no computable order, so fetch builds an index 
   at or past the next segment's start; that offset must equal the next worker's resynchronisation point,
   otherwise a false header was found inside file data and the walk fails, never merging silently;
 - only typeflags ``0`` (file) and ``5`` (directory) are expected; pax and GNU long-name records are errors;
-- the end-of-archive marker (a zero block) ends the last segment;
+- the end-of-archive marker (two zero blocks) ends the last segment; a zero block anywhere else, or a
+  lone one, is an error;
 - each worker appends to its own progress file, so an interrupted walk resumes where each segment
   stopped; the index is written once every segment is complete and checked against the next.
 
@@ -170,8 +171,8 @@ def walk_segment(
 
     Appends one JSON line per regular-file member (``name``, ``data_offset``, ``size``) to ``progress``,
     after a ``start`` line and before a closing ``end`` line; a progress file with an ``end`` line
-    returns at once, one without resumes after its last member. The last segment ends at the zero
-    block of the end-of-archive marker or at ``archive_size``.
+    returns at once, one without resumes after its last member. The last segment ends at the two zero
+    blocks of the end-of-archive marker or at ``archive_size``.
     """
     state = _load_progress(progress)
     if state.end is not None:
@@ -187,7 +188,9 @@ def walk_segment(
                 raise TarIndexError(f"short header read at offset {offset}: {len(block)} bytes")
             if block == bytes(BLOCK):
                 if not is_last:
-                    raise TarIndexError(f"end-of-archive marker at offset {offset}, before the last segment")
+                    raise TarIndexError(f"zero block at offset {offset}, before the last segment")
+                if read_range(offset + BLOCK, offset + 2 * BLOCK - 1) != bytes(BLOCK):
+                    raise TarIndexError(f"a zero block at offset {offset} is not followed by a second: no two zero blocks")
                 break
             header = parse_header(block, check_name=False)
             if header is None:

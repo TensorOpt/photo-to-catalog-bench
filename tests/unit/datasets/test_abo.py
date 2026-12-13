@@ -386,3 +386,19 @@ def test_originals_for_the_full_gallery_cover_every_candidate_listing(raw: Path,
 
 def test_the_full_gallery_at_small_never_selects_originals_beyond_the_small_gallery_rule(raw: Path, tmp_path: Path) -> None:
     assert select_candidates_for_fetch(raw, make_config(tmp_path, full="small", small="small")).originals == ()
+
+
+def test_originals_with_both_small_galleries_at_original_cover_exactly_the_candidate_groups(raw: Path, tmp_path: Path) -> None:
+    config = make_config(tmp_path, small="original", max_queries=3, oversample=1.5)
+    selection = select_candidates_for_fetch(raw, config)
+    products = {o.product_id for o in selection.originals}
+    singles = {f"single-A{n}@amazon.com": f"A{n}@amazon.com" for n in range(9, 15)}
+    spin_members = {"turntable-sf": {"A7@amazon.com", "A8@amazon.com"}, "G1": {"A1@amazon.com", "A18@amazon.com"},
+                    "G3": {"A5@amazon.com", "A19@amazon.com"}, **{g: {p} for g, p in singles.items()}}  # fmt: skip
+    in_selection = set().union(*(spin_members[g] for g in selection.spin_groups))
+    outside = set().union(*(spin_members[g] for g in spin_members if g not in selection.spin_groups))
+    mvr_groups = {"A1@amazon.com", "A18@amazon.com", "A3@amazon.com", "A4@amazon.com", "A5@amazon.com",
+                  "A19@amazon.com", "A16@amazon.com"}  # fmt: skip
+    assert outside - mvr_groups, "the fixture must leave spin groups outside the oversampled selection"
+    assert products == mvr_groups | in_selection  # nothing beyond the candidate groups
+    assert not (outside - mvr_groups) & products

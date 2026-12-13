@@ -141,3 +141,13 @@ def test_ranged_download_at_offset_zero_still_sends_a_range(plain: Harness, tmp_
     plain.client().download(server.url("/obj"), dest, expected_size=1000, timeout_s=TIMEOUT_S, range_start=0)
     assert dest.read_bytes() == BLOB[:1000]
     assert server.requests[0].headers["range"] == "bytes=0-999"
+
+
+def test_get_bytes_a_206_with_the_wrong_length_is_an_invalid_response(plain: Harness) -> None:
+    def handler(_r: Req) -> Reply:
+        return Reply(status=206, body=BLOB[:100], headers={"Content-Range": f"bytes 0-511/{len(BLOB)}"})
+
+    server = plain.server(handler)
+    with pytest.raises(ProviderError) as info:
+        plain.client().get_bytes(server.url("/obj"), timeout_s=TIMEOUT_S, byte_range=(0, 511))
+    assert info.value.error_code == "invalid_response" and "100 bytes" in str(info.value)

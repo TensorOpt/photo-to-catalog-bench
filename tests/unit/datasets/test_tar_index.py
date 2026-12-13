@@ -265,3 +265,47 @@ def test_read_members_streams_only_the_wanted_names(tmp_path: Path) -> None:
     found = read_members(index, wanted)
     assert set(found) == wanted - {"missing/name"}
     assert all(found[name] == files[name] for name in found)
+
+
+def test_resync_skips_a_valid_header_with_a_foreign_name() -> None:
+    blob = make_tar([("other/x", b"a" * 10), (f"{MEMBER_ROOT}/real.bin", b"b" * 10)])
+    headers = header_offsets(blob)
+    assert resync(reader_of(blob), 0, len(blob), window=len(blob)) == headers[1]
+    assert parse_header(blob[:BLOCK], check_name=False) is not None  # it is a valid ustar header
+
+
+def test_a_member_name_that_appears_twice_keeps_the_later_one_and_warns(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    name = f"{MEMBER_ROOT}/dup.bin"
+    blob = make_tar([(name, b"first"), (f"{MEMBER_ROOT}/other.bin", b"o" * 20), (name, b"second one")])
+    with tarfile.open(fileobj=io.BytesIO(blob)) as tar:
+        offsets = [info.offset_data for info in tar.getmembers() if info.name == name]
+    index = tmp_path / "m.jsonl"
+    with caplog.at_level("WARNING"):
+        build_member_index(lambda: reader_of(blob), len(blob), n_workers=1, progress_dir=tmp_path, index_path=index)
+    rows = [json.loads(line) for line in index.read_text().splitlines()]
+    dup = [r for r in rows if r["name"] == name]
+    assert dup == [{"name": name, "data_offset": offsets[1], "size": len(b"second one")}]
+    assert any(name in record.getMessage() for record in caplog.records)
+
+
+def test_the_archive_ends_only_at_two_zero_blocks(tmp_path: Path) -> None:
+    good = make_tar([(f"{MEMBER_ROOT}/a.bin", b"a" * 10)])
+    end = header_offsets(good)[-1] + 2 * BLOCK  # after the single member: where the marker starts
+    assert good[end : end + 2 * BLOCK] == bytes(2 * BLOCK)
+    one_zero = good[:end] + bytes(BLOCK) + b"\x01" * BLOCK  # a lone zero block, then something else
+    with pytest.raises(TarIndexError, match="two zero blocks"):
+        build_member_index(lambda: reader_of(one_zero), len(one_zero), n_workers=1, progress_dir=tmp_path, index_path=tmp_path / "m.jsonl")
+    cut = good[: end + BLOCK]  # the archive stops after one zero block
+    with pytest.raises(TarIndexError, match="two zero blocks"):
+        build_member_index(lambda: reader_of(cut), len(cut), n_workers=1, progress_dir=tmp_path, index_path=tmp_path / "n.jsonl")
+
+
+def test_a_zero_block_before_the_last_segment_is_an_error(tmp_path: Path) -> None:
+    blob = bytearray(make_tar(archive_members(40)))
+    third = header_offsets(bytes(blob))[3]
+    blob[third : third + BLOCK] = bytes(BLOCK)
+    with pytest.raises(TarIndexError, match="before the last segment"):
+        build_member_index(
+            lambda: reader_of(bytes(blob)), len(blob), n_workers=2, progress_dir=tmp_path, index_path=tmp_path / "m.jsonl",
+            window=len(blob),
+        )  # fmt: skip

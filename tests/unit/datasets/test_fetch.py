@@ -453,3 +453,22 @@ def test_an_interrupted_member_index_walk_resumes_on_the_next_run(harness: Harne
     assert len(set(first) & set(second)) <= 3  # the headers read before the failure are not read again
     assert (raw / "s3_listings" / "abo-benchmark-material.members.jsonl").is_file()
     assert any(r["kind"] == "render" and r["status"] == "ok" for r in manifest_rows(raw))
+
+
+def test_a_failing_render_archive_listing_is_a_fetch_error(harness: Harness, world: World, tmp_path: Path) -> None:
+    def interceptor(req: Req) -> Reply | None:
+        if "list-type=2" in req.path and "abo-benchmark-material" in req.path:
+            return Reply(status=503, body=b"")
+        return None
+
+    server = harness.server(bucket_handler(world.files, interceptor=interceptor))
+    with pytest.raises(FetchError, match="render archive"):
+        run_fetch(fetch_config(tmp_path, server), allow_large_fetch=False, client_factory=lambda _n: harness.client(max_retries=0))
+
+
+def test_an_unexpected_tar_record_in_the_render_archive_is_a_fetch_error(harness: Harness, world: World, tmp_path: Path) -> None:
+    files = dict(world.files)
+    files[RENDER_ARCHIVE] = make_tar([("abo-benchmark-material/\u00e9.bin", b"a" * 10)], fmt=tarfile.PAX_FORMAT)
+    server = harness.server(bucket_handler(files))
+    with pytest.raises(FetchError, match="typeflag"):
+        run_fetch(fetch_config(tmp_path, server, workers=1), allow_large_fetch=False, client_factory=lambda _n: harness.client())

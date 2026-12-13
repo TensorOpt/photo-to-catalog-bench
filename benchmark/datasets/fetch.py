@@ -5,8 +5,9 @@ Plain HTTPS against the public bucket (``dataset.s3_base_url``): ``GET`` for obj
 Fetch writes only below ``data/raw/``, and every bucket key sits at the same relative path there:
 
 1. the metadata archives (``abo-listings.tar``, ``abo-images-small.tar``), ``abo-mvr.csv.xz``,
-   ``images/metadata/images.csv.gz`` and (unless the spin set is off) ``spins/metadata/spins.csv.gz`` are
-   downloaded whole and the archives extracted (``<archive>.extracted`` marks a finished extraction);
+   ``images/metadata/images.csv.gz`` (always, whether or not an extracted archive also holds it) and
+   (unless the spin set is off) ``spins/metadata/spins.csv.gz`` are downloaded whole and the archives
+   extracted (``<archive>.extracted`` marks a finished extraction);
 2. :func:`benchmark.datasets.abo.select_candidates_for_fetch` chooses the individual objects;
 3. their listings (per two-character folder for originals, per sequence for spin frames) give the sizes;
 4. renders are read out of ``archives/abo-benchmark-material.tar`` by ``Range`` through the member index
@@ -42,12 +43,17 @@ from benchmark.datasets.abo import (
     SelectedObject,
     select_candidates_for_fetch,
 )
-from benchmark.datasets.tar_index import ReadRange, build_member_index, read_members
+from benchmark.datasets.tar_index import (
+    ReadRange,
+    TarIndexError,
+    build_member_index,
+    read_members,
+)
 from benchmark.providers.inference import HttpClient, ProviderError
 
 logger = get_logger(__name__)
 
-#: Socket timeout of every fetch request (s). ``http.timeout_s`` has no entry for downloads: the timeout
+#: Socket timeout of every fetch request (s): fixed, not configurable (DESIGN.md §3.1, v2.8.30). It
 #: bounds one socket read, not a whole file, so a large archive still streams.
 FETCH_TIMEOUT_S = 60.0
 MANIFEST_COLUMNS = (
@@ -365,7 +371,10 @@ def _fetch_selection(
     members: dict[str, tuple[int, int]] = {}
     archive_size = 0
     if selection.renders:
-        archive = _exact(load_or_list(clients.get(), base_url, RENDER_ARCHIVE_KEY, listings_dir), RENDER_ARCHIVE_KEY)
+        try:
+            archive = _exact(load_or_list(clients.get(), base_url, RENDER_ARCHIVE_KEY, listings_dir), RENDER_ARCHIVE_KEY)
+        except ProviderError as exc:
+            raise FetchError(f"could not list the render archive ({exc}); run fetch again to resume") from exc
         archive_size = archive.size
         members = _render_members(selection, clients, base_url, workers, listings_dir, archive_size, walk_window)
 
@@ -417,6 +426,6 @@ def _render_members(
     try:
         build_member_index(make_reader, archive_size, n_workers=workers, progress_dir=listings_dir, index_path=index_path, window=walk_window,
                            executor=clients.pool)
-    except ProviderError as exc:
+    except (ProviderError, TarIndexError) as exc:
         raise FetchError(f"the render member index walk failed ({exc}); run fetch again to resume it") from exc
     return read_members(index_path, {obj.key for obj in selection.renders})
