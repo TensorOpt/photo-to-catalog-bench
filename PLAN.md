@@ -33,7 +33,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M3.T1 | TO-231 | `bench verify cross-modal` and `bench verify rerank-pointwise` | M1.T6, M2.T4 | signed off |
 | M3.T2 | TO-232 | Section 2 API checks (items 7 to 10) | M3.T1 | todo |
 | M4.T1 | TO-233 | Exact search with deterministic cut-off and B's adaptive k | M1.T1 | signed off |
-| M4.T2 | TO-234 | `bench index build` and checked index loading | M4.T1, M1.T6, M1.T3, M2.T3, M1.T11 | done |
+| M4.T2 | TO-234 | `bench index build` and checked index loading | M4.T1, M1.T6, M1.T3, M2.T3, M1.T11 | validated |
 | M4.T3 | TO-235 | Open-weight image variants (`b-dinov2`, `b-siglip2`) | M4.T2 | todo |
 | M5.T1 | TO-236 | Caption and image pipelines | M4.T2, M1.T7, M1.T11 | todo |
 | M5.T2 | TO-237 | `bench run`: measured live pass and materialisation | M5.T1, M1.T3 | todo |
