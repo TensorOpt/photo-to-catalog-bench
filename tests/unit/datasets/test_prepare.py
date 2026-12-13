@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import dataclasses
+import gzip
 import hashlib
 import json
 import os
@@ -16,6 +17,8 @@ import pytest
 from PIL import Image
 
 from benchmark.config import Config, load_config
+from benchmark.datasets import prepare
+from benchmark.datasets.abo import select_candidates_for_fetch
 from benchmark.datasets.prepare import PrepareError, run_prepare
 from tests.unit.datasets.prepare_raw import (
     ORIENTATION,
@@ -27,7 +30,6 @@ from tests.unit.datasets.prepare_raw import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-CLOCK = "2026-12-14T10:22:31Z"
 
 
 def make_config(tmp_path: Path, *, full: str = "small", small: str = "small", **dataset: Any) -> Config:
@@ -89,7 +91,7 @@ def read_csv(path: Path) -> list[dict[str, str]]:
 
 def run(raw: Raw, config: Config) -> dict[str, Any]:
     raw.write()
-    return dict(run_prepare(config, clock=lambda: CLOCK))
+    return dict(run_prepare(config))
 
 
 def snapshot(root: Path) -> dict[str, bytes]:
@@ -336,7 +338,7 @@ def test_gallery_switched_to_original_without_fetch_fails(tmp_path: Path) -> Non
     raw.manifest_skip = frozenset({"i12"})  # the manifest says nothing about this original
     raw.write()
     with pytest.raises(PrepareError, match="i12"):
-        run_prepare(config, clock=lambda: CLOCK)
+        run_prepare(config)
 
 
 def test_small_galleries_at_original_wait_for_the_group_step(tmp_path: Path) -> None:
@@ -344,7 +346,7 @@ def test_small_galleries_at_original_wait_for_the_group_step(tmp_path: Path) -> 
     raw = standard_raw(tmp_path)
     raw.write()
     with pytest.raises(PrepareError, match="small"):
-        run_prepare(config, clock=lambda: CLOCK)
+        run_prepare(config)
 
 
 # --- files and reruns ------------------------------------------------------------------------
@@ -355,24 +357,19 @@ def test_running_prepare_twice_gives_byte_identical_files(tmp_path: Path) -> Non
     raw = originals_raw(tmp_path)
     run(raw, config)
     first = snapshot(prepared_dir(config))
-    run_prepare(config, clock=lambda: CLOCK)
+    run_prepare(config)
     assert snapshot(prepared_dir(config)) == first
     # a fresh directory from the same raw data gives the same bytes too
     other = make_config(tmp_path / "other", full="original")
     shutil.copytree(config.paths.data_dir / "raw", other.paths.data_dir / "raw")
-    run_prepare(other, clock=lambda: CLOCK)
-    assert snapshot(prepared_dir(other)) == first
+    run_prepare(other)
+    assert snapshot(prepared_dir(other)) == first  # prepare_meta.json included
 
 
-def test_only_prepared_meta_differs_by_the_time_of_the_run(tmp_path: Path) -> None:
+def test_prepare_meta_has_no_time_of_the_run(tmp_path: Path) -> None:
     config = make_config(tmp_path)
-    raw = standard_raw(tmp_path)
-    run(raw, config)
-    first = snapshot(prepared_dir(config))
-    run_prepare(config, clock=lambda: "2027-01-01T00:00:00Z")
-    second = snapshot(prepared_dir(config))
-    assert {name for name in first if first[name] != second[name]} == {"prepare_meta.json"}
-    assert json.loads(second["prepare_meta.json"])["prepared_at"] == "2027-01-01T00:00:00Z"
+    meta = run(standard_raw(tmp_path), config)
+    assert "prepared_at" not in meta
 
 
 def test_prepare_leaves_the_raw_data_untouched(tmp_path: Path) -> None:
@@ -380,7 +377,7 @@ def test_prepare_leaves_the_raw_data_untouched(tmp_path: Path) -> None:
     raw = originals_raw(tmp_path)
     raw.write()
     before = snapshot(raw.root)
-    run_prepare(config, clock=lambda: CLOCK)
+    run_prepare(config)
     assert snapshot(raw.root) == before
     assert {p.name for p in (tmp_path / "data").iterdir()} == {"raw", "prepared"}
 
@@ -391,7 +388,7 @@ def test_stale_catalog_files_are_removed(tmp_path: Path) -> None:
     run(raw, config)
     stale = prepared_dir(config) / "catalog_small" / "old.jpg"
     stale.write_bytes(b"left over")
-    run_prepare(config, clock=lambda: CLOCK)
+    run_prepare(config)
     assert not stale.exists() and (prepared_dir(config) / "catalog_small" / "i1.jpg").exists()
 
 
@@ -399,7 +396,7 @@ def test_prepare_meta_content(tmp_path: Path) -> None:
     config = make_config(tmp_path, full="original")
     meta = run(originals_raw(tmp_path), config)
     assert json.loads((prepared_dir(config) / "prepare_meta.json").read_text(encoding="utf-8")) == meta
-    assert meta["prepared_at"] == CLOCK and meta["seed"] == config.seed and meta["pillow_version"] == PIL.__version__
+    assert meta["seed"] == config.seed and meta["pillow_version"] == PIL.__version__
     assert meta["settings"] == {
         "doc_char_cap": 2000, "doc_byte_cap": 4096, "min_image_side": 32, "query_long_side": 768,
         "original_long_side": 512, "catalog_images": {"full": "original", "small": "small"},
@@ -420,4 +417,38 @@ def test_missing_raw_input_is_reported(tmp_path: Path) -> None:
     raw.write()
     (raw.root / "benchmarks" / "abo-mvr.csv.xz").unlink()
     with pytest.raises(PrepareError, match="abo-mvr.csv.xz"):
-        run_prepare(config, clock=lambda: CLOCK)
+        run_prepare(config)
+
+
+def test_exclusion_reasons_are_the_named_constants(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    run(standard_raw(tmp_path), config)
+    reasons = {row["reason"] for row in read_csv(prepared_dir(config) / "exclusions.csv")}
+    assert reasons == {
+        prepare.REASON_NO_ENGLISH_ITEM_NAME, prepare.REASON_TWO_MVR_GROUPS, prepare.REASON_NO_VALID_IMAGE, prepare.REASON_INVALID,
+    }  # fmt: skip
+    assert prepare.REASON_ABSENT == "absent"
+    assert (prepare.REASON_NO_ENGLISH_ITEM_NAME, prepare.REASON_TWO_MVR_GROUPS, prepare.REASON_NO_VALID_IMAGE) == (
+        "no_english_item_name", "two_mvr_groups", "no_valid_image",
+    )  # fmt: skip
+
+
+def test_fetch_and_prepare_agree_on_an_item_name_that_is_empty_after_cleaning(tmp_path: Path) -> None:
+    config = make_config(tmp_path, full="original")
+    raw = standard_raw(tmp_path)
+    raw.add_small("i14", image_bytes())
+    raw.listings.append(listing_row("A9", tagged(("en_US", " . ")), ["i14"]))
+    raw.write()
+    spins = raw.root / "spins" / "metadata"
+    spins.mkdir(parents=True)
+    rows = "".join(f"s1,{az},f{az},48,64,s1/s1_{az}.jpg\n" for az in range(9, 28, 3))
+    (spins / "spins.csv.gz").write_bytes(gzip.compress(("spin_id,azimuth,image_id,height,width,path\n" + rows).encode()))
+    selection = select_candidates_for_fetch(raw.root, config)
+    assert "i14" not in {obj.image_id for obj in selection.originals}
+    assert "A9@amazon.com" not in {obj.product_id for obj in selection.originals}
+    assert {obj.image_id for obj in selection.originals} == {"i1", "i5", "i6", "i7", "i8", "i9", "i12", "i13"}
+    run_prepare(config)
+    assert [p["product_id"] for p in read_products(config)] == GALLERY
+    assert ("product", "A9@amazon.com", "no_english_item_name") in {
+        (r["entity"], r["id"], r["reason"]) for r in read_csv(prepared_dir(config) / "exclusions.csv")
+    }

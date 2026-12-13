@@ -3,16 +3,14 @@
 Reads only ``data/raw/`` and writes only ``data/prepared/``. This module holds the steps for the
 gallery, the product documents and the catalog images; the relevance-group, query and spin steps are
 added to :func:`run_prepare` by their own tasks. Every output is sorted as DESIGN.md §3.7 says, so a
-re-run on the same inputs with the same seed gives byte-identical files (``prepare_meta.json``
-differs only in ``prepared_at``).
+re-run on the same inputs with the same seed gives byte-identical files.
 """
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +63,12 @@ SOURCE_FILES = {
     "images.csv.gz": "images/metadata/images.csv.gz",
     "fetch_manifest.csv": "fetch_manifest.csv",
 }
+#: Reasons of ``exclusions.csv`` (DESIGN.md §3.7): products are tested in this order, one reason per listing.
+REASON_NO_ENGLISH_ITEM_NAME = "no_english_item_name"
+REASON_TWO_MVR_GROUPS = "two_mvr_groups"
+REASON_NO_VALID_IMAGE = "no_valid_image"
+REASON_INVALID = "invalid"
+REASON_ABSENT = "absent"
 _SMALL_DIR = "catalog_small"
 _ORIGINAL_DIR = "catalog_512"
 
@@ -145,15 +149,15 @@ def build_gallery(raw_dir: Path, config: Config) -> Gallery:
     for listing in listings:
         fields = document_fields(listing, dataset.english_tag_preference)
         if fields is None:
-            exclusions.add(Exclusion("product", listing.product_id, "no_english_item_name"))
+            exclusions.add(Exclusion("product", listing.product_id, REASON_NO_ENGLISH_ITEM_NAME))
             continue
         if len(listing_mvr_groups(listing, mvr.image_group)) > 1:
-            exclusions.add(Exclusion("product", listing.product_id, "two_mvr_groups"))
+            exclusions.add(Exclusion("product", listing.product_id, REASON_TWO_MVR_GROUPS))
             continue
         valid = images.valid_ids(listing)
-        exclusions.update(Exclusion("image", image, "invalid") for image in listing.image_ids if image not in valid)
+        exclusions.update(Exclusion("image", image, REASON_INVALID) for image in listing.image_ids if image not in valid)
         if not valid:
-            exclusions.add(Exclusion("product", listing.product_id, "no_valid_image"))
+            exclusions.add(Exclusion("product", listing.product_id, REASON_NO_VALID_IMAGE))
             continue
         kept.append((listing, fields, valid))
     group_of = assign_groups([listing for listing, _, _ in kept], mvr.image_group).group_of
@@ -298,15 +302,10 @@ def source_checksums(raw_dir: Path) -> dict[str, str]:
     return checksums
 
 
-def _utc_now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def run_prepare(config: Config, *, clock: Callable[[], str] | None = None) -> Mapping[str, Any]:
+def run_prepare(config: Config) -> Mapping[str, Any]:
     """Run ``bench data prepare`` and return the content of ``prepare_meta.json``.
 
-    Reads only ``data/raw/`` and writes only ``data/prepared/``. ``clock`` returns ``prepared_at`` and is
-    for tests. ``PrepareError`` when a raw input is missing, or when the ``small`` galleries are
+    Reads only ``data/raw/`` and writes only ``data/prepared/``. ``PrepareError`` when a raw input is missing, or when the ``small`` galleries are
     configured at ``original`` while ``full`` is not: which products they hold is decided by the
     relevance-group step, which is not part of this run yet.
     """
@@ -324,7 +323,6 @@ def run_prepare(config: Config, *, clock: Callable[[], str] | None = None) -> Ma
     excluded = {entity: sum(e.entity == entity for e in gallery.exclusions) for entity in EXCLUSION_ENTITIES}
     dataset = config.dataset
     meta: dict[str, Any] = {
-        "prepared_at": (clock or _utc_now)(),
         "seed": config.seed,
         "pillow_version": PIL.__version__,
         "source_checksums": checksums,

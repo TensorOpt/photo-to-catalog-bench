@@ -19,6 +19,7 @@ import json
 import lzma
 import math
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,6 +42,7 @@ SPIN_GROUP_ORDER_PURPOSE = "spin_group_order"
 DEGREES_PER_AZIMUTH_STEP = 5
 _RENDER_PATH = re.compile(r"(?:train|test)/(?P<model>[^/]+)/render/(?P<env>\d+)/render_(?P<view>\d+)\.jpg")
 _BARE_ENGLISH = "en"
+_TRAILING_PERIODS = re.compile(r"[.\s]+$")
 #: Listing fields the product document uses (DESIGN.md §3.2); ``product_type`` and ``model_number`` carry no tags.
 DOCUMENT_FIELDS = ("item_name", "brand", "product_type", "color", "material", "model_name", "model_number", "bullet_point")
 
@@ -154,6 +156,16 @@ def english_tag(tags: Iterable[str], preference: Sequence[str]) -> str | None:
     return _BARE_ENGLISH if _BARE_ENGLISH in present else None
 
 
+def clean_text(text: str) -> str:
+    """NFC, whitespace runs collapsed to one space, ends trimmed, trailing periods removed (DESIGN.md §3.2).
+
+    Fetch and prepare clean every text this way, so an ``item_name`` that is empty afterwards excludes the
+    listing in both.
+    """
+    normalised = " ".join(unicodedata.normalize("NFC", text).split())
+    return _TRAILING_PERIODS.sub("", normalised)
+
+
 def english_values(entries: Sequence[Mapping[str, str]], preference: Sequence[str]) -> tuple[str | None, tuple[str, ...]]:
     """The winning English tag of a tagged field and its values (DESIGN.md §3.2).
 
@@ -175,7 +187,7 @@ def _english_item_name(values: Sequence[Mapping[str, str]], preference: Sequence
     if tag is None:
         return None
     name = next(value["value"] for value in values if value["language_tag"] == tag)
-    return name.strip() or None
+    return clean_text(name) or None
 
 
 def _listing_from(row: Mapping[str, object], preference: Sequence[str]) -> Listing:

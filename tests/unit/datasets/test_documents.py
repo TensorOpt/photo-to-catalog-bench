@@ -11,6 +11,7 @@ import pytest
 from benchmark.datasets.abo import (
     DOCUMENT_FIELDS,
     Listing,
+    clean_text,
     english_values,
     read_listings,
 )
@@ -18,7 +19,6 @@ from benchmark.datasets.documents import (
     CappedText,
     DocumentFields,
     cap_text,
-    clean_text,
     document_fields,
     load_template,
     render_document,
@@ -38,7 +38,7 @@ def listing_with(**raw: object) -> Listing:
     names = raw["item_name"]
     assert isinstance(names, list)
     _tag, values = english_values(names, PREFERENCE)
-    english = values[0].strip() if values and values[0].strip() else None
+    english = (clean_text(values[0]) or None) if values else None
     return Listing("X@amazon.com", "X", "amazon.com", english, ("img",), None, None, raw_fields=raw)
 
 

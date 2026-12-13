@@ -7,7 +7,6 @@ NFC-normalised, whitespace-normalised and cut to the character and byte caps.
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -15,9 +14,7 @@ from pathlib import Path
 
 import jinja2
 
-from benchmark.datasets.abo import Listing, english_values
-
-_TRAILING_PERIODS = re.compile(r"[.\s]+$")
+from benchmark.datasets.abo import Listing, clean_text, english_values
 
 
 @dataclass(frozen=True)
@@ -41,12 +38,6 @@ class CappedText:
     capped: bool
 
 
-def clean_text(text: str) -> str:
-    """NFC, whitespace runs collapsed to one space, ends trimmed, trailing periods removed."""
-    normalised = " ".join(unicodedata.normalize("NFC", text).split())
-    return _TRAILING_PERIODS.sub("", normalised)
-
-
 def _entries(listing: Listing, field: str) -> list[Mapping[str, str]]:
     value = listing.raw_fields.get(field) or []
     if not isinstance(value, list):
@@ -64,8 +55,8 @@ def _joined(values: Sequence[str]) -> str | None:
 
 def document_fields(listing: Listing, preference: Sequence[str]) -> DocumentFields | None:
     """Apply the language rule per field and clean the values; ``None`` when there is no English ``item_name``."""
-    name = clean_text(listing.english_name) if listing.english_name is not None else ""
-    if not name:
+    name = listing.english_name  # already cleaned, ``None`` when empty (``abo.clean_text``)
+    if name is None:
         return None
     tags: dict[str, str] = {}
 
