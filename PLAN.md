@@ -28,7 +28,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M2.T4 | TO-229 | `bench data prepare`: relevance groups and MVR queries | M2.T3, M1.T8 | signed off |
 | M2.T5 | TO-230 | `bench data prepare`: turntable (spin) query set | M2.T4 | signed off |
 | M2.T6 | TO-254 | Opaque query IDs, all-or-nothing prepare, data logs, docs | M2.T1 to M2.T5 | signed off |
-| M2.T7 | TO-255 | One home for the fetch and prepare rules | M2.T6 | done |
+| M2.T7 | TO-255 | One home for the fetch and prepare rules | M2.T6 | validated |
 | M2.T8 | TO-256 | Fetch robustness and end-to-end data tests | M2.T7 | todo |
 | M3.T1 | TO-231 | `bench verify cross-modal` and `bench verify rerank-pointwise` | M1.T6, M2.T4 | todo |
 | M3.T2 | TO-232 | Section 2 API checks (items 7 to 10) | M3.T1 | todo |
