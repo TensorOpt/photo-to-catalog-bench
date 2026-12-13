@@ -1,8 +1,14 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.37, ready for implementation after the section 2 checks
+Status: design v2.8.38, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.38
+
+Settled with TO-231 (section 2 items 7 and 8):
+- Cross-modal check: a case passes only if its own similarity is strictly greater than each of the 20 others (a tie fails).
+- Pointwise check: the 99 other documents come from all other rows of `products.jsonl` (the query's group is not excluded); the subset (c) is 10 of the 100 documents drawn with the seed, in their original relative order; Pro is always checked and `--model` adds models. A proxy cache hit (`X-Cache`) on any verify request fails the check, since a cached repeat would fake a zero noise floor.
 
 ### Changes in v2.8.37
 
@@ -382,7 +388,7 @@ Several facts below come from papers, vendor pages and third-party listings, and
    **Pointwise check:** the rerank cache (5.9) stores one score per (query, document) pair, which is valid only if a document's score does not depend on the other documents in the request. Hosted models running in reduced precision can return slightly different scores for the same pair in different batches even when strictly pointwise, so the check separates that noise from real dependence. Run it with `bench verify rerank-pointwise` (9.3), which needs no VLM and no index: it takes 20 products (seeded) from the measured MVR queries, uses each one's `item_name` as the query, and pairs it with 100 documents (seeded): that product's own `doc_text` and 99 `doc_text`s drawn from all other rows of `products.jsonl` (the `full` gallery). It checks every rerank model in use: `rerank-v5.0-pro` always, and the Fast model too when `a+r-fast` will be run (`--model` repeatable). The local cache is **off** for this command (a cache hit on the repeat would fake a zero noise floor); neither prices nor `--confirm-cost` are needed (9.6) (about 20 × 310 document scorings). Steps per query:
    - (a) **repeat:** send the identical 100-document request twice; the largest absolute score difference is the noise floor;
    - (b) **permutation:** send the same 100 documents in a shuffled order;
-   - (c) **subset:** send 10 of the documents alone.
+   - (c) **subset:** send 10 of the 100 documents alone (drawn with the seed, in their original relative order).
 
    The reranker counts as pointwise if every score in (b) and (c) matches the original 100-document request within `max(pointwise_tolerance, 3 × noise floor)`, with `pointwise_tolerance` = 1e-3 (9.7). Record the three maxima. The command writes `verify/rerank_pointwise_{ts}.json` (10.4) and prints a Markdown summary to paste into `docs/data-notes.md`; it never edits that file. If the check fails, set `models.rerank.pointwise_cache: false` (9.7): the rerank key becomes the whole request (query plus the ordered list of document texts), and the partial-hit splitting is bypassed for rerank (10.3).
 9. **VLM for system A.** Confirm that the chosen model accepts base64 JPEG input and reports input and output tokens, whether it reports image tokens separately, and which response fields signal a refusal or a safety stop (5.6). Check whether it reasons internally by default (hidden reasoning tokens count against `max_tokens` and can leave the visible caption empty) and whether it accepts `temperature = 0`; set `models.vlm.temperature` (or `null` to omit it) and `models.vlm.extra_params` (provider-specific, for example a minimal reasoning effort or a disabled thinking budget) so that 20 test captions come back non-empty within `max_tokens`. Record whether reasoning tokens are billed inside the output token count, and which request field carries the token limit (newer OpenAI reasoning models reject `max_tokens` and require `max_completion_tokens`; set `models.vlm.max_tokens_field`).
