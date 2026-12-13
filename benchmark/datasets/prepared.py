@@ -36,7 +36,11 @@ class PreparedDataError(ConfigError):
 
 @dataclass(frozen=True)
 class QueryRow:
-    """The columns of ``queries_<set>.csv`` that the verify commands read (DESIGN.md §3.7)."""
+    """The columns of ``queries_<set>.csv`` that the verify commands and the runner read (DESIGN.md §3.7).
+
+    ``view_id`` is ``None`` on spin queries and ``frame_index`` on MVR queries (empty cells); ``width``,
+    ``height`` and ``bytes`` describe the materialised query image.
+    """
 
     query_id: str
     group_id: str
@@ -44,6 +48,11 @@ class QueryRow:
     role: str
     query_path: str
     sha512: str
+    view_id: str | None
+    frame_index: int | None
+    width: int
+    height: int
+    bytes: int
 
 
 def read_prepare_meta(prepared_dir: Path) -> dict[str, Any]:
@@ -96,18 +105,28 @@ def read_queries(prepared_dir: Path, query_set: str, role: str) -> list[QueryRow
     except FileNotFoundError:
         raise PreparedDataError(f"{path} does not exist: run `bench data prepare` first") from None
     with handle:
-        rows = [
-            QueryRow(
-                query_id=row["query_id"],
-                group_id=row["group_id"],
-                product_id=row["product_id"],
-                role=row["role"],
-                query_path=row["query_path"],
-                sha512=row["sha512"],
-            )
-            for row in csv.DictReader(handle)
-            if row["role"] == role
-        ]
+        try:
+            rows = [
+                QueryRow(
+                    query_id=row["query_id"],
+                    group_id=row["group_id"],
+                    product_id=row["product_id"],
+                    role=row["role"],
+                    query_path=row["query_path"],
+                    sha512=row["sha512"],
+                    view_id=row["view_id"] or None,
+                    frame_index=int(row["frame_index"]) if row["frame_index"] else None,
+                    width=int(row["width"]),
+                    height=int(row["height"]),
+                    bytes=int(row["bytes"]),
+                )
+                for row in csv.DictReader(handle)
+                if row["role"] == role
+            ]
+        except (KeyError, ValueError) as exc:
+            raise PreparedDataError(
+                f"{path} is not a query table ({type(exc).__name__}: {exc}): run `bench data prepare` again"
+            ) from exc
     return sorted(rows, key=lambda row: row.query_id)
 
 

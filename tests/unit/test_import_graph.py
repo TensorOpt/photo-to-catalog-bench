@@ -103,6 +103,19 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.providers.inference",
         "benchmark.search",
     ),
+    # The runner (DESIGN.md §9.2): the top of the live path. It wires the connectors, the pipelines and the checked
+    # index loader; nothing below it may reach back up to it, and it never touches evaluation or the report.
+    "benchmark.runner": (
+        "benchmark.common",
+        "benchmark.config",
+        "benchmark.datasets.prepared",
+        "benchmark.index",
+        "benchmark.io_csv",
+        "benchmark.pipelines",
+        "benchmark.providers.inference",
+        "benchmark.search",
+        "benchmark.verify",
+    ),
     "benchmark.providers": ("benchmark.common", "benchmark.config", "benchmark.providers"),
     "benchmark.evaluation": (
         "benchmark.common",
@@ -229,6 +242,7 @@ _CLEAN_MAP: dict[str, set[str]] = {
     "benchmark.search": {"benchmark.common.models"},
     "benchmark.index": {"benchmark.providers.inference", "benchmark.search", "benchmark.datasets.prepared"},
     "benchmark.pipelines": {"benchmark.providers.inference", "benchmark.search", "benchmark.io_csv"},
+    "benchmark.runner": {"benchmark.index", "benchmark.pipelines", "benchmark.providers.inference", "benchmark.verify"},
     "benchmark.providers.inference": {"benchmark.config", "benchmark.common.models"},
     "benchmark.evaluation.metrics": {"benchmark.config"},
     "benchmark.evaluation.stats": {"benchmark.config", "benchmark.io_csv"},
@@ -265,6 +279,10 @@ def test_checker_accepts_a_clean_map() -> None:
         ("benchmark.pipelines", "benchmark.index"),
         ("benchmark.pipelines", "benchmark.evaluation.stats"),
         ("benchmark.search", "benchmark.pipelines"),
+        ("benchmark.runner", "benchmark.evaluation.stats"),
+        ("benchmark.runner", "benchmark.report.tables"),
+        ("benchmark.pipelines", "benchmark.runner"),
+        ("benchmark.index", "benchmark.runner"),
     ],
 )
 def test_checker_flags_a_planted_direct_violation(module: str, planted_import: str) -> None:

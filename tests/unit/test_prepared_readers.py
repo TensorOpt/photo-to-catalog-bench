@@ -70,6 +70,34 @@ def test_read_queries_filters_by_role_and_sorts_by_query_id(tmp_path: Path) -> N
     assert measured[0].product_id == product_id(0) and measured[0].group_id == "G000"
 
 
+def test_read_queries_reads_the_image_columns_and_the_empty_cells_as_none(tmp_path: Path) -> None:
+    prepared = build_prepared(tmp_path, n_measured=2)
+    first = read_queries(prepared, "mvr", "measured")[0]
+    assert (first.view_id, first.frame_index) == ("v", None)  # an MVR query has a view and no frame
+    assert (first.width, first.height) == (1, 1) and first.bytes == len(IMAGE_PREFIX + first.product_id.encode())
+
+
+def test_read_queries_reads_a_spin_frame_and_no_view(tmp_path: Path) -> None:
+    prepared = build_prepared(tmp_path, n_measured=2)
+    text = (prepared / "queries_mvr.csv").read_text()
+    spin = text.replace(",v,", ",,").replace(",e,,", ",e,6,")  # view_id emptied, frame_index set
+    (prepared / "queries_spin.csv").write_text(spin)
+    first = read_queries(prepared, "spin", "measured")[0]
+    assert (first.view_id, first.frame_index) == (None, 6)
+
+
+def test_read_queries_refuses_a_cell_that_is_not_a_number(tmp_path: Path) -> None:
+    prepared = build_prepared(tmp_path, n_measured=2)
+    path = prepared / "queries_mvr.csv"
+    header, *rows = path.read_text().splitlines()
+    columns = header.split(",")
+    broken = rows[0].split(",")
+    broken[columns.index("width")] = "wide"
+    path.write_text("\n".join([header, ",".join(broken), *rows[1:]]) + "\n")
+    with pytest.raises(PreparedDataError, match="not a query table"):
+        read_queries(prepared, "mvr", "measured")
+
+
 def test_read_queries_requires_the_file(tmp_path: Path) -> None:
     prepared = build_prepared(tmp_path)
     with pytest.raises(PreparedDataError, match="queries_spin.csv"):

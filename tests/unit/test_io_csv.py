@@ -490,6 +490,80 @@ def test_run_config_nan_is_refused(tmp_path: Path, config: Config) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_update_run_config_sets_run_items_and_keeps_the_rest(tmp_path: Path, config: Config) -> None:
+    io_csv.write_run_config(config, TS, tmp_path, extra={"materialized": False, "run_id": TS})
+    before = json.loads(_read(tmp_path / f"run_config_{TS}.json"))
+    path = io_csv.update_run_config(tmp_path, TS, {"materialized": True, "diagnostics": {"n_queries": 3}})
+    assert path == tmp_path / f"run_config_{TS}.json"
+    after = json.loads(_read(path))
+    assert after["materialized"] is True and after["diagnostics"] == {"n_queries": 3}
+    assert {k: v for k, v in after.items() if k not in ("materialized", "diagnostics")} == {
+        k: v for k, v in before.items() if k != "materialized"
+    }
+    assert _read(path).endswith("}\n") and not [p for p in tmp_path.iterdir() if p.name != path.name]
+
+
+def test_update_run_config_is_byte_identical_when_applied_twice(tmp_path: Path, config: Config) -> None:
+    io_csv.write_run_config(config, TS, tmp_path, extra={"materialized": False})
+    first = io_csv.update_run_config(tmp_path, TS, {"materialized": True, "diagnostics": {"a": 1}}).read_bytes()
+    assert io_csv.update_run_config(tmp_path, TS, {"materialized": True, "diagnostics": {"a": 1}}).read_bytes() == first
+
+
+def test_update_run_config_refuses_config_keys_and_redacts_secrets(tmp_path: Path, config: Config) -> None:
+    io_csv.write_run_config(config, TS, tmp_path)
+    before = (tmp_path / f"run_config_{TS}.json").read_bytes()
+    with pytest.raises(ValueError, match="seed"):
+        io_csv.update_run_config(tmp_path, TS, {"seed": 2})
+    assert (tmp_path / f"run_config_{TS}.json").read_bytes() == before
+    text = _read(io_csv.update_run_config(tmp_path, TS, {"host": {"api_key": "leak"}}))
+    assert "leak" not in text and json.loads(text)["host"] == {"api_key": "${REDACTED}"}
+
+
+def test_update_run_config_needs_an_existing_file(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        io_csv.update_run_config(tmp_path, TS, {"materialized": True})
+
+
+# --- query_vectors_{ts}.npz --------------------------------------------------------------------
+
+
+def test_query_vectors_npz_loads_without_pickle_and_keeps_names_nan_and_dtype(tmp_path: Path) -> None:
+    arrays = {
+        "caption_vectors": np.array([[1, 0], [np.nan, np.nan]], dtype=np.float32),
+        "image_vectors__b-dinov2": np.array([[0, 1], [1, 0]], dtype=np.float32),
+    }
+    path = io_csv.write_query_vectors_npz(["mvr-a", "mvr-bb"], arrays, TS, tmp_path)
+    assert path == tmp_path / f"query_vectors_{TS}.npz"
+    with np.load(path, allow_pickle=False) as loaded:
+        assert sorted(loaded.files) == ["caption_vectors", "image_vectors__b-dinov2", "query_ids"]
+        assert loaded["query_ids"].tolist() == ["mvr-a", "mvr-bb"] and loaded["query_ids"].dtype.kind == "U"
+        assert loaded["caption_vectors"].dtype == np.float32
+        assert np.isnan(loaded["caption_vectors"][1]).all() and not np.isnan(loaded["caption_vectors"][0]).any()
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]
+
+
+def test_query_vectors_npz_without_queries_holds_empty_arrays(tmp_path: Path) -> None:
+    path = io_csv.write_query_vectors_npz([], {"caption_vectors": np.zeros((0, 4), dtype=np.float32)}, TS, tmp_path)
+    with np.load(path, allow_pickle=False) as loaded:
+        assert loaded["query_ids"].shape == (0,) and loaded["caption_vectors"].shape == (0, 4)
+
+
+@pytest.mark.parametrize(
+    "array",
+    [np.zeros((3, 2), dtype=np.float32), np.zeros((2, 2), dtype=np.float64), np.zeros(2, dtype=np.float32)],
+    ids=["wrong rows", "not float32", "not 2D"],
+)
+def test_query_vectors_npz_refuses_a_malformed_array(tmp_path: Path, array: np.ndarray) -> None:
+    with pytest.raises(ValueError, match="caption_vectors"):
+        io_csv.write_query_vectors_npz(["a", "b"], {"caption_vectors": array}, TS, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_query_vectors_npz_refuses_the_reserved_name(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="query_ids"):
+        io_csv.write_query_vectors_npz(["a"], {"query_ids": np.zeros((1, 2), dtype=np.float32)}, TS, tmp_path)
+
+
 # --- prepared data (DESIGN.md §3.7) ------------------------------------------------------------
 
 

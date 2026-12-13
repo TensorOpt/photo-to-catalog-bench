@@ -9,7 +9,8 @@ One writer per artifact of a run directory, each naming its file with the run's 
 - :func:`write_metrics_csv`           -> ``metrics_{ts}.csv``
 - :func:`write_comparison_csv`        -> ``comparison_{ts}.csv``
 - :func:`write_latency_comparison_csv` -> ``latency_comparison_{ts}.csv``
-- :func:`write_run_config`            -> ``run_config_{ts}.json``
+- :func:`write_run_config`            -> ``run_config_{ts}.json`` (and :func:`update_run_config`, which adds the diagnostics)
+- :func:`write_query_vectors_npz`     -> ``query_vectors_{ts}.npz``
 
 and the prepared-data files of ``bench data prepare`` (DESIGN.md §3.7), which have no timestamp and are
 sorted as the contract says:
@@ -52,6 +53,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import fields
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from benchmark.common.determinism import canonical_json, thaw
 from benchmark.common.logging_setup import get_logger
@@ -488,8 +491,58 @@ def write_run_config(
         if clash:
             raise ValueError(f"extra items may not overwrite config keys: {clash}")
         payload.update(_redact_secrets(dict(extra)))
+    return _write_run_config_payload(payload, timestamp, output_dir)
+
+
+def _write_run_config_payload(payload: Mapping[str, Any], timestamp: str, output_dir: str | Path) -> Path:
     text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
     return _write_atomic(output_dir, f"run_config_{timestamp}.json", text + "\n")
+
+
+#: Name of the ID array of ``query_vectors_{ts}.npz`` (DESIGN.md §10.4).
+QUERY_IDS_ARRAY = "query_ids"
+
+
+def update_run_config(output_dir: str | Path, timestamp: str, updates: Mapping[str, Any]) -> Path:
+    """Set top-level run items of an existing ``run_config_{ts}.json`` (materialisation, DESIGN.md §5.7).
+
+    Reads the file back, sets each key of ``updates`` and writes it again atomically in the same format as
+    :func:`write_run_config`. The config part is never touched: a key of ``updates`` that is a config key is a
+    ``ValueError``, and secret-named keys go through :func:`_redact_secrets`.
+    """
+    path = Path(output_dir) / f"run_config_{timestamp}.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    config_keys = {field.name for field in fields(Config)}
+    clash = sorted(set(updates) & config_keys)
+    if clash:
+        raise ValueError(f"updates may not overwrite config keys: {clash}")
+    payload.update(_redact_secrets(dict(updates)))
+    return _write_run_config_payload(payload, timestamp, output_dir)
+
+
+def write_query_vectors_npz(
+    query_ids: Sequence[str],
+    arrays: Mapping[str, np.ndarray],
+    timestamp: str,
+    output_dir: str | Path,
+) -> Path:
+    """Write ``query_vectors_{ts}.npz``: ``query_ids`` (fixed-width Unicode) and the named 2D float32 arrays.
+
+    Loads with ``allow_pickle=False`` (DESIGN.md §10.4). Every array has one row per query ID.
+    """
+    if QUERY_IDS_ARRAY in arrays:
+        raise ValueError(f"{QUERY_IDS_ARRAY} is the name of the ID array, not of a vector array")
+    for name, array in arrays.items():
+        if array.ndim != 2 or array.dtype != np.float32 or array.shape[0] != len(query_ids):
+            raise ValueError(
+                f"{name} must be a 2D float32 array with {len(query_ids)} rows, got {array.ndim}-D "
+                f"{array.dtype} with shape {array.shape}"
+            )
+    buffer = io.BytesIO()
+    np.savez(buffer, **{QUERY_IDS_ARRAY: np.array(list(query_ids), dtype=str)}, **arrays)
+    path = write_bytes_atomic(output_dir, f"query_vectors_{timestamp}.npz", buffer.getvalue())
+    logger.info("wrote %s", path)
+    return path
 
 
 def _redact_secrets(node: Any, *, secret: bool = False) -> Any:
