@@ -29,12 +29,7 @@ from benchmark.index import (
     make_cohere_embedder,
     plan_build,
 )
-from scripts._verify_cli import (
-    DEFAULT_CONFIG,
-    DEFAULT_PRICES,
-    make_http_client,
-    utc_now,
-)
+from scripts._cli import DEFAULT_CONFIG, DEFAULT_PRICES, make_http_client, utc_now
 
 logger = get_logger(__name__)
 
@@ -43,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--index", required=True, choices=INDEX_KINDS, help="the text index (A, A+R, C) or the image index (B)")
     parser.add_argument("--gallery", required=True, choices=GALLERIES, help="the gallery to index")
-    parser.add_argument("--confirm-cost", action="store_true", help="build the index; without it, probe and print the estimate")
+    parser.add_argument("--confirm-cost", action="store_true", help="build the index; without it, probe and log the estimate")
     parser.add_argument("--config", default=DEFAULT_CONFIG, help="path of config.yaml")
     parser.add_argument("--prices", default=DEFAULT_PRICES, help="path of prices.yaml (required: the budget guard needs prices)")
     args = parser.parse_args(argv)
@@ -60,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(log_dir=config.paths.logs_dir, timestamp=started.strftime("%Y%m%dT%H%M%SZ"), name="index_build")
     try:
         plan = plan_build(config, prices, index=args.index, gallery=args.gallery)  # every check, before any request
+        config.models.embed.api_key.value()  # a missing key stops the command before the cache file is created
         if existing_index(plan) is not None:
             logger.info("index %s is complete and matches the current settings; nothing to do", plan.settings.index_id)
             return 0

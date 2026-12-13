@@ -144,6 +144,20 @@ class ProductSearchResult:
     n_images_kept: int
 
 
+_ROW_ID_SEPARATOR = "\0"
+
+
+def row_ranking_id(image_id: str, product_id: str) -> str:
+    """B's ranking ID of one index row: ``image_id`` and ``product_id`` joined by NUL (DESIGN.md §4.4).
+
+    Sorting these strings sorts rows by ``image_id``, then ``product_id``, because NUL sorts before every other
+    character (``"a\\0p" < "ab\\0p"``). An ID containing NUL would break that, so it raises ``ValueError``.
+    """
+    if _ROW_ID_SEPARATOR in image_id or _ROW_ID_SEPARATOR in product_id:
+        raise ValueError(f"image_id and product_id must not contain NUL: {image_id!r}, {product_id!r}")
+    return image_id + _ROW_ID_SEPARATOR + product_id
+
+
 class ImageProductSearcher(Searcher):
     """System B: exact image search aggregated to products by max score (DESIGN.md §4.4)."""
 
@@ -168,8 +182,8 @@ class ImageProductSearcher(Searcher):
                 f"initial_k and overfetch must be at least 1, got {initial_k}, {overfetch}."
             )
         # The row's ranking ID joins image and product, so the generic cut-off sorts rows by score, then image_id,
-        # then product_id (NUL sorts before every other character: "a" < "ab" also as "a\0p" < "ab\0p").
-        row_keys = [f"{image}\0{product}" for image, product in zip(image_ids, product_ids, strict=True)]
+        # then product_id.
+        row_keys = [row_ranking_id(image, product) for image, product in zip(image_ids, product_ids, strict=True)]
         if len(set(row_keys)) != len(row_keys):
             raise ValueError("image_ids and product_ids contain a duplicate (image_id, product_id) pair.")
         self._index = index

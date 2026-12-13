@@ -189,3 +189,26 @@ def test_an_image_index_loads_with_its_image_ids(tmp_path: Path, cache: DiskCach
     loaded = load_index(plan.directory, plan.settings)
     assert loaded.entry_ids == ["img0a", "img0b", "img1a", "img1b", "img2a", "img2b"]
     assert loaded.product_ids == [product_id(0)] * 2 + [product_id(1)] * 2 + [product_id(2)] * 2
+
+
+def replace_index_file(plan: BuildPlan, n_rows: int, dimension: int) -> None:
+    """Swap in a FAISS index of another shape and record its SHA-256, as a consistent but wrong rebuild would."""
+    import faiss
+
+    index = faiss.IndexFlatIP(dimension)
+    index.add(np.ones((n_rows, dimension), dtype=np.float32))
+    path = plan.directory / INDEX_FILE_NAME
+    faiss.write_index(index, str(path))
+    edit_meta(plan, lambda meta: meta.update(index_sha256=file_sha256(path)))
+
+
+def test_an_index_file_with_fewer_rows_than_the_map_is_refused_though_its_hash_matches(built: BuildPlan) -> None:
+    replace_index_file(built, n_rows=N - 3, dimension=built.settings.dimension)
+    with pytest.raises(IndexIntegrityError, match="row count"):
+        load_index(built.directory, built.settings)
+
+
+def test_an_index_file_of_another_dimension_is_refused_though_its_hash_matches(built: BuildPlan) -> None:
+    replace_index_file(built, n_rows=N, dimension=built.settings.dimension + 1)
+    with pytest.raises(IndexIntegrityError, match="dimension"):
+        load_index(built.directory, built.settings)

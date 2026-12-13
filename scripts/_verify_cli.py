@@ -8,20 +8,16 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
-from benchmark.common.determinism import derive_rng
 from benchmark.common.logging_setup import get_logger, setup_logging
 from benchmark.common.models import CallError
 from benchmark.config import Config, ConfigError, Prices, load_config, load_prices
-from benchmark.providers.inference import HttpClient
 from benchmark.verify import VerifyError
+from scripts._cli import DEFAULT_CONFIG, DEFAULT_PRICES, utc_now
 
 logger = get_logger(__name__)
-
-DEFAULT_CONFIG = "config.yaml"
-DEFAULT_PRICES = "prices.yaml"
 
 #: What a command runs once the config is loaded: its arguments, the config, the prices if the file exists and the
 #: time of the check; returns the exit code.
@@ -39,16 +35,6 @@ def add_common_arguments(parser: argparse.ArgumentParser) -> None:
 def load_prices_if_present(path: str) -> Prices | None:
     """The prices at ``path``, or ``None`` when the file does not exist."""
     return load_prices(path) if Path(path).is_file() else None
-
-
-def make_http_client(config: Config) -> HttpClient:
-    """The HTTP client of a verify command: backoff jitter seeded as ``derive_rng(seed, "http_backoff")``."""
-    return HttpClient(config.http, rng=derive_rng(config.seed, "http_backoff"))
-
-
-def utc_now() -> datetime:
-    """The current UTC time, to the second (the command's ``checked_at`` and file timestamp)."""
-    return datetime.now(UTC).replace(microsecond=0)
 
 
 def run_verify_command(parser: argparse.ArgumentParser, argv: list[str] | None, log_name: str, check: Check) -> int:

@@ -155,7 +155,36 @@ def test_unfinished_prepared_data_stops_the_command(world: World) -> None:
 def test_a_missing_api_key_stops_the_command_before_any_request(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("COHERE_API_KEY")
     assert index_build.main(world.args("--index", "text", "--gallery", "full", "--confirm-cost")) == 2
-    assert world.http.sent == []
+    assert world.http.sent == [] and not world.cache_file.exists() and world.directories() == []
+
+
+def test_a_short_vector_is_an_invalid_response_logged_with_its_usage_and_writes_no_final_file(world: World) -> None:
+    inner = fake_embed_server()
+
+    def short(payload: Mapping[str, Any]) -> dict[str, Any]:
+        body = inner(payload)
+        body["embeddings"]["float"] = [vector[:-1] for vector in body["embeddings"]["float"]]
+        return body
+
+    world.serve(short)
+    assert index_build.main(world.args("--index", "text", "--gallery", "full", "--confirm-cost")) == 1
+    (directory,) = world.directories()
+    assert names(directory) == {BUILD_LOG_NAME}
+    (line,) = [json.loads(text) for text in (directory / BUILD_LOG_NAME).read_text().splitlines()]
+    assert (line["status"], line["error_code"]) == ("error", "invalid_response")
+    assert line["usage"] == {"input_tokens": 30}  # the exchange was paid for, though its answer was unusable
+
+
+def test_an_image_index_probe_then_build_then_rebuild_sends_nothing_twice(world: World) -> None:
+    image = world.args("--index", "image", "--gallery", "full")
+    assert index_build.main(image) == 0  # probe: 16 images in batches of 3
+    n_probe = len(world.http.sent)
+    assert n_probe == 6
+    assert index_build.main([*image, "--confirm-cost"]) == 0
+    assert len(world.http.sent) == n_probe  # the probe items were cache hits, the rest were sent
+    assert world.http.sent[-1].payload["images"]
+    assert index_build.main([*image, "--confirm-cost"]) == 0
+    assert len(world.http.sent) == n_probe  # a complete index is left alone
 
 
 def test_a_failing_batch_exits_one_leaving_no_final_file_and_a_log(world: World) -> None:

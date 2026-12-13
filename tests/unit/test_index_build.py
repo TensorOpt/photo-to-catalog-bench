@@ -361,6 +361,50 @@ def test_the_wall_time_of_a_session_runs_from_its_first_start_to_its_last_finish
     assert meta is not None and math.isclose(meta["wall_s_total"], 6.0, abs_tol=1e-3)  # three sequential calls
 
 
+def test_a_gap_between_the_calls_of_a_session_counts_in_its_wall_time(tmp_path: Path, cache: DiskCache) -> None:
+    plan = make_plan(tmp_path, n_products=6)  # two batches
+    clock = FakeClock()
+    embedder, _ = text_embedder(cache, clock=clock, seconds=1.0)
+    load_inputs = plan.gallery.load_inputs
+    n_loads: list[int] = []
+
+    def slow_second_load(rows: Any) -> list[Any]:
+        n_loads.append(1)
+        if len(n_loads) == 2:
+            clock.advance(4.0)  # call 1 runs 0 to 1 s, call 2 runs 5 to 6 s
+        return load_inputs(rows)
+
+    plan = replace(plan, gallery=replace(plan.gallery, load_inputs=slow_second_load))
+    meta = build_index(plan, embedder, confirm_cost=True, clock=clock).meta
+    assert meta is not None and math.isclose(meta["wall_s_total"], 6.0, abs_tol=1e-3)  # not 2
+
+
+def test_a_session_served_wholly_from_the_cache_does_not_use_up_a_session_number(tmp_path: Path, cache: DiskCache) -> None:
+    plan = make_plan(tmp_path, n_products=6)
+    prefill, _ = text_embedder(cache)
+    prefill.embed([f"document {i}" for i in range(6)])
+    embedder, inner = text_embedder(cache)
+    build_index(plan, embedder, confirm_cost=False, clock=FakeClock())  # a probe that makes no call: no line, no number
+    assert inner.sent == [] and not plan.directory.exists()
+    cache.delete_namespace("embed_text/embed-v5.0-pro")
+    build_index(plan, embedder, confirm_cost=True, clock=FakeClock())
+    assert {line["session"] for line in read_lines(plan.directory / BUILD_LOG_NAME)} == {0}
+
+
+def test_the_probe_sample_is_drawn_over_the_unique_items_in_row_order(tmp_path: Path, cache: DiskCache) -> None:
+    same = {product_id(i): "shared text" for i in range(0, 40, 2)}  # 20 products share one document
+    plan = make_plan(tmp_path, n_products=130, texts=same)
+    embedder, inner = text_embedder(cache, batch_limit=100)
+    build_index(plan, embedder, confirm_cost=False, clock=FakeClock())
+    unique: list[str] = []
+    for i in range(130):
+        text = same.get(product_id(i), f"document {i}")
+        if text not in unique:
+            unique.append(text)  # first row of each content, in row order
+    picks = sorted(derive_rng(plan.seed, "index_probe_sample", plan.settings.index_id).choice(len(unique), size=100, replace=False).tolist())
+    assert sorted(inner.sent[0]) == sorted(unique[i] for i in picks)
+
+
 # --- failure and resume ---------------------------------------------------------------------------------------------------
 
 

@@ -29,11 +29,8 @@ from benchmark.verify import (
     select_cross_modal,
     write_report,
 )
-from scripts._verify_cli import (
-    add_common_arguments,
-    make_http_client,
-    run_verify_command,
-)
+from scripts._cli import make_http_client
+from scripts._verify_cli import add_common_arguments, run_verify_command
 
 
 def check(_args: argparse.Namespace, config: Config, prices: Prices | None, checked_at: datetime) -> int:

@@ -48,6 +48,8 @@ from benchmark.config import (
 from benchmark.datasets.prepared import (
     GALLERIES,
     GALLERY_FULL,
+    SMALL_MVR,
+    SMALL_SPIN,
     PreparedDataError,
     check_doc_caps,
     read_catalog_images,
@@ -227,47 +229,46 @@ def read_gallery_rows(prepared_dir: Path, *, index: str, gallery: str, resolutio
         raise PreparedDataError(
             f"gallery {gallery!r} holds no product in {prepared_dir} (is the spin set off?): run `bench data prepare`"
         )
-    match index:
-        case "text":
-            text_rows = tuple(
-                IndexRow(p.product_id, p.product_id, hashlib.sha256(p.doc_text.encode("utf-8")).hexdigest(), p.doc_text)
-                for p in sorted(products, key=lambda product: product.product_id)
+    if index == INDEX_TEXT:
+        text_rows = tuple(
+            IndexRow(p.product_id, p.product_id, hashlib.sha256(p.doc_text.encode("utf-8")).hexdigest(), p.doc_text)
+            for p in sorted(products, key=lambda product: product.product_id)
+        )
+        return GalleryRows(
+            rows=text_rows,
+            data_sha256=_digest([[row.entry_id, row.content_id] for row in text_rows]),
+            resolution=None,
+            load_inputs=lambda rows: [row.source for row in rows],
+        )
+    elif index == INDEX_IMAGE:
+        if resolution is None:
+            raise ValueError("an image index needs a catalog image resolution")
+        members = {product.product_id for product in products}
+        images = [
+            image
+            for image in read_catalog_images(prepared_dir)
+            if image.resolution == resolution and image.product_id in members
+        ]
+        missing = sorted(members - {image.product_id for image in images})
+        if missing:
+            raise PreparedDataError(
+                f"{len(missing)} products of gallery {gallery!r} have no catalog image at resolution "
+                f"{resolution!r} (first: {', '.join(missing[:3])}): prepare the gallery at that resolution"
             )
-            return GalleryRows(
-                rows=text_rows,
-                data_sha256=_digest([[row.entry_id, row.content_id] for row in text_rows]),
-                resolution=None,
-                load_inputs=lambda rows: [row.source for row in rows],
-            )
-        case "image":
-            if resolution is None:
-                raise ValueError("an image index needs a catalog image resolution")
-            members = {product.product_id for product in products}
-            images = [
-                image
-                for image in read_catalog_images(prepared_dir)
-                if image.resolution == resolution and image.product_id in members
-            ]
-            missing = sorted(members - {image.product_id for image in images})
-            if missing:
-                raise PreparedDataError(
-                    f"{len(missing)} products of gallery {gallery!r} have no catalog image at resolution "
-                    f"{resolution!r} (first: {', '.join(missing[:3])}): prepare the gallery at that resolution"
-                )
-            images.sort(key=lambda image: (image.image_id, image.product_id))  # B's row order (DESIGN.md §4.4)
-            image_rows = tuple(IndexRow(image.image_id, image.product_id, image.sha512, image.path) for image in images)
+        images.sort(key=lambda image: (image.image_id, image.product_id))  # B's row order (DESIGN.md §4.4)
+        image_rows = tuple(IndexRow(image.image_id, image.product_id, image.sha512, image.path) for image in images)
 
-            def load_images(rows: Sequence[IndexRow]) -> list[Any]:
-                return [_read_image(prepared_dir, row) for row in rows]
+        def load_images(rows: Sequence[IndexRow]) -> list[Any]:
+            return [_read_image(prepared_dir, row) for row in rows]
 
-            return GalleryRows(
-                rows=image_rows,
-                data_sha256=_digest(sorted([image.image_id, image.product_id, image.sha512] for image in images)),
-                resolution=resolution,
-                load_inputs=load_images,
-            )
-        case _:
-            raise ValueError(f"unknown index kind {index!r}, expected one of {INDEX_KINDS}")
+        return GalleryRows(
+            rows=image_rows,
+            data_sha256=_digest(sorted([image.image_id, image.product_id, image.sha512] for image in images)),
+            resolution=resolution,
+            load_inputs=load_images,
+        )
+    else:
+        raise ValueError(f"unknown index kind {index!r}, expected one of {INDEX_KINDS}")
 
 
 def _read_image(prepared_dir: Path, row: IndexRow) -> bytes:
@@ -287,13 +288,12 @@ def _read_image(prepared_dir: Path, row: IndexRow) -> bytes:
 
 def catalog_resolution(config: Config, gallery: str) -> str:
     """The catalog image resolution of ``gallery``: ``defaults.catalog_images.full`` or ``.small`` (DESIGN.md §3.2)."""
-    match gallery:
-        case "full":
-            return config.defaults.catalog_images.full
-        case "small-mvr" | "small-spin":
-            return config.defaults.catalog_images.small
-        case _:
-            raise ValueError(f"unknown gallery {gallery!r}, expected one of {GALLERIES}")
+    if gallery == GALLERY_FULL:
+        return config.defaults.catalog_images.full
+    elif gallery in (SMALL_MVR, SMALL_SPIN):
+        return config.defaults.catalog_images.small
+    else:
+        raise ValueError(f"unknown gallery {gallery!r}, expected one of {GALLERIES}")
 
 
 def cohere_index_settings(config: Config, gallery_rows: GalleryRows, *, index: str, gallery: str) -> IndexSettings:
@@ -314,32 +314,31 @@ def cohere_index_settings(config: Config, gallery_rows: GalleryRows, *, index: s
         "input_type": INPUT_TYPES["document"],
         "gallery_data_sha256": gallery_rows.data_sha256,
     }
-    match index:
-        case "text":
-            template = config.dataset.doc_template
-            try:
-                template_sha256 = hashlib.sha256(template.read_bytes()).hexdigest()
-            except FileNotFoundError:
-                raise ConfigError(f"dataset.doc_template {template} does not exist") from None
-            return IndexSettings(
-                **common,
-                resolution=None,
-                preprocess=None,
-                doc_char_cap=config.dataset.doc_char_cap,
-                doc_byte_cap=config.dataset.doc_byte_cap,
-                doc_template_sha256=template_sha256,
-            )
-        case "image":
-            return IndexSettings(
-                **common,
-                resolution=gallery_rows.resolution,
-                preprocess=PREPROCESS_NONE,
-                doc_char_cap=None,
-                doc_byte_cap=None,
-                doc_template_sha256=None,
-            )
-        case _:
-            raise ValueError(f"unknown index kind {index!r}, expected one of {INDEX_KINDS}")
+    if index == INDEX_TEXT:
+        template = config.dataset.doc_template
+        try:
+            template_sha256 = hashlib.sha256(template.read_bytes()).hexdigest()
+        except FileNotFoundError:
+            raise ConfigError(f"dataset.doc_template {template} does not exist") from None
+        return IndexSettings(
+            **common,
+            resolution=None,
+            preprocess=None,
+            doc_char_cap=config.dataset.doc_char_cap,
+            doc_byte_cap=config.dataset.doc_byte_cap,
+            doc_template_sha256=template_sha256,
+        )
+    elif index == INDEX_IMAGE:
+        return IndexSettings(
+            **common,
+            resolution=gallery_rows.resolution,
+            preprocess=PREPROCESS_NONE,
+            doc_char_cap=None,
+            doc_byte_cap=None,
+            doc_template_sha256=None,
+        )
+    else:
+        raise ValueError(f"unknown index kind {index!r}, expected one of {INDEX_KINDS}")
 
 
 def _resolve(config: Config, prepared_dir: Path, *, index: str, gallery: str) -> tuple[GalleryRows, IndexSettings]:
@@ -525,17 +524,16 @@ class BoundEmbedder:
 
 def bind_embedder(index: str, caching: CachingEmbedder | CachingImageEmbedder) -> BoundEmbedder:
     """The document-side embedder of ``caching`` for ``index`` (``read_write`` mode is the command's to set)."""
-    match index:
-        case "text":
-            if not isinstance(caching, CachingEmbedder):
-                raise TypeError(f"a text index needs a CachingEmbedder, got {type(caching).__name__}")
-            return BoundEmbedder(caching.embed_documents, caching.last_report, caching.text_batch_limit)
-        case "image":
-            if not isinstance(caching, CachingImageEmbedder):
-                raise TypeError(f"an image index needs a CachingImageEmbedder, got {type(caching).__name__}")
-            return BoundEmbedder(caching.embed_image_documents, caching.last_report, caching.image_batch_limit)
-        case _:
-            raise ValueError(f"unknown index kind {index!r}, expected one of {INDEX_KINDS}")
+    if index == INDEX_TEXT:
+        if not isinstance(caching, CachingEmbedder):
+            raise TypeError(f"a text index needs a CachingEmbedder, got {type(caching).__name__}")
+        return BoundEmbedder(caching.embed_documents, caching.last_report, caching.text_batch_limit)
+    elif index == INDEX_IMAGE:
+        if not isinstance(caching, CachingImageEmbedder):
+            raise TypeError(f"an image index needs a CachingImageEmbedder, got {type(caching).__name__}")
+        return BoundEmbedder(caching.embed_image_documents, caching.last_report, caching.image_batch_limit)
+    else:
+        raise ValueError(f"unknown index kind {index!r}, expected one of {INDEX_KINDS}")
 
 
 def make_cohere_embedder(config: Config, http: HttpClient, cache: DiskCache, *, index: str) -> BoundEmbedder:
@@ -550,25 +548,24 @@ def make_cohere_embedder(config: Config, http: HttpClient, cache: DiskCache, *, 
         via_proxy=config.proxy.layer is not None,
         rate_limiter=RateLimiter(config.http.index_rate_limit_rps),
     )
-    match index:
-        case "text":
-            caching: CachingEmbedder | CachingImageEmbedder = CachingEmbedder(
-                connector,
-                cache,
-                mode=CacheMode.READ_WRITE,
-                scope=connector.cache_scope("embed_text", config.proxy),
-                read_call=connector.read_call,
-            )
-        case "image":
-            caching = CachingImageEmbedder(
-                connector,
-                cache,
-                mode=CacheMode.READ_WRITE,
-                scope=connector.cache_scope("embed_image", config.proxy),
-                read_call=connector.read_call,
-            )
-        case _:
-            raise ValueError(f"unknown index kind {index!r}, expected one of {INDEX_KINDS}")
+    if index == INDEX_TEXT:
+        caching: CachingEmbedder | CachingImageEmbedder = CachingEmbedder(
+            connector,
+            cache,
+            mode=CacheMode.READ_WRITE,
+            scope=connector.cache_scope("embed_text", config.proxy),
+            read_call=connector.read_call,
+        )
+    elif index == INDEX_IMAGE:
+        caching = CachingImageEmbedder(
+            connector,
+            cache,
+            mode=CacheMode.READ_WRITE,
+            scope=connector.cache_scope("embed_image", config.proxy),
+            read_call=connector.read_call,
+        )
+    else:
+        raise ValueError(f"unknown index kind {index!r}, expected one of {INDEX_KINDS}")
     return bind_embedder(index, caching)
 
 
