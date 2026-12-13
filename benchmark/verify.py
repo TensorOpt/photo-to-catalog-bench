@@ -24,13 +24,12 @@ from benchmark.common.models import ImageQuery, Product
 from benchmark.config import (
     PRICE_UNIT_BILLING,
     RERANK_BILLED_FIELD,
-    Config,
     ConfigError,
     EmbedConfig,
     Prices,
     RerankConfig,
 )
-from benchmark.datasets.prepared import QueryRow, check_doc_caps, recorded_int
+from benchmark.datasets.prepared import QueryRow
 from benchmark.io_csv import write_bytes_atomic
 from benchmark.providers.inference import (
     IMAGE_TOKEN_FIELD,
@@ -180,24 +179,6 @@ def select_rerank(seed: int, products: Sequence[Product], queries: Sequence[Quer
         subset = tuple(sorted(_draw(derive_rng(seed, PURPOSE_RERANK_SUBSET, own.product_id), RERANK_DOCUMENTS, RERANK_SUBSET)))
         picks.append(RerankPick(own.product_id, own.item_name, documents, permutation, subset))
     return picks
-
-
-# --- the rerank guard -----------------------------------------------------------------------------------
-
-
-def check_rerank_guard(meta: Mapping[str, Any], config: Config) -> None:
-    """``ConfigError`` unless ``prepare_meta.json`` agrees with the config on both caps and its longest document
-    plus ``models.rerank.query_budget_tokens`` fits ``max_tokens_per_doc`` (DESIGN.md §3.2)."""
-    check_doc_caps(meta, config)
-    longest = recorded_int(meta, "max_doc_text_bytes")
-    budget = config.models.rerank.query_budget_tokens
-    limit = config.models.rerank.max_tokens_per_doc
-    if longest + budget > limit:
-        raise ConfigError(
-            f"the longest document ({longest} UTF-8 bytes, prepare_meta.json -> max_doc_text_bytes) plus "
-            f"models.rerank.query_budget_tokens ({budget}) exceeds models.rerank.max_tokens_per_doc ({limit}): "
-            "the API would truncate documents silently"
-        )
 
 
 # --- the checks ---------------------------------------------------------------------------------------------

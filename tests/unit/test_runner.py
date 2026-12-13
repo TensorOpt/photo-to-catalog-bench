@@ -83,16 +83,17 @@ def test_a_clean_run_writes_every_artifact_and_reports_success(world: RunWorld) 
 def test_the_runner_owns_the_ground_truth_columns_and_pipelines_never_see_them(world: RunWorld) -> None:
     world.run()
     rows = read_csv_rows(next(world.only_run().glob("per_query_*.csv")))
-    assert [row["query_id"] for row in rows] == world.measured
+    assert [row["query_id"] for row in rows] == world.run_order
     first = rows[0]
-    assert (first["group_id"], first["product_id"]) == (f"G-{world.measured[0]}", product_id(0))
+    position = world.measured.index(first["query_id"])  # the stand-in query CSV derives product and size from it
+    assert (first["group_id"], first["product_id"]) == (f"G-{first['query_id']}", product_id(position % N_PRODUCTS))
     assert (first["view_id"], first["frame_index"]) == ("v1", "")
     assert (first["query_bytes"], first["query_width"], first["query_height"]) == (
-        str(len(query_image(world.measured[0]))), "640", "480",
+        str(len(query_image(first["query_id"]))), str(640 + position), "480",
     )  # fmt: skip
-    assert {row["session"] for row in rows} == {"0"} and rows[3]["query_width"] == "643"
+    assert {row["session"] for row in rows} == {"0"}
     # a pipeline got the bytes of the materialised query and nothing else: the stub only ever sees image bytes
-    assert set(world.stubs.captioner.sent) == {query_image(q) for q in [*world.warmup, *world.measured]}
+    assert set(world.stubs.captioner.sent) == {query_image(q) for q in [*world.warmup, *world.run_order]}
 
 
 def test_a_spin_run_has_a_frame_and_no_view_and_takes_its_warmup_from_the_mvr_queries(tmp_path: Path) -> None:
@@ -127,9 +128,9 @@ def test_result_csv_holds_the_ranked_lists_of_every_system(world: RunWorld) -> N
     world.run()
     rows = read_csv_rows(next(world.only_run().glob("result_*.csv")))
     assert {row["variant"] for row in rows} == {"A", "A+R", "B", "C"}
-    first = [row for row in rows if row["query_id"] == world.measured[0] and row["variant"] == "A"]
+    first = [row for row in rows if row["query_id"] == world.run_order[0] and row["variant"] == "A"]
     assert [row["position"] for row in first] == [str(i) for i in range(1, N_PRODUCTS + 1)]
-    reranked = [row["product_id"] for row in rows if row["query_id"] == world.measured[0] and row["variant"] == "A+R"]
+    reranked = [row["product_id"] for row in rows if row["query_id"] == world.run_order[0] and row["variant"] == "A+R"]
     assert sorted(reranked) == sorted(row["product_id"] for row in first)  # A+R only reorders A's list
 
 
@@ -139,7 +140,7 @@ def test_calls_hold_every_call_with_the_phase_system_and_model(world: RunWorld) 
     assert len(calls) == (3 + 6) * N_CALLS and all(set(call) == CALL_KEYS for call in calls)
     assert [call["phase"] for call in calls[: 3 * N_CALLS]] == ["warmup"] * (3 * N_CALLS)  # warm-up first, as it ran
     assert {call["phase"] for call in calls[3 * N_CALLS :]} == {"measured"}
-    by_kind = {(call["call"], call["system"]): call for call in calls if call["query_id"] == world.measured[0]}
+    by_kind = {(call["call"], call["system"]): call for call in calls if call["query_id"] == world.run_order[0]}
     assert set(by_kind) == {("vlm", "A"), ("embed_text", "A"), ("rerank", "A+R"), ("embed_image", "B+C")}
     assert by_kind["vlm", "A"]["model_id"] == "vlm-stub" and by_kind["vlm", "A"]["pipeline"] == "caption"
     assert by_kind["embed_image", "B+C"]["pipeline"] == "image"
@@ -155,7 +156,7 @@ def test_query_vectors_load_without_pickle_and_are_aligned_unit_vectors(world: R
     world.run()
     with np.load(next(world.only_run().glob("query_vectors_*.npz")), allow_pickle=False) as loaded:
         assert sorted(loaded.files) == ["caption_vectors", "image_vectors", "query_ids"]
-        assert loaded["query_ids"].tolist() == world.measured
+        assert loaded["query_ids"].tolist() == world.run_order
         for name in ("caption_vectors", "image_vectors"):
             assert loaded[name].shape == (6, 4) and loaded[name].dtype == np.float32
             assert np.allclose(np.linalg.norm(loaded[name], axis=1), 1.0, rtol=0.0, atol=1e-6)
@@ -171,7 +172,7 @@ def test_variants_add_their_columns_calls_rankings_and_vector_arrays(world: RunW
     assert rows[0]["v_a_large_caption"] == "a red wooden chair" and rows[0]["v_a_r_fast_attempts"] == "1"
     assert rows[0]["rerank_order"] in ("pro>fast", "fast>pro") and set(rows[0]["pipeline_order"].split(">")) == {"caption", "image", "a-large"}
     calls = read_jsonl(next(run_dir.glob("calls_*.jsonl")))
-    own = {(c["pipeline"], c["system"], c["call"], c["model_id"]) for c in calls if c["query_id"] == world.measured[0]}
+    own = {(c["pipeline"], c["system"], c["call"], c["model_id"]) for c in calls if c["query_id"] == world.run_order[0]}
     assert own == {
         ("caption", "A", "vlm", "vlm-stub"), ("caption", "A", "embed_text", "embed-v5.0-pro"),
         ("caption", "A+R", "rerank", "rerank-v5.0-pro"), ("caption", "a+r-fast", "rerank", "rerank-v5.0-fast"),
@@ -181,7 +182,7 @@ def test_variants_add_their_columns_calls_rankings_and_vector_arrays(world: RunW
     assert {row["variant"] for row in read_csv_rows(next(run_dir.glob("result_*.csv")))} == {"A", "A+R", "B", "C", "a-large", "a+r-fast"}
     with np.load(next(run_dir.glob("query_vectors_*.npz")), allow_pickle=False) as loaded:
         assert sorted(loaded.files) == ["caption_vectors", "caption_vectors__a-large", "image_vectors", "query_ids"]
-    assert run_config_of(run_dir)["active_variants"] == ["a-large", "a+r-fast"]
+    assert run_config_of(run_dir)["variants"] == ["a-large", "a+r-fast"]
 
 
 def test_the_variant_flag_order_changes_nothing(tmp_path: Path) -> None:
@@ -203,7 +204,7 @@ def test_the_run_config_records_the_run_and_ends_materialised_with_diagnostics(w
     config = run_config_of(world.only_run())
     assert config["run_id"] == "20261214T102229Z" and config["run_mode"] == "measured" and config["is_smoke"] is False
     assert config["materialized"] is True and (config["query_set"], config["gallery"]) == ("mvr", "full")
-    assert config["active_variants"] == ["a+r-fast"] and config["resolved_models"] == {}
+    assert config["variants"] == ["a+r-fast"] and config["resolved_models"] == {}
     assert config["cache"] == {"file": str(world.config.paths.cache_file), "mode": "write_only"}
     assert config["faiss_threads"] == 1 and config["embedding_dimension"] == 4 and config["rerank_billing_unit"] == "tokens"
     assert config["seed"] == world.config.seed and config["replay_of"] is None and config["variability_of"] is None
@@ -214,7 +215,32 @@ def test_the_run_config_records_the_run_and_ends_materialised_with_diagnostics(w
     assert {index["index_id"].split("-")[0] for index in config["indexes"]} == {"text", "image"}
     for index in config["indexes"]:
         assert Path(index["directory"]).name == index["index_id"] and len(index["index_meta_sha256"]) == 64
-    assert config["models"]["vlm"]["api_key"] == "${VLM_API_KEY}"  # secrets are names, never values
+    assert config["config"]["models"]["vlm"]["api_key"] == "${VLM_API_KEY}"  # secrets are names, never values
+
+
+RUN_CONFIG_KEYS = {
+    "run_id", "run_mode", "is_smoke", "materialized", "query_set", "gallery", "variants", "config", "resolved_models",
+    "prompt", "embedding_dimension", "rerank_billing_unit", "indexes", "dataset_checksums", "query_set_sha256", "seed",
+    "faiss_threads", "cache", "git_commit", "host", "gpu", "library_versions", "replay_of", "variability_of",
+    "estimate_eligible",
+}  # fmt: skip
+
+
+def test_the_run_config_has_exactly_the_keys_of_the_design_and_diagnostics_only_after_materialisation(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_measured=3, n_warmup=1)
+    world.stubs.act_on(world.run_order[1], "kill")
+    with pytest.raises(Killed):
+        world.run()
+    started = run_config_of(world.only_run())
+    assert set(started) == RUN_CONFIG_KEYS and started["materialized"] is False
+    assert started["seed"] == world.config.seed and set(started["config"]) >= {"models", "variants", "search"}
+    assert "models" not in started and started["variants"] == []
+    materialize(world.only_run())
+    done = run_config_of(world.only_run())
+    assert set(done) == RUN_CONFIG_KEYS | {"diagnostics"} and done["materialized"] is True
+    assert {key: value for key, value in done.items() if key not in ("materialized", "diagnostics")} == {
+        key: value for key, value in started.items() if key != "materialized"
+    }
 
 
 def test_the_run_config_exists_before_the_first_call_and_is_not_materialised_yet(world: RunWorld) -> None:
@@ -234,11 +260,11 @@ def test_the_run_config_exists_before_the_first_call_and_is_not_materialised_yet
 
 def test_diagnostics_count_queries_failures_refusals_retries_connections_cache_and_sessions(tmp_path: Path) -> None:
     world = build_run_world(tmp_path, n_measured=6, n_warmup=1)
-    world.stubs.act_on(world.measured[0], "fail")  # A fails after 4 attempts: 3 retries
-    world.stubs.act_on(world.measured[1], "fail_image")  # B and C fail after 4 attempts: 3 retries
-    world.stubs.act_on(world.measured[2], "refuse")
-    world.stubs.act_on(world.measured[3], "retry")  # one retry
-    world.stubs.act_on(world.measured[4], "fresh")  # a fresh connection for the VLM and the image embedding
+    world.stubs.act_on(world.run_order[0], "fail")  # A fails after 4 attempts: 3 retries
+    world.stubs.act_on(world.run_order[1], "fail_image")  # B and C fail after 4 attempts: 3 retries
+    world.stubs.act_on(world.run_order[2], "refuse")
+    world.stubs.act_on(world.run_order[3], "retry")  # one retry
+    world.stubs.act_on(world.run_order[4], "fresh")  # a fresh connection for the VLM and the image embedding
     world.run()
     diagnostics = run_config_of(world.only_run())["diagnostics"]
     assert (diagnostics["n_queries"], diagnostics["failures"], diagnostics["refusals"], diagnostics["retries"]) == (6, 2, 1, 7)
@@ -253,6 +279,63 @@ def test_diagnostics_count_queries_failures_refusals_retries_connections_cache_a
     assert cache["embed_text/embed-v5.0-pro"] == {"hits": 0, "misses": 5}  # not for the failed or the refused caption
     assert cache["rerank/rerank-v5.0-pro"] == {"hits": 0, "misses": 5 * N_PRODUCTS}
     assert diagnostics["sessions"] == [{"session": 0, "started_at": "2026-12-14T10:22:29Z", "ended_at": "2026-12-14T10:22:29Z"}]
+
+
+def test_session_times_are_the_first_and_last_progress_stamp_warmup_included(world: RunWorld) -> None:
+    original = world.stubs.captioner.caption
+
+    def advancing(image_bytes: bytes) -> Any:
+        world.clock.advance(5)
+        return original(image_bytes)
+
+    world.stubs.captioner.caption = advancing  # type: ignore[method-assign]
+    world.run()
+    run_dir = world.only_run()
+    stamps = [line["completed_at"] for line in read_jsonl(run_dir / "progress.jsonl")]
+    assert stamps == sorted(stamps) and len(set(stamps)) == len(stamps) == 9
+    (session,) = run_config_of(run_dir)["diagnostics"]["sessions"]
+    assert session == {"session": 0, "started_at": stamps[0], "ended_at": stamps[-1]}
+    assert stamps[0] == "2026-12-14T10:22:34Z"  # the run started at :29; the first warm-up query finished 5 s later
+
+
+def test_measured_queries_run_in_the_seeded_order_and_warmup_queries_in_id_order(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_measured=20, n_warmup=4)
+    assert world.run_order != sorted(world.measured)  # the seeded order differs from the ascending one
+    world.run()
+    lines = read_jsonl(world.only_run() / "progress.jsonl")
+    assert [line["query_id"] for line in lines if line["phase"] == "warmup"] == sorted(world.warmup)
+    assert [line["query_id"] for line in lines if line["phase"] == "measured"] == world.run_order
+    assert [row["query_id"] for row in read_csv_rows(next(world.only_run().glob("per_query_*.csv")))] == world.run_order
+
+
+@pytest.mark.parametrize("configured", [2, 4])
+def test_a_run_without_exactly_the_configured_warmup_queries_stops_before_anything(tmp_path: Path, configured: int) -> None:
+    world = build_run_world(tmp_path, n_warmup=3)
+    models = world.config.dataset
+    config = replace(world.config, dataset=replace(models, reserved_groups=replace(models.reserved_groups, warmup=configured)))
+    with pytest.raises(PreparedDataError, match="warm-up"):
+        world.run(config=config)
+    assert_nothing_started(world)
+
+
+def test_a_retried_warmup_call_counts_for_connections_and_cache_but_not_for_retries(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_measured=2, n_warmup=1)
+    world.stubs.act_on(world.warmup[0], "retry", "fresh")
+    world.run()
+    diagnostics = run_config_of(world.only_run())["diagnostics"]
+    assert diagnostics["retries"] == 0
+    assert diagnostics["connections"] == {"vlm.example.test": {"fresh": 1, "reused": 2}, "api.cohere.com": {"fresh": 1, "reused": 8}}
+    assert diagnostics["cache"]["vlm/vlm-stub"] == {"hits": 0, "misses": 3}
+
+
+def test_a_progress_line_without_an_expected_vector_is_a_progress_log_error(world: RunWorld) -> None:
+    result = world.run()
+    path = result.run_dir / "progress.jsonl"
+    lines = read_jsonl(path)
+    del lines[-1]["vectors"]["image"]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    with pytest.raises(runner.ProgressLogError, match="no vector image"):
+        materialize(result.run_dir)
 
 
 # --- the cache mode ------------------------------------------------------------------------------
@@ -363,7 +446,7 @@ def test_a_changed_index_file_is_refused(world: RunWorld) -> None:
 
 
 def test_a_query_image_that_does_not_match_its_hash_is_refused(world: RunWorld) -> None:
-    (world.prepared / "queries" / "mvr" / f"{world.measured[2]}.jpg").write_bytes(b"tampered")
+    (world.prepared / "queries" / "mvr" / f"{world.run_order[2]}.jpg").write_bytes(b"tampered")
     with pytest.raises(PreparedDataError, match="SHA-512"):
         world.run()
     assert_nothing_started(world)
@@ -407,7 +490,7 @@ def test_progress_holds_warmup_lines_with_calls_only_then_one_full_line_per_quer
     world.run()
     lines = read_progress(world.only_run() / "progress.jsonl")
     assert [line["phase"] for line in lines] == ["warmup"] * 3 + ["measured"] * 6
-    assert [line["query_id"] for line in lines] == [*world.warmup, *world.measured]
+    assert [line["query_id"] for line in lines] == [*world.warmup, *world.run_order]
     for line in lines[:3]:
         assert (line["record"], line["rankings"], line["vectors"]) == (None, None, None)
         assert len(line["calls"]) == N_CALLS and {call["phase"] for call in line["calls"]} == {"warmup"}
@@ -454,7 +537,7 @@ def test_no_csv_exists_before_materialisation(world: RunWorld) -> None:
 
 def test_three_of_fifty_failed_embeddings_materialise_everything_and_signal_failure(tmp_path: Path) -> None:
     world = build_run_world(tmp_path, n_measured=50, n_warmup=2)
-    failing = [world.measured[3], world.measured[17], world.measured[40]]
+    failing = [world.run_order[3], world.run_order[17], world.run_order[40]]
     for query_id in failing:
         world.stubs.act_on(query_id, "fail_image")
     result = world.run()
@@ -481,14 +564,14 @@ def test_three_of_fifty_failed_embeddings_materialise_everything_and_signal_fail
 
 def test_a_failure_rate_exactly_at_the_limit_does_not_signal_failure(tmp_path: Path) -> None:
     world = build_run_world(tmp_path, n_measured=50, n_warmup=1)
-    world.stubs.act_on(world.measured[7], "fail_image")  # 1 of 50 is 2%, not more than 2%
+    world.stubs.act_on(world.run_order[7], "fail_image")  # 1 of 50 is 2%, not more than 2%
     result = world.run()
     assert result.failure_rates["B"] == pytest.approx(0.02) and result.exit_code == 0 and result.exceeded == ()
 
 
 def test_refusals_and_caption_failures_count_against_a_and_a_plus_r(world: RunWorld) -> None:
-    world.stubs.act_on(world.measured[0], "refuse")
-    world.stubs.act_on(world.measured[1], "fail")
+    world.stubs.act_on(world.run_order[0], "refuse")
+    world.stubs.act_on(world.run_order[1], "fail")
     result = world.run()
     assert result.exceeded == ("A", "A+R") and result.exit_code == 1
     assert result.failure_rates["A"] == result.failure_rates["A+R"] == pytest.approx(2 / 6)
@@ -504,7 +587,7 @@ def test_a_failing_rerank_counts_against_a_plus_r_only(world: RunWorld) -> None:
 
 
 def test_variant_failures_do_not_trigger_the_limit(world: RunWorld) -> None:
-    for query_id in world.measured:
+    for query_id in world.run_order:
         world.stubs.large.plan[query_image(query_id)] = {"fail"}
     result = world.run(variants=("a-large",))
     assert result.exit_code == 0 and set(result.failure_rates) == {"A", "A+R", "B", "C"}
@@ -515,12 +598,12 @@ def test_variant_failures_do_not_trigger_the_limit(world: RunWorld) -> None:
 
 
 def test_an_empty_caption_with_a_normal_stop_is_a_refusal_and_is_never_embedded(world: RunWorld) -> None:
-    world.stubs.act_on(world.measured[0], "empty")
+    world.stubs.act_on(world.run_order[0], "empty")
     world.run()
     row = read_csv_rows(next(world.only_run().glob("per_query_*.csv")))[0]
     assert (row["a_refused"], row["a_error"], row["a_embed_attempts"], row["r_attempts"]) == ("true", "", "0", "0")
     assert row["a_ms_caption"] == "" and row["a_ms_total"] == ""
-    calls = [c for c in read_jsonl(next(world.only_run().glob("calls_*.jsonl"))) if c["query_id"] == world.measured[0]]
+    calls = [c for c in read_jsonl(next(world.only_run().glob("calls_*.jsonl"))) if c["query_id"] == world.run_order[0]]
     assert sorted(c["call"] for c in calls) == ["embed_image", "vlm"]
     vlm = next(c for c in calls if c["call"] == "vlm")
     assert vlm["refused"] is True and vlm["refusal_reason"] == "stop" and vlm["cache_keys"] == [] and vlm["error_code"] is None
@@ -528,15 +611,15 @@ def test_an_empty_caption_with_a_normal_stop_is_a_refusal_and_is_never_embedded(
     with np.load(next(world.only_run().glob("query_vectors_*.npz")), allow_pickle=False) as loaded:
         assert np.isnan(loaded["caption_vectors"][0]).all()
     result_rows = read_csv_rows(next(world.only_run().glob("result_*.csv")))
-    assert not [r for r in result_rows if r["query_id"] == world.measured[0] and r["variant"] in ("A", "A+R")]
+    assert not [r for r in result_rows if r["query_id"] == world.run_order[0] and r["variant"] in ("A", "A+R")]
 
 
 def test_a_stop_at_max_tokens_without_text_is_empty_output_and_is_never_embedded(world: RunWorld) -> None:
-    world.stubs.act_on(world.measured[1], "empty_output")
+    world.stubs.act_on(world.run_order[1], "empty_output")
     world.run()
     row = read_csv_rows(next(world.only_run().glob("per_query_*.csv")))[1]
     assert (row["a_error"], row["a_refused"], row["a_embed_attempts"], row["r_attempts"]) == ("empty_output", "false", "0", "0")
-    calls = [c for c in read_jsonl(next(world.only_run().glob("calls_*.jsonl"))) if c["query_id"] == world.measured[1]]
+    calls = [c for c in read_jsonl(next(world.only_run().glob("calls_*.jsonl"))) if c["query_id"] == world.run_order[1]]
     assert sorted(c["call"] for c in calls) == ["embed_image", "vlm"]
     vlm = next(c for c in calls if c["call"] == "vlm")
     assert vlm["error_code"] == "empty_output" and vlm["cache_keys"] == [] and vlm["refused"] is False
@@ -544,7 +627,7 @@ def test_a_stop_at_max_tokens_without_text_is_empty_output_and_is_never_embedded
 
 
 def test_a_refused_caption_is_not_written_to_the_cache(world: RunWorld) -> None:
-    world.stubs.act_on(world.measured[0], "refuse")
+    world.stubs.act_on(world.run_order[0], "refuse")
     world.run()
     cache = DiskCache(world.config.paths.cache_file)
     try:
@@ -555,10 +638,10 @@ def test_a_refused_caption_is_not_written_to_the_cache(world: RunWorld) -> None:
 
 
 def test_a_retried_call_keeps_its_failed_attempts_and_both_timings(world: RunWorld) -> None:
-    world.stubs.act_on(world.measured[2], "retry")
+    world.stubs.act_on(world.run_order[2], "retry")
     world.run()
     calls = read_jsonl(next(world.only_run().glob("calls_*.jsonl")))
-    vlm = next(c for c in calls if c["query_id"] == world.measured[2] and c["call"] == "vlm")
+    vlm = next(c for c in calls if c["query_id"] == world.run_order[2] and c["call"] == "vlm")
     assert vlm["attempts"] == 2 and vlm["failed_attempts"] == [{"attempt": 1, "error_code": "http_503", "status": 503, "ms": 5.0}]
     row = read_csv_rows(next(world.only_run().glob("per_query_*.csv")))[2]
     assert row["a_vlm_attempts"] == "2"
@@ -568,12 +651,12 @@ def test_a_retried_call_keeps_its_failed_attempts_and_both_timings(world: RunWor
 
 
 def test_a_proxy_cache_hit_during_a_measured_query_aborts_the_run_and_keeps_progress(world: RunWorld) -> None:
-    world.stubs.act_on(world.measured[2], "hit")
+    world.stubs.act_on(world.run_order[2], "hit")
     with pytest.raises(ProxyCacheHitError, match="X-Cache"):
         world.run()
     run_dir = world.only_run()
     lines = read_jsonl(run_dir / "progress.jsonl")
-    assert [line["query_id"] for line in lines] == [*world.warmup, *world.measured[:2]]  # the query with the hit is not done
+    assert [line["query_id"] for line in lines] == [*world.warmup, *world.run_order[:2]]  # the query with the hit is not done
     assert artifact_names(run_dir) == {"run_config", "progress.jsonl"} and run_config_of(run_dir)["materialized"] is False
 
 
@@ -586,7 +669,7 @@ def test_a_proxy_cache_hit_during_the_warmup_aborts_the_run(world: RunWorld) -> 
 
 
 def test_other_x_cache_values_do_not_abort(world: RunWorld) -> None:
-    world.stubs.act_on(world.measured[0], "miss")
+    world.stubs.act_on(world.run_order[0], "miss")
     assert world.run().exit_code == 0
 
 
@@ -597,7 +680,7 @@ def test_other_x_cache_values_do_not_abort(world: RunWorld) -> None:
 def killed(tmp_path: Path) -> tuple[RunWorld, Path]:
     """A run killed in the middle of its sixth measured query, after 20 warm-up queries."""
     world = build_run_world(tmp_path, n_measured=8, n_warmup=20)
-    world.stubs.act_on(world.measured[5], "kill")
+    world.stubs.act_on(world.run_order[5], "kill")
     with pytest.raises(Killed):
         world.run()
     return world, world.only_run()
@@ -620,12 +703,12 @@ def test_materialising_a_killed_run_keeps_every_warmup_call_and_the_five_measure
     assert [call["phase"] for call in calls[: 20 * N_CALLS]] == ["warmup"] * (20 * N_CALLS)
     assert len([call for call in calls if call["phase"] == "measured"]) == 5 * N_CALLS
     rows = read_csv_rows(next(run_dir.glob("per_query_*.csv")))
-    assert [row["query_id"] for row in rows] == world.measured[:5]
+    assert [row["query_id"] for row in rows] == world.run_order[:5]
     config = run_config_of(run_dir)
     assert config["materialized"] is True and config["diagnostics"]["n_queries"] == 5
     assert config["diagnostics"]["warmup_calls"] == 20 * N_CALLS
     with np.load(next(run_dir.glob("query_vectors_*.npz")), allow_pickle=False) as loaded:
-        assert loaded["query_ids"].tolist() == world.measured[:5] and loaded["caption_vectors"].shape == (5, 4)
+        assert loaded["query_ids"].tolist() == world.run_order[:5] and loaded["caption_vectors"].shape == (5, 4)
 
 
 def test_materialising_twice_gives_identical_files(killed: tuple[RunWorld, Path]) -> None:
@@ -645,7 +728,7 @@ def test_materialising_a_finished_run_reproduces_what_the_run_wrote(world: RunWo
 
 def test_a_run_killed_after_the_warmup_materialises_with_no_measured_rows(tmp_path: Path) -> None:
     world = build_run_world(tmp_path, n_measured=3, n_warmup=2)
-    world.stubs.act_on(world.measured[0], "kill")
+    world.stubs.act_on(world.run_order[0], "kill")
     with pytest.raises(Killed):
         world.run(variants=("a-large",))
     run_dir = world.only_run()

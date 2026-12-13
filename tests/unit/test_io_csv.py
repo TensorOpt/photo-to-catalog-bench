@@ -417,9 +417,9 @@ def test_run_config_has_secret_names_never_values_even_when_env_is_set(
     text = _read(path)
     assert "super-secret-value" not in text
     payload = json.loads(text)
-    assert payload["models"]["embed"]["api_key"] == "${COHERE_API_KEY}"
-    assert payload["models"]["rerank"]["api_key"] == "${COHERE_API_KEY}"
-    assert payload["models"]["vlm"]["api_key"] == "${VLM_API_KEY}"
+    assert payload["config"]["models"]["embed"]["api_key"] == "${COHERE_API_KEY}"
+    assert payload["config"]["models"]["rerank"]["api_key"] == "${COHERE_API_KEY}"
+    assert payload["config"]["models"]["vlm"]["api_key"] == "${VLM_API_KEY}"
 
 
 def test_run_config_never_reads_the_secret(
@@ -438,21 +438,22 @@ def test_run_config_keeps_non_secret_values_under_secret_looking_keys(
     tmp_path: Path, config: Config
 ) -> None:
     payload = json.loads(_read(io_csv.write_run_config(config, TS, tmp_path)))
-    assert payload["models"]["vlm"]["max_tokens_field"] == config.models.vlm.max_tokens_field
-    assert payload["models"]["rerank"]["max_tokens_per_doc"] == config.models.rerank.max_tokens_per_doc
+    assert payload["config"]["models"]["vlm"]["max_tokens_field"] == config.models.vlm.max_tokens_field
+    assert payload["config"]["models"]["rerank"]["max_tokens_per_doc"] == config.models.rerank.max_tokens_per_doc
 
 
 def test_run_config_matches_config_snapshot_plus_extra(tmp_path: Path, config: Config) -> None:
     extra = {"resolved_models": {"b-dinov2": "abc123"}, "run_mode": "measured", "materialized": False}
     payload = json.loads(_read(io_csv.write_run_config(config, TS, tmp_path, extra=extra)))
-    snapshot = config.snapshot()
-    assert {k: v for k, v in payload.items() if k not in extra} == snapshot
+    assert payload["config"] == config.snapshot() and payload["seed"] == config.seed
+    assert {k: v for k, v in payload.items() if k not in extra} == {"config": config.snapshot(), "seed": config.seed}
     assert {k: payload[k] for k in extra} == extra
 
 
-def test_run_config_extra_may_not_overwrite_config_keys(tmp_path: Path, config: Config) -> None:
-    with pytest.raises(ValueError, match="seed"):
-        io_csv.write_run_config(config, TS, tmp_path, extra={"seed": 1})
+@pytest.mark.parametrize("key", ["seed", "config"])
+def test_run_config_extra_may_not_overwrite_the_snapshot_or_the_seed(tmp_path: Path, config: Config, key: str) -> None:
+    with pytest.raises(ValueError, match=key):
+        io_csv.write_run_config(config, TS, tmp_path, extra={key: 1})
     assert list(tmp_path.iterdir()) == []
 
 
@@ -509,11 +510,14 @@ def test_update_run_config_is_byte_identical_when_applied_twice(tmp_path: Path, 
     assert io_csv.update_run_config(tmp_path, TS, {"materialized": True, "diagnostics": {"a": 1}}).read_bytes() == first
 
 
-def test_update_run_config_refuses_config_keys_and_redacts_secrets(tmp_path: Path, config: Config) -> None:
+@pytest.mark.parametrize("key", ["config", "seed", "variants", "run_id"])
+def test_update_run_config_refuses_the_snapshot_and_the_start_items_and_redacts_secrets(
+    tmp_path: Path, config: Config, key: str
+) -> None:
     io_csv.write_run_config(config, TS, tmp_path)
     before = (tmp_path / f"run_config_{TS}.json").read_bytes()
-    with pytest.raises(ValueError, match="seed"):
-        io_csv.update_run_config(tmp_path, TS, {"seed": 2})
+    with pytest.raises(ValueError, match=key):
+        io_csv.update_run_config(tmp_path, TS, {key: 2})
     assert (tmp_path / f"run_config_{TS}.json").read_bytes() == before
     text = _read(io_csv.update_run_config(tmp_path, TS, {"host": {"api_key": "leak"}}))
     assert "leak" not in text and json.loads(text)["host"] == {"api_key": "${REDACTED}"}

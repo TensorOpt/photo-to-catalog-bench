@@ -24,6 +24,7 @@ from benchmark.common.cache import (
     CallMeta,
     DiskCache,
 )
+from benchmark.common.determinism import derive_rng
 from benchmark.common.models import Caption, sha512_hex
 from benchmark.config import Config, load_config, load_prices
 from benchmark.index import build_index, plan_build
@@ -108,7 +109,9 @@ def write_queries(
     write_queries_csv(rows, query_set, prepared)
 
 
-def pinned_config(root: Path, *, large: bool = True, billing_unit: str = "tokens", pin_vlm: bool = True) -> Config:
+def pinned_config(
+    root: Path, *, large: bool = True, billing_unit: str = "tokens", pin_vlm: bool = True, warmup: int = 20
+) -> Config:
     """The repository config on ``root``, with a pinned VLM, a billing unit, a dimension and (optionally) ``a-large``."""
     path = write_index_config(root)
     text = path.read_text()
@@ -117,6 +120,7 @@ def pinned_config(root: Path, *, large: bool = True, billing_unit: str = "tokens
             text, count = re.subn(rf"^(    {key}: )PIN_BEFORE_RUN", rf"\g<1>{value}", text, count=1, flags=re.MULTILINE)
             assert count == 1, key
     text = text.replace("prompt_file: prompts/caption_v1.txt", f"prompt_file: {ROOT / 'prompts' / 'caption_v1.txt'}")
+    text = text.replace("reserved_groups: {warmup: 20, smoke: 20}", f"reserved_groups: {{warmup: {warmup}, smoke: 20}}")
     text = text.replace("billing_unit: null", f"billing_unit: {billing_unit}")
     if large:
         text = text.replace("a-large:   {model_id: null}", f"a-large:   {{model_id: {LARGE_MODEL}}}")
@@ -251,6 +255,12 @@ class RunWorld:
     smoke: list[str]
 
     @property
+    def run_order(self) -> list[str]:
+        """The measured queries in the order a run executes them: the seeded permutation of the sorted IDs (DESIGN.md §5.3)."""
+        ids = sorted(self.measured)
+        return [ids[int(i)] for i in derive_rng(self.config.seed, "query_order", "mvr").permutation(len(ids))]
+
+    @property
     def make_clients(self) -> ClientFactory:
         return self.stubs.factory
 
@@ -304,7 +314,7 @@ def build_run_world(
     write_queries(prepared, "mvr", measured=measured, warmup=warmup, smoke=smoke)
     if with_spin:
         write_queries(prepared, "spin", measured=query_ids("spin", n_measured))
-    config = pinned_config(root, large=large, billing_unit=billing_unit, pin_vlm=pin_vlm)
+    config = pinned_config(root, large=large, billing_unit=billing_unit, pin_vlm=pin_vlm, warmup=n_warmup)
     write_prices(root)
     prices = load_prices(root / "prices.yaml")
     index_cache = DiskCache(root / "index_cache.sqlite")

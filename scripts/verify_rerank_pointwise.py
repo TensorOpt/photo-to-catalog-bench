@@ -16,12 +16,16 @@ from datetime import datetime
 
 from benchmark.config import Config, Prices
 from benchmark.datasets.layout import prepared_path
-from benchmark.datasets.prepared import read_prepare_meta, read_products, read_queries
+from benchmark.datasets.prepared import (
+    check_rerank_guard,
+    read_prepare_meta,
+    read_products,
+    read_queries,
+)
 from benchmark.io_csv import ROLE_MEASURED
 from benchmark.providers.inference import CohereReranker
 from benchmark.verify import (
     RERANK_POINTWISE_FILE,
-    check_rerank_guard,
     render_rerank_pointwise,
     rerank_cost,
     run_rerank_pointwise,

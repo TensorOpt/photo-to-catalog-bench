@@ -108,13 +108,13 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
     "benchmark.runner": (
         "benchmark.common",
         "benchmark.config",
+        "benchmark.datasets.layout",
         "benchmark.datasets.prepared",
         "benchmark.index",
         "benchmark.io_csv",
         "benchmark.pipelines",
         "benchmark.providers.inference",
         "benchmark.search",
-        "benchmark.verify",
     ),
     "benchmark.providers": ("benchmark.common", "benchmark.config", "benchmark.providers"),
     "benchmark.evaluation": (
@@ -242,7 +242,7 @@ _CLEAN_MAP: dict[str, set[str]] = {
     "benchmark.search": {"benchmark.common.models"},
     "benchmark.index": {"benchmark.providers.inference", "benchmark.search", "benchmark.datasets.prepared"},
     "benchmark.pipelines": {"benchmark.providers.inference", "benchmark.search", "benchmark.io_csv"},
-    "benchmark.runner": {"benchmark.index", "benchmark.pipelines", "benchmark.providers.inference", "benchmark.verify"},
+    "benchmark.runner": {"benchmark.index", "benchmark.pipelines", "benchmark.providers.inference"},
     "benchmark.providers.inference": {"benchmark.config", "benchmark.common.models"},
     "benchmark.evaluation.metrics": {"benchmark.config"},
     "benchmark.evaluation.stats": {"benchmark.config", "benchmark.io_csv"},

@@ -290,7 +290,10 @@ CALL_KEYS: frozenset[str] = frozenset(
         "local_cache_hit",
     }
 )
-CALL_PHASES: tuple[str, ...] = ("warmup", "measured", "smoke", "variability", "replay_fill")
+PHASE_WARMUP, PHASE_MEASURED, PHASE_SMOKE, PHASE_VARIABILITY, PHASE_REPLAY_FILL = (
+    "warmup", "measured", "smoke", "variability", "replay_fill"
+)  # fmt: skip
+CALL_PHASES: tuple[str, ...] = (PHASE_WARMUP, PHASE_MEASURED, PHASE_SMOKE, PHASE_VARIABILITY, PHASE_REPLAY_FILL)
 
 
 # --- cells ------------------------------------------------------------------------------------
@@ -477,19 +480,19 @@ def write_run_config(
     *,
     extra: Mapping[str, Any] | None = None,
 ) -> Path:
-    """Write ``run_config_{ts}.json``: the resolved config plus the run's own items (DESIGN.md §5.7).
+    """Write ``run_config_{ts}.json`` in the shape of DESIGN.md §10.4.
 
-    The config part is ``Config.snapshot()``, where a secret is already its ``${VAR}`` name: the
-    environment is never read, so a secret value cannot reach the file (DESIGN.md §9.1). ``extra``
-    holds top-level items of the run (resolved models, hashes, mode, diagnostics); it may not reuse
-    a config key, and secret-named keys in it go through :func:`_redact_secrets`. Keys are sorted
-    and the file ends with a newline.
+    The resolved snapshot (``Config.snapshot()``, where a secret is already its ``${VAR}`` name: the
+    environment is never read, so a secret value cannot reach the file, DESIGN.md §9.1) sits under ``config``,
+    and ``seed`` is a top-level key. ``extra`` holds the other top-level items of the run (``variants``, the
+    active list, resolved models, hashes, mode, diagnostics); it may not reuse ``config`` or ``seed``, and
+    secret-named keys in it go through :func:`_redact_secrets`. Keys are sorted and the file ends with a newline.
     """
-    payload = config.snapshot()
+    payload: dict[str, Any] = {RUN_CONFIG_SNAPSHOT_KEY: config.snapshot(), "seed": config.seed}
     if extra is not None:
         clash = sorted(set(extra) & set(payload))
         if clash:
-            raise ValueError(f"extra items may not overwrite config keys: {clash}")
+            raise ValueError(f"extra items may not overwrite {clash}")
         payload.update(_redact_secrets(dict(extra)))
     return _write_run_config_payload(payload, timestamp, output_dir)
 
@@ -499,6 +502,11 @@ def _write_run_config_payload(payload: Mapping[str, Any], timestamp: str, output
     return _write_atomic(output_dir, f"run_config_{timestamp}.json", text + "\n")
 
 
+#: The top-level key holding the resolved config in ``run_config_{ts}.json`` (DESIGN.md §10.4).
+RUN_CONFIG_SNAPSHOT_KEY = "config"
+#: Top-level keys of ``run_config_{ts}.json`` that are fixed when the run starts; an update never sets them.
+RUN_CONFIG_FIXED_KEYS = frozenset({RUN_CONFIG_SNAPSHOT_KEY, "seed", "variants", "run_id"})
+
 #: Name of the ID array of ``query_vectors_{ts}.npz`` (DESIGN.md §10.4).
 QUERY_IDS_ARRAY = "query_ids"
 
@@ -507,15 +515,14 @@ def update_run_config(output_dir: str | Path, timestamp: str, updates: Mapping[s
     """Set top-level run items of an existing ``run_config_{ts}.json`` (materialisation, DESIGN.md §5.7).
 
     Reads the file back, sets each key of ``updates`` and writes it again atomically in the same format as
-    :func:`write_run_config`. The config part is never touched: a key of ``updates`` that is a config key is a
-    ``ValueError``, and secret-named keys go through :func:`_redact_secrets`.
+    :func:`write_run_config`. The config and the items fixed at the start (:data:`RUN_CONFIG_FIXED_KEYS`) are never
+    touched: such a key in ``updates`` is a ``ValueError``, and secret-named keys go through :func:`_redact_secrets`.
     """
     path = Path(output_dir) / f"run_config_{timestamp}.json"
     payload = json.loads(path.read_text(encoding="utf-8"))
-    config_keys = {field.name for field in fields(Config)}
-    clash = sorted(set(updates) & config_keys)
+    clash = sorted(set(updates) & RUN_CONFIG_FIXED_KEYS)
     if clash:
-        raise ValueError(f"updates may not overwrite config keys: {clash}")
+        raise ValueError(f"updates may not overwrite {clash}")
     payload.update(_redact_secrets(dict(updates)))
     return _write_run_config_payload(payload, timestamp, output_dir)
 

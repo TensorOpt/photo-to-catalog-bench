@@ -194,3 +194,18 @@ def check_doc_caps(meta: Mapping[str, Any], config: Config) -> None:
                 f"prepare_meta.json recorded {setting} = {recorded} but dataset.{setting} is {configured}: "
                 "the prepared data is older than the config, run `bench data prepare` again"
             )
+
+
+def check_rerank_guard(meta: Mapping[str, Any], config: Config) -> None:
+    """``ConfigError`` unless ``prepare_meta.json`` agrees with the config on both caps and its longest document
+    plus ``models.rerank.query_budget_tokens`` fits ``max_tokens_per_doc`` (DESIGN.md §3.2)."""
+    check_doc_caps(meta, config)
+    longest = recorded_int(meta, "max_doc_text_bytes")
+    budget = config.models.rerank.query_budget_tokens
+    limit = config.models.rerank.max_tokens_per_doc
+    if longest + budget > limit:
+        raise ConfigError(
+            f"the longest document ({longest} UTF-8 bytes, prepare_meta.json -> max_doc_text_bytes) plus "
+            f"models.rerank.query_budget_tokens ({budget}) exceeds models.rerank.max_tokens_per_doc ({limit}): "
+            "the API would truncate documents silently"
+        )

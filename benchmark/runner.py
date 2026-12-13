@@ -43,7 +43,7 @@ from benchmark.common.cache import (
     decode_vector,
     encode_vector,
 )
-from benchmark.common.determinism import canonical_json
+from benchmark.common.determinism import canonical_json, derive_rng
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import ImageQuery, RankedResult, ScoredDoc
 from benchmark.config import (
@@ -57,9 +57,11 @@ from benchmark.config import (
     require_output_dimension,
     require_vlm_pinned,
 )
+from benchmark.datasets.layout import prepared_path
 from benchmark.datasets.prepared import (
     PreparedDataError,
     QueryRow,
+    check_rerank_guard,
     load_query_image,
     read_prepare_meta,
     read_products,
@@ -76,6 +78,8 @@ from benchmark.index import (
 )
 from benchmark.io_csv import (
     INDEX_META_NAME,
+    PHASE_MEASURED,
+    PHASE_WARMUP,
     ROLE_MEASURED,
     ROLE_WARMUP,
     per_query_header,
@@ -103,6 +107,7 @@ from benchmark.pipelines import (
     TextEmbedClient,
     fast_stage,
     pro_stage,
+    variant_vector_key,
 )
 from benchmark.providers.inference import (
     CohereEmbedder,
@@ -117,7 +122,6 @@ from benchmark.search import (
     apply_faiss_threads,
     assert_faiss_threads,
 )
-from benchmark.verify import check_rerank_guard
 
 logger = get_logger(__name__)
 
@@ -125,9 +129,10 @@ logger = get_logger(__name__)
 MEASURED_CACHE_MODE = CacheMode.WRITE_ONLY
 PROGRESS_NAME = "progress.jsonl"
 RUN_MODE_MEASURED = "measured"
-PHASE_WARMUP, PHASE_MEASURED = "warmup", "measured"
 #: The first session of a run; a resume increments it (DESIGN.md §5.7).
 FIRST_SESSION = 0
+#: ``derive_rng`` purpose of the order of the measured queries (DESIGN.md §5.3).
+PURPOSE_QUERY_ORDER = "query_order"
 
 _A_LARGE = "a-large"
 _OPEN_WEIGHT_VARIANTS = tuple(variant for variant in STANDALONE_VARIANTS if variant != _A_LARGE)
@@ -445,17 +450,27 @@ def _preflight(config: Config, query_set: str, variants: Sequence[str], meta: Ma
 
 
 def _load_queries(
-    prepared: Path, query_set: str
+    config: Config, prepared: Path, query_set: str
 ) -> tuple[list[tuple[QueryRow, ImageQuery]], list[tuple[QueryRow, ImageQuery]]]:
-    """The measured queries of ``query_set`` and the warm-up queries (always the MVR ones), image hashes checked."""
+    """The measured queries of ``query_set`` in their seeded order and the warm-up queries (always the MVR ones, in
+    ``query_id`` order), image hashes checked (DESIGN.md §5.3).
+
+    A run whose ``queries_mvr.csv`` does not hold exactly ``dataset.reserved_groups.warmup`` warm-up queries stops here:
+    the warm-up is never skipped.
+    """
     measured = read_queries(prepared, query_set, ROLE_MEASURED)
     if not measured:
         raise PreparedDataError(f"{queries_name(query_set)} holds no measured queries: run `bench data prepare`")
     warmup = read_queries(prepared, "mvr", ROLE_WARMUP)
-    if not warmup:
-        logger.warning("%s holds no warm-up queries: the pass runs without a warm-up", queries_name("mvr"))
+    expected = config.dataset.reserved_groups.warmup
+    if len(warmup) != expected:
+        raise PreparedDataError(
+            f"{queries_name('mvr')} holds {len(warmup)} warm-up queries, dataset.reserved_groups.warmup is {expected}: "
+            "run `bench data prepare` again"
+        )
+    order = derive_rng(config.seed, PURPOSE_QUERY_ORDER, query_set).permutation(len(measured))
     return (
-        [(row, load_query_image(prepared, row)) for row in measured],
+        [(measured[int(i)], load_query_image(prepared, measured[int(i)])) for i in order],
         [(row, load_query_image(prepared, row)) for row in warmup],
     )
 
@@ -625,10 +640,10 @@ def run_measured(
     ``run_config_{ts}.json`` stay; nothing is materialised). A query above the failure limit does not stop the pass;
     the returned :class:`RunResult` says which main systems exceeded ``run.max_failure_rate`` (DESIGN.md §5.6).
     """
-    prepared = config.paths.data_dir / "prepared"
+    prepared = prepared_path(config.paths.data_dir)
     meta = read_prepare_meta(prepared)
     active = _preflight(config, query_set, variants, meta)
-    measured, warmup = _load_queries(prepared, query_set)
+    measured, warmup = _load_queries(config, prepared, query_set)
     indexes = _load_indexes(config, prepared, gallery)
     doc_texts = {product.product_id: product.doc_text for product in read_products(prepared)}
     source_checksums = meta.get("source_checksums")
@@ -654,10 +669,9 @@ def run_measured(
                 "run_mode": RUN_MODE_MEASURED,
                 "is_smoke": False,
                 "materialized": False,
-                "started_at": _stamp(started),
                 "query_set": query_set,
                 "gallery": gallery,
-                "active_variants": list(active),
+                "variants": list(active),
                 "resolved_models": {},
                 "prompt": {"file": str(prompt_file), "sha256": hashlib.sha256(prompt_file.read_bytes()).hexdigest()},
                 "embedding_dimension": output_dimension_of(config.models.embed),
@@ -740,7 +754,7 @@ def _vector_keys(variants: Sequence[str]) -> list[str]:
     for variant in variants:
         match variant:
             case "a-large":
-                keys.append("caption__a-large")
+                keys.append(variant_vector_key("caption", variant))
             case "a+r-fast":
                 pass  # only reranks: no vector of its own
             case _:
@@ -762,6 +776,8 @@ def _vector_arrays(
     for key in keys:
         matrix = np.full((len(measured), dimension), np.nan, dtype=np.float32)
         for row, line in enumerate(measured):
+            if key not in line["vectors"]:
+                raise ProgressLogError(f"query {line['query_id']}: the progress line has no vector {key}")
             encoded = line["vectors"][key]
             if encoded is None:
                 continue
@@ -777,11 +793,12 @@ def _host_of(call: Mapping[str, Any], config_json: Mapping[str, Any]) -> str:
     """The API host a call went to, from the base URL in the run config."""
     match call["call"]:
         case "vlm":
-            block = config_json["variants"][_A_LARGE]["vlm"] if call["system"] == _A_LARGE else config_json["models"]["vlm"]
+            config = config_json["config"]
+            block = config["variants"][_A_LARGE]["vlm"] if call["system"] == _A_LARGE else config["models"]["vlm"]
         case "embed_text" | "embed_image":
-            block = config_json["models"]["embed"]
+            block = config_json["config"]["models"]["embed"]
         case "rerank":
-            block = config_json["models"]["rerank"]
+            block = config_json["config"]["models"]["rerank"]
         case _:
             raise ValueError(f"no API host for call type {call['call']!r}")
     host = urlsplit(block["base_url"]).hostname
@@ -813,8 +830,7 @@ def _diagnostics(
     sessions = []
     for session in sorted({line["session"] for line in lines}):
         stamps = [line["completed_at"] for line in lines if line["session"] == session]
-        started = config_json["started_at"] if session == FIRST_SESSION else min(stamps)
-        sessions.append({"session": session, "started_at": started, "ended_at": max(stamps)})
+        sessions.append({"session": session, "started_at": min(stamps), "ended_at": max(stamps)})
     return {
         "n_queries": len(measured),
         "failures": sum(
@@ -857,7 +873,7 @@ def materialize(run_dir: Path) -> Materialization:
         if line["phase"] not in (PHASE_WARMUP, PHASE_MEASURED):
             raise ProgressLogError(f"query {line['query_id']}: unknown phase {line['phase']!r}")
     measured = [line for line in lines if line["phase"] == PHASE_MEASURED]
-    variants = tuple(config_json["active_variants"])
+    variants = tuple(config_json["variants"])
 
     write_per_query_csv([line["record"] for line in measured], timestamp, run_dir, variants=variants)
     systems = [system for system in (*SYSTEM_IDS, *VARIANT_IDS) if any(system in line["rankings"] for line in measured)]

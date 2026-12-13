@@ -155,6 +155,11 @@ def _shuffled(seed: int, purpose: str, query_id: str, items: Sequence[str]) -> l
     return [items[int(i)] for i in rng.permutation(len(items))]
 
 
+def variant_vector_key(kind: str, variant: str) -> str:
+    """The ``progress.jsonl`` vector key of a variant: ``caption__a-large``, ``image__b-dinov2`` (DESIGN.md §10.4)."""
+    return f"{kind}__{variant}"
+
+
 def pipeline_order(seed: int, query_id: str, variants: Sequence[str]) -> list[str]:
     """Pipeline IDs in execution order for one query (DESIGN.md §5.1).
 
@@ -402,7 +407,7 @@ class CaptionPipeline:
         """The ``a-large`` variant: its own VLM call, caption embedding and text search, no rerank (DESIGN.md §5.1)."""
         variant = "a-large"
         return cls(
-            pipeline_id=variant, system=variant, field_prefix=variant_prefix(variant), vector_key=f"caption__{variant}",
+            pipeline_id=variant, system=variant, field_prefix=variant_prefix(variant), vector_key=variant_vector_key("caption", variant),
             captioner=captioner, embedder=embedder, searcher=searcher, seed=seed, top_k=top_k, clock=clock,
         )  # fmt: skip
 
@@ -573,7 +578,7 @@ class ImagePipeline:
         report = self._embedder.last_report()
         calls = [StageCall(self._id, "B+C" if main else self._id, "embed_image", report)]
         view = view_of(report)
-        vector_key = "image" if main else f"image__{self._id}"
+        vector_key = "image" if main else variant_vector_key("image", self._id)
         systems = ("B", "C") if main else (self._id,)
         rankings: dict[str, list[ScoredDoc]] = {system: [] for system in systems}
         fields = self._empty_fields(main)

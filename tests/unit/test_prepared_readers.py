@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from benchmark.common.models import CatalogImage, sha512_hex
-from benchmark.config import ConfigError, load_config
+from benchmark.config import Config, ConfigError, load_config
 from benchmark.datasets.prepared import (
     GALLERIES,
     SMALL_MVR,
     SMALL_SPIN,
     PreparedDataError,
     check_doc_caps,
+    check_rerank_guard,
     load_query_image,
     read_catalog_images,
     read_prepare_meta,
@@ -185,3 +188,47 @@ def test_check_doc_caps_compares_both_caps_with_the_config() -> None:
             check_doc_caps(stale, config)
     with pytest.raises(ConfigError, match="prepare_meta.json has no integer settings.doc_char_cap"):
         check_doc_caps({"settings": {}}, config)
+
+
+# --- the rerank guard ------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def config() -> Config:
+    return load_config(Path(__file__).resolve().parents[2] / "config.yaml")
+
+
+def guard_config(config: Config, **rerank: Any) -> Config:
+    return dataclasses.replace(config, models=dataclasses.replace(config.models, rerank=dataclasses.replace(config.models.rerank, **rerank)))
+
+
+def meta_for(config: Config, max_bytes: int = 400, **settings: int) -> dict[str, Any]:
+    caps = {"doc_char_cap": config.dataset.doc_char_cap, "doc_byte_cap": config.dataset.doc_byte_cap, **settings}
+    return {"settings": caps, "max_doc_text_bytes": max_bytes}
+
+
+def test_guard_passes_when_the_longest_document_and_query_budget_fit(config: Config) -> None:
+    limit = config.models.rerank.max_tokens_per_doc
+    check_rerank_guard(meta_for(config, limit), config)  # budget 0: exactly the limit fits
+    check_rerank_guard(meta_for(config, limit - 100), guard_config(config, query_budget_tokens=100))
+
+
+def test_guard_refuses_documents_plus_query_budget_over_the_limit(config: Config) -> None:
+    limit = config.models.rerank.max_tokens_per_doc
+    with pytest.raises(ConfigError, match="max_tokens_per_doc"):
+        check_rerank_guard(meta_for(config, limit + 1), config)
+    with pytest.raises(ConfigError, match="query_budget_tokens"):
+        check_rerank_guard(meta_for(config, limit - 99), guard_config(config, query_budget_tokens=100))
+
+
+@pytest.mark.parametrize("setting", ["doc_char_cap", "doc_byte_cap"])
+def test_guard_refuses_caps_that_differ_from_the_config(config: Config, setting: str) -> None:
+    other = {setting: getattr(config.dataset, setting) + 1}
+    with pytest.raises(ConfigError, match=setting):
+        check_rerank_guard(meta_for(config, **other), config)
+
+
+@pytest.mark.parametrize("meta", [{}, {"max_doc_text_bytes": 1}, {"settings": {}, "max_doc_text_bytes": 1}])
+def test_guard_refuses_a_meta_without_the_recorded_values(config: Config, meta: dict[str, Any]) -> None:
+    with pytest.raises(ConfigError, match="prepare_meta.json"):
+        check_rerank_guard(meta, config)
