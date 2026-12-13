@@ -97,8 +97,7 @@ REASON_NO_QUERY_LISTING = "no_query_listing"
 #: Reason of a ``group`` row for a group dropped from the spin set (DESIGN.md §3.4, §3.7); distinct from the MVR
 #: set's, so a group dropped from both sets is counted once per set.
 REASON_NO_SPIN_QUERY = "no_spin_query"
-#: Reason of a ``spin_frame`` row for a frame the leakage check rejected (DESIGN.md §3.4): the label is ours, the
-#: design names none.
+#: Reason of a ``spin_frame`` row for a frame the leakage check rejected (DESIGN.md §3.4, §3.7).
 REASON_PHASH_MATCH = "phash_match"
 #: Roles of a query (DESIGN.md §3.3, §3.7) and the galleries a product can belong to besides ``full`` (§3.2).
 ROLE_MEASURED, ROLE_WARMUP, ROLE_SMOKE = "measured", "warmup", "smoke"
@@ -458,15 +457,18 @@ def build_spin_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, conf
     for listing in spin_listings:
         products_of.setdefault(group_of[listing.product_id], []).append(listing.product_id)
     blocked = spin_ids_in_two_mvr_groups(spin_listings, mvr.image_group)
-    fetched = fetched_spin_slice(spin_walk(config.seed, products_of, mvr.validation_groups), spin)
+    walk = spin_walk(config.seed, products_of, mvr.validation_groups)
+    fetched = fetched_spin_slice(walk, spin)
     spin_index = read_spin_index(raw_dir / SPIN_SOURCE_FILES["spins.csv.gz"])
     manifest = read_manifest(raw_dir / SOURCE_FILES["fetch_manifest.csv"])
     leakage = _LeakageCheck(gallery, spin.phash_max_distance)
     exclusions: set[Exclusion] = set()
     picked: dict[str, tuple[str, SpinFrame]] = {}
+    walked = 0
     for group in fetched:
         if len(picked) == spin.max_queries:
             break
+        walked += 1
         eligible = [product for product in products_of[group] if gallery.listings[product].spin_id not in blocked]
         found = None
         for product_id in spin_product_order(config.seed, group, eligible):
@@ -491,7 +493,12 @@ def build_spin_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, conf
         else:
             picked[group] = found
     exhausted = len(picked) < spin.max_queries
-    if exhausted:
+    if exhausted and len(fetched) == len(walk):
+        logger.warning(
+            "spin set: the candidate spin groups ran out after %d groups with %d of %d queries (DESIGN.md §3.4)",
+            len(fetched), len(picked), spin.max_queries,
+        )  # fmt: skip
+    elif exhausted:
         logger.warning(
             "spin set: the fetched slice of %d groups ended with %d of %d queries; raise dataset.spin.fetch_oversample "
             "and run bench data fetch again for more (DESIGN.md §3.4)",
@@ -511,7 +518,7 @@ def build_spin_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, conf
                       width, height, len(data), hashlib.sha512(data).hexdigest())
         )  # fmt: skip
     _remove_unlisted(prepared_dir / "queries" / SPIN_QUERY_SET, {f"{query.query_id}.jpg" for query in queries})
-    logger.info("spin queries: %d of %d groups walked (slice of %d), %d rejected frames", len(queries), len(fetched), len(fetched),
+    logger.info("spin queries: %d from %d groups walked (slice of %d), %d rejected frames", len(queries), walked, len(fetched),
                 sum(e.entity == "spin_frame" for e in exclusions))  # fmt: skip
     return SpinQueries(
         queries=tuple(queries),

@@ -14,6 +14,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+import imagehash
 import numpy as np
 import pytest
 from PIL import Image
@@ -29,6 +30,7 @@ from benchmark.datasets.abo import (
     spin_product_order,
     spin_walk,
 )
+from benchmark.datasets.images import normalise_to_rgb
 from benchmark.datasets.prepare import PrepareError, run_prepare
 from tests.unit.datasets.prepare_raw import (
     Raw,
@@ -225,12 +227,27 @@ def test_a_13_group_slice_with_5_failures_gives_8_queries_a_warning_and_reads_no
     assert len(rows) == 8
     assert {r["group_id"] for r in rows} == set(in_slice) - failing
     assert meta["spin"] == {"queries": 8, "fetched_slice_exhausted": True, "yaw_method": "metadata"}
-    assert any("fetch_oversample" in record.getMessage() for record in caplog.records if record.levelno == logging.WARNING)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "fetch_oversample" in warnings[0] and "ran out" not in warnings[0]
     outside_sequences = {sid(number) for number, item in enumerate(items) if groups[item] in outside}
     assert not [path for path in opened if any(f"/{spin}/" in path for spin in outside_sequences)]
     assert {e[1] for e in exclusions_of(config) if e[0] == "group"} == failing
     fetched = {obj.dest for obj in select_candidates_for_fetch(raw.root, config).spin_frames}
     assert {r["source_path"] for r in rows} <= fetched
+
+
+def test_when_the_candidate_groups_run_out_before_the_slice_ends_the_warning_does_not_suggest_a_larger_oversample(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = spin_config(tmp_path, 5, oversample=2.0)  # a slice of 10 over 3 candidate groups
+    raw = Raw(tmp_path / "data" / "raw")
+    for number in range(3):
+        add_spin(raw, f"S{number}", sid(number))
+    with caplog.at_level(logging.WARNING):
+        meta = run(raw, config)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "ran out" in warnings[0] and "fetch_oversample" not in warnings[0]
+    assert meta["spin"]["queries"] == 3
 
 
 def test_a_slice_that_gives_max_queries_is_not_exhausted_and_does_not_warn(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -394,17 +411,68 @@ def test_absent_and_invalid_frames_are_handled_like_a_phash_rejection(tmp_path: 
     }
 
 
-def test_a_frame_with_alpha_is_composited_onto_white_before_the_hash(tmp_path: Path) -> None:
+def phash_of(data: bytes, *, normalise: bool) -> Any:
+    with Image.open(io.BytesIO(data)) as image:
+        image.load()
+        return imagehash.phash(normalise_to_rgb(image) if normalise else image.convert("RGB"), hash_size=8, highfreq_factor=4)
+
+
+def run_with_every_window_frame(tmp_path: Path, catalog: bytes, frame: bytes) -> tuple[Config, Raw]:
+    """One spin product whose catalog image is ``catalog`` and whose every in-window frame is ``frame``."""
     config = spin_config(tmp_path, 3)
     raw = Raw(tmp_path / "data" / "raw")
-    buffer = io.BytesIO()
-    Image.new("RGBA", BIG, (0, 0, 0, 0)).save(buffer, format="PNG")  # fully transparent: white once composited
-    white = io.BytesIO()
-    Image.new("RGB", SMALL, (255, 255, 255)).save(white, format="JPEG")
-    add_spin(raw, "S0", sid(0), **{f"f{f.frame_index}": buffer.getvalue() for f in window_frames(sid(0))})
-    raw.add_small("img-S0", white.getvalue())  # a white catalog image: the transparent frames are copies of it
+    add_spin(raw, "S0", sid(0), **{f"f{f.frame_index}": frame for f in window_frames(sid(0))})
+    raw.add_small("img-S0", catalog)
     run(raw, config)
+    return config, raw
+
+
+def test_a_transparent_frame_is_composited_onto_white_before_the_hash(tmp_path: Path) -> None:
+    patch = Image.open(io.BytesIO(pattern(3, (32, 48)))).convert("RGB")
+    frame = Image.new("RGBA", BIG, (0, 0, 0, 0))  # transparent: black once converted without compositing
+    frame.paste(patch, (48, 24))
+    frame_png = io.BytesIO()
+    frame.save(frame_png, format="PNG")
+    catalog = Image.new("RGB", SMALL, (255, 255, 255))  # the same patch at half size, on white
+    catalog.paste(patch.resize((16, 24)), (24, 12))
+    catalog_jpeg = io.BytesIO()
+    catalog.save(catalog_jpeg, format="JPEG", quality=95)
+    close = phash_of(frame_png.getvalue(), normalise=True) - phash_of(catalog_jpeg.getvalue(), normalise=True)
+    far = phash_of(frame_png.getvalue(), normalise=False) - phash_of(catalog_jpeg.getvalue(), normalise=False)
+    assert close <= 8 < far  # the fixture separates compositing from a plain convert
+    config, _ = run_with_every_window_frame(tmp_path, catalog_jpeg.getvalue(), frame_png.getvalue())
     assert spin_queries(config) == []
+    assert {e[2] for e in exclusions_of(config) if e[0] == "spin_frame"} == {"phash_match"}
+
+
+@pytest.mark.parametrize(("orientation", "undo"), [(3, Image.Transpose.ROTATE_180), (6, Image.Transpose.ROTATE_90), (8, Image.Transpose.ROTATE_270)])
+def test_a_frame_stored_rotated_with_an_exif_orientation_is_hashed_upright(
+    tmp_path: Path, orientation: int, undo: Image.Transpose
+) -> None:
+    upright = Image.open(io.BytesIO(pattern(4, BIG))).convert("RGB")
+    exif = Image.Exif()
+    exif[274] = orientation
+    stored = io.BytesIO()
+    upright.transpose(undo).save(stored, format="JPEG", quality=95, exif=exif)  # displays as ``upright``
+    catalog = pattern(4, SMALL)
+    close = phash_of(stored.getvalue(), normalise=True) - phash_of(catalog, normalise=True)
+    far = phash_of(stored.getvalue(), normalise=False) - phash_of(catalog, normalise=False)
+    assert close <= 8 < far
+    config, _ = run_with_every_window_frame(tmp_path, catalog, stored.getvalue())
+    assert spin_queries(config) == []
+
+
+def test_the_threshold_is_inclusive_and_the_hash_is_the_documented_phash(tmp_path: Path) -> None:
+    frame, catalog = pattern(5, BIG), pattern(0, SMALL)
+    distance = int(phash_of(frame, normalise=True) - phash_of(catalog, normalise=True))
+    assert distance > 8  # an unrelated frame under the default threshold
+    for threshold, kept in ((distance, 0), (distance - 1, 1)):
+        root = tmp_path / str(threshold)
+        config = make_config(root, spin={"max_queries": 3, "phash_max_distance": threshold})
+        raw = Raw(root / "data" / "raw")
+        add_spin(raw, "S0", sid(0), **{f"f{f.frame_index}": frame for f in window_frames(sid(0))})
+        run(raw, config)
+        assert len(spin_queries(config)) == kept, threshold
 
 
 # --- fetch manifest -------------------------------------------------------------------------------

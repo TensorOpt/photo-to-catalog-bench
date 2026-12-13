@@ -8,6 +8,7 @@ import gzip
 import math
 from pathlib import Path
 
+from benchmark.common.determinism import derive_rng
 from benchmark.config import SpinConfig, load_config
 from benchmark.datasets import abo
 from benchmark.datasets.abo import (
@@ -115,6 +116,15 @@ def test_the_product_and_frame_orders_are_seeded_permutations_independent_of_inp
     assert shuffled == spin_frame_order(3, "P1@d", frames)
     assert shuffled != frames  # 19 frames: the identity order is (practically) impossible
     assert spin_product_order(3, "G1", []) == [] and spin_frame_order(3, "P", []) == []
+
+
+def test_the_spin_orders_draw_from_their_documented_labels() -> None:
+    products = [f"P{n:02d}@d" for n in range(30)]
+    expected = derive_rng(5, "spin_product_order", "G1").permutation(30)
+    assert spin_product_order(5, "G1", products) == [products[int(i)] for i in expected]
+    frames = sequence("s", 72)[:30]
+    expected = derive_rng(5, "spin_frame_order", "P1@d").permutation(30)
+    assert spin_frame_order(5, "P1@d", frames) == [frames[int(i)] for i in expected]
 
 
 def test_every_seeded_pick_has_its_own_purpose_label() -> None:
