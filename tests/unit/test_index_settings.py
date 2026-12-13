@@ -137,12 +137,12 @@ def test_text_rows_are_the_gallery_products_sorted_by_product_id(tmp_path: Path)
     assert full.load_inputs(full.rows[:2]) == ["document 0", "document 1"]
 
 
-def test_image_rows_are_sorted_by_product_then_image_and_filtered_by_resolution(tmp_path: Path) -> None:
+def test_image_rows_are_sorted_by_image_then_product_and_filtered_by_resolution(tmp_path: Path) -> None:
     prepared = build_prepared(tmp_path, n_products=6, original=True)
     small = read_gallery_rows(prepared, index="image", gallery="small-mvr", resolution="small")
     assert [(row.product_id, row.entry_id) for row in small.rows] == [
         (product_id(i), f"img{i}{suffix}") for i in range(4) for suffix in ("a", "b")
-    ]
+    ]  # sorted by image_id, which here also orders the products
     assert small.rows[0].source == "catalog_small/img0a.jpg"
     original = read_gallery_rows(prepared, index="image", gallery="small-mvr", resolution="original")
     assert original.rows[0].source == "catalog_512/img0a.jpg"
@@ -153,7 +153,7 @@ def test_an_image_shared_by_two_products_is_two_rows_with_one_content(tmp_path: 
     prepared = build_prepared(tmp_path, n_products=3, shared_image=True)
     gallery = read_gallery_rows(prepared, index="image", gallery="full", resolution="small")
     shared = [row for row in gallery.rows if row.entry_id == "img0a"]
-    assert [row.product_id for row in shared] == [product_id(0), product_id(1)]
+    assert [row.product_id for row in shared] == [product_id(0), product_id(1)]  # then by product_id
     assert shared[0].content_id == shared[1].content_id
 
 

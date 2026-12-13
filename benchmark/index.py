@@ -214,7 +214,7 @@ def read_gallery_rows(prepared_dir: Path, *, index: str, gallery: str, resolutio
     """The rows of the ``index`` of ``gallery`` from ``data/prepared/``, sorted as the contract says.
 
     Text index: one row per gallery product, sorted by ``product_id``. Image index: one row per catalog image of
-    a gallery product at ``resolution``, sorted by ``product_id`` then ``image_id``. ``PreparedDataError`` when the
+    a gallery product at ``resolution``, sorted by ``image_id`` then ``product_id``. ``PreparedDataError`` when the
     gallery is empty or a gallery product has no catalog image at ``resolution``.
     """
     _check_kind(index, gallery)
@@ -254,7 +254,7 @@ def read_gallery_rows(prepared_dir: Path, *, index: str, gallery: str, resolutio
                     f"{len(missing)} products of gallery {gallery!r} have no catalog image at resolution "
                     f"{resolution!r} (first: {', '.join(missing[:3])}): prepare the gallery at that resolution"
                 )
-            images.sort(key=lambda image: (image.product_id, image.image_id))
+            images.sort(key=lambda image: (image.image_id, image.product_id))  # B's row order (DESIGN.md §4.4)
             image_rows = tuple(IndexRow(image.image_id, image.product_id, image.sha512, image.path) for image in images)
 
             def load_images(rows: Sequence[IndexRow]) -> list[Any]:

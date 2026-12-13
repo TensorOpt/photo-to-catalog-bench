@@ -1,7 +1,7 @@
 """Exact FAISS search with a deterministic cut-off, and system B's image-to-product search (DESIGN.md §4.1, §4.4).
 
 Operates on an in-memory ``faiss.IndexFlatIP`` of client-side L2-normalised vectors plus an id map
-(row number to entry ID). Building and loading indexes is not done here.
+(row number to entry ID; for B an entry is an image row, and a shared image has one row per product). Building and loading indexes is not done here.
 """
 
 from __future__ import annotations
@@ -156,18 +156,25 @@ class ImageProductSearcher(Searcher):
         initial_k: int,
         overfetch: int,
     ) -> None:
-        """``product_ids[row]`` is the product owning image row ``row``; both align to the index rows."""
+        """``image_ids[row]`` and ``product_ids[row]`` name the image and the product of index row ``row``.
+
+        An image shared by several products has one row per product (DESIGN.md §4.4, §4.8), so ``image_id`` may
+        repeat; the ``(image_id, product_id)`` pairs must be unique. ``k``, ``ntotal`` and ``n_images_kept`` count rows.
+        """
         _check_ids("image_ids", image_ids, index)
         _check_ids("product_ids", product_ids, index)
         if initial_k < 1 or overfetch < 1:
             raise ValueError(
                 f"initial_k and overfetch must be at least 1, got {initial_k}, {overfetch}."
             )
-        if len(set(image_ids)) != len(image_ids):
-            raise ValueError("image_ids contains duplicate image IDs.")
+        # The row's ranking ID joins image and product, so the generic cut-off sorts rows by score, then image_id,
+        # then product_id (NUL sorts before every other character: "a" < "ab" also as "a\0p" < "ab\0p").
+        row_keys = [f"{image}\0{product}" for image, product in zip(image_ids, product_ids, strict=True)]
+        if len(set(row_keys)) != len(row_keys):
+            raise ValueError("image_ids and product_ids contain a duplicate (image_id, product_id) pair.")
         self._index = index
-        self._image_ids = image_ids
-        self._product_of_image = dict(zip(image_ids, product_ids, strict=True))
+        self._row_keys = row_keys
+        self._product_of_row_key = dict(zip(row_keys, product_ids, strict=True))
         self._initial_k = initial_k
         self._overfetch = overfetch
 
@@ -186,7 +193,7 @@ class ImageProductSearcher(Searcher):
         while True:
             images = fetch_ranked(
                 self._index,
-                self._image_ids,
+                self._row_keys,
                 query_vector,
                 nominal_k,
                 self._overfetch,
@@ -195,7 +202,7 @@ class ImageProductSearcher(Searcher):
             # Images arrive best-first, so the first image seen for a product is its max score.
             best_per_product: dict[str, float] = {}
             for image in images:
-                best_per_product.setdefault(self._product_of_image[image.doc_id], image.score)
+                best_per_product.setdefault(self._product_of_row_key[image.doc_id], image.score)
             if len(best_per_product) >= top_k or len(images) == ntotal or nominal_k == ntotal:
                 break
             nominal_k = min(nominal_k * 2, ntotal)

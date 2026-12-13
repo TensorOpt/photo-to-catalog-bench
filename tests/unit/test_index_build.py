@@ -514,11 +514,25 @@ def test_an_image_index_embeds_the_catalog_files_once_per_content_and_prices_ima
     assert meta["preprocess"] == {"mode": "none"} and meta["resolution"] == "small" and meta["doc_char_cap"] is None
     assert plan.settings.index_id.startswith("image-full-small-embed-v5.0-pro-")
     loaded = load_index(plan.directory, plan.settings)
-    assert loaded.entry_ids == ["img0a", "img0b", "img0a", "img1a", "img1b", "img2a", "img2b"]
-    assert loaded.product_ids == [product_id(0)] * 2 + [product_id(1)] * 3 + [product_id(2)] * 2
+    # rows sort by (image_id, product_id), B's tie-break order: the shared image's two rows are adjacent
+    assert loaded.entry_ids == ["img0a", "img0a", "img0b", "img1a", "img1b", "img2a", "img2b"]
+    assert loaded.product_ids == [product_id(0), product_id(1), product_id(0), product_id(1), product_id(1), product_id(2), product_id(2)]
     assert {line["namespace"] for line in read_lines(plan.directory / BUILD_LOG_NAME)} == {"embed_image/embed-v5.0-pro"}
     vectors = loaded.index.reconstruct_n(0, 7)
-    assert np.allclose(vectors[0], vectors[2], rtol=0.0, atol=ABS_TOL)  # img0a under product 0 and product 1
+    assert np.allclose(vectors[0], vectors[1], rtol=0.0, atol=ABS_TOL)  # img0a under product 0 and product 1
+
+
+def test_a_rebuild_with_a_shared_image_gives_an_identical_map(tmp_path: Path) -> None:
+    plan = make_plan(tmp_path, index="image", n_products=3, shared_image=True)
+    maps = []
+    for name in ("first", "second"):
+        with closing(DiskCache(tmp_path / f"{name}.sqlite")) as store:
+            embedder, _ = image_embedder(store)
+            build_index(plan, embedder, confirm_cost=True, clock=FakeClock())
+        maps.append((plan.directory / INDEX_MAP_NAME).read_bytes())
+        for path in plan.directory.iterdir():
+            path.unlink()
+    assert maps[0] == maps[1] and b"img0a,P000@amazon.com" in maps[0] and b"img0a,P001@amazon.com" in maps[0]
 
 
 def test_the_probe_estimate_of_an_image_index_uses_the_image_price(tmp_path: Path, cache: DiskCache) -> None:

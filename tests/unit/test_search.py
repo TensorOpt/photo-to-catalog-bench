@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator, Sequence
 from typing import Any, cast
 
@@ -351,11 +352,41 @@ def test_image_product_searcher_validates_alignment_and_settings() -> None:
         searcher.search(QUERY, top_k=0)
 
 
-def test_image_product_searcher_rejects_duplicate_image_ids() -> None:
+def test_image_product_searcher_rejects_a_duplicate_image_product_pair() -> None:
     with pytest.raises(ValueError, match="duplicate"):
-        ImageProductSearcher(
-            _index(_unit([0.1, 0.2])), ["a", "a"], ["p", "q"], initial_k=10, overfetch=4
-        )
+        ImageProductSearcher(_index(_unit([0.1, 0.2])), ["a", "a"], ["p", "p"], initial_k=10, overfetch=4)
+
+
+def test_a_shared_image_returns_both_products_with_the_same_score() -> None:
+    # image "s" is on products pB and pA (two rows, one vector); image "x" belongs to pC.
+    angles = [0.1, 0.1, 0.5]
+    searcher = _b_searcher(angles, ["pB", "pA", "pC"], image_ids=["s", "s", "x"], initial_k=10, overfetch=4)
+    result = searcher.search_with_stats(QUERY, top_k=3)
+    assert [d.doc_id for d in result.docs] == ["pA", "pB", "pC"]  # tied products sort by product_id
+    assert math.isclose(result.docs[0].score, result.docs[1].score, abs_tol=1e-6)
+    assert result.n_images_kept == 3  # rows are counted: the shared image counts twice
+
+
+def _row_order(searcher: ImageProductSearcher, index_angles: Sequence[float]) -> list[tuple[str, str]]:
+    """The (image_id, product_id) rows in the order B's cut-off ranks them."""
+    ranked = fetch_ranked(
+        _index(_unit(index_angles)), searcher._row_keys, QUERY, len(index_angles), 1, keep_tie_group=True
+    )
+    return [tuple(doc.doc_id.split("\0")) for doc in ranked]  # type: ignore[misc]
+
+
+def test_tied_rows_sort_by_image_id_then_product_id() -> None:
+    angles = [0.2, 0.2, 0.2, 0.2]
+    searcher = _b_searcher(angles, ["p2", "p1", "p3", "p0"], image_ids=["b", "b", "a", "c"], initial_k=2, overfetch=1)
+    assert _row_order(searcher, angles) == [("a", "p3"), ("b", "p1"), ("b", "p2"), ("c", "p0")]
+    # the products of a tie group still sort by product_id
+    assert [d.doc_id for d in searcher.search(QUERY, top_k=4)] == ["p0", "p1", "p2", "p3"]
+
+
+def test_image_ids_that_prefix_each_other_sort_like_tuples() -> None:
+    angles = [0.2, 0.2]
+    searcher = _b_searcher(angles, ["pz", "pa"], image_ids=["a", "ab"], initial_k=2, overfetch=1)
+    assert _row_order(searcher, angles) == [("a", "pz"), ("ab", "pa")]  # "a" < "ab", though "pz" > "pa"
 
 
 # --- client-side L2 normalisation of catalog vectors (DESIGN.md §4.1) ---------------------------------
