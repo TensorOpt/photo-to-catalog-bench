@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.24, ready for implementation after the section 2 checks
+Status: design v2.8.25, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.25
+
+- `Captioner.caption()` returns a `Caption` result (text, `truncated`, `refused`, the raw stop reason, input, output and image tokens, and the `CallRecord`); a refusal is a result, not an exception, while `empty_output`, HTTP failures and `invalid_response` raise `ProviderError`. An unknown or missing stop reason is `invalid_response` (5.6, 10.3).
 
 ### Changes in v2.8.24
 
@@ -666,6 +670,7 @@ Columns appear in this order: shared fields, caption pipeline, image pipeline, t
   A provider without both mappings cannot be pinned. Text that only sounds like a refusal ("I can't identify this product") is not detected; it is embedded like any caption and normally ends as a miss. A caption cut off by `max_tokens` with visible text is not a refusal: it is used as is and flagged `a_caption_truncated`.
 
   **An empty caption is never sent to embedding**, whatever the stop reason (the embedding API rejects empty input). If the provider signalled a refusal or stopped normally, it is a refusal (`a_refused = true`). If it stopped at `max_tokens` with no visible text, typical of a reasoning model that spent its budget on hidden reasoning, it is the error `empty_output` (not retried: the same settings give the same result). A smoke run stops right after the first query with `empty_output`, materialises what it has, exits with a non-zero status, and asks for the VLM settings to be fixed (section 2 item 9).
+- **How the connector reports it.** `Captioner.caption()` returns a `Caption` result: the caption text, `truncated`, `refused`, the raw stop reason, input, output and image tokens, and the call's `CallRecord`. A refusal is such a result (with `refused = true`), never an exception, and the caching decorator never stores it; `empty_output`, HTTP failures and `invalid_response` raise `ProviderError` with their error code. A stop reason outside the connector's fixed mapping, or a missing one, is `invalid_response`.
 - **Refusals are not retried** (temperature 0 would return the same answer). Record `a_refused = true` and the raw provider reason in `calls_{ts}.jsonl`; A and A+R return no result for that query, which counts as a miss. Report the count and list these query IDs in the appendix.
 - **Open-weight variant errors** (for example GPU out of memory) abort the run; they indicate a setup problem.
 - **Failure limit.** If more than `max_failure_rate` (2%) of measured queries fail or are refused for any **main** system (A, A+R, B, C; variant failure rates are reported but do not trigger the limit), `bench run` still finishes the pass and materialises every artifact (5.7), so paid results are never left only in `progress.jsonl`; it then logs the rates per system and exits with a non-zero status. `bench analyze` refuses such a run unless `--allow-high-failure-rate` is given; the flag is recorded in `analysis_{ts}.json` and stated in the report.
