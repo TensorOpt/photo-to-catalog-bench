@@ -237,10 +237,11 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - `ListObjectsV2` paging (`IsTruncated`, `NextContinuationToken`), listings saved under `data/raw/s3_listings/`.
 - Streamed downloads to `.part`, size check against the listing, `Range` resume with the 206/200/416 rules, skip of complete files, `http.fetch_workers` parallel workers each with its own client.
 - Archive extraction with `.extracted` markers.
+- Render member index of `archives/abo-benchmark-material.tar` by a parallel, resynchronised tar header walk (`http.fetch_workers` segments, valid-header resync, segment-boundary check, resumable progress files), then one `Range` read per selected render into `data/raw/renders/` (§3.1, v2.8.22).
 - `select_candidates_for_fetch()` in `benchmark/datasets/abo.py` (renders per candidate listing, oversampled spin groups excluding validation-split groups, originals only for galleries set to `original`); `--allow-large-fetch` for `full` at `original`.
 - `data/raw/fetch_manifest.csv` with `ok` and `absent` rows, merged on re-run.
 
-**Acceptance criteria.** The fetch tests of §9.4: selection needs only metadata, listings and small images; originals only for candidate groups; a 2,500-key listing is read across three pages; an interrupted download leaves only a `.part` file and resumes; a short stream is retried with `Range`; spin frames only for the oversampled selection. No test touches the network.
+**Acceptance criteria.** The fetch tests of §9.4: selection needs only metadata, listings and small images; originals only for candidate groups; a 2,500-key listing is read across three pages; an interrupted download leaves only a `.part` file and resumes; a short stream is retried with `Range`; spin frames only for the oversampled selection. Render index (against a local tar served by a stub server): resync finds the first valid header after an arbitrary offset; adjacent segments meet at the same header; a false header inside file data or a pax/GNU record is an error; an interrupted walk resumes; a selected render is fetched by its byte range and a render missing from the index is `absent`. No test touches the network.
 
 ### M2.T3: `bench data prepare`: gallery, documents, catalog images (TO-228)
 
