@@ -1,0 +1,45 @@
+"""``bench data prepare`` command line (DESIGN.md §9.3)."""
+
+from __future__ import annotations
+
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from benchmark.config import Config, ConfigError
+from benchmark.datasets.prepare import PrepareError
+from scripts import data_prepare
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(autouse=True)
+def _no_log_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOG_TO_FILE", "0")
+
+
+def test_the_hatch_eval_script_is_listed() -> None:
+    scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["hatch"]["envs"]["eval"]["scripts"]
+    assert scripts["data-prepare"] == "python -m scripts.data_prepare {args}"
+
+
+def test_main_runs_prepare_with_the_loaded_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    configs: list[Config] = []
+    monkeypatch.setattr(data_prepare, "run_prepare", lambda config: configs.append(config) or {})
+    assert data_prepare.main(["--config", str(ROOT / "config.yaml")]) == 0
+    assert len(configs) == 1 and configs[0].seed == 20261212
+
+
+@pytest.mark.parametrize(("error", "code"), [(ConfigError("bad"), 2), (PrepareError("fetch first"), 1)])
+def test_main_maps_failures_to_exit_codes(monkeypatch: pytest.MonkeyPatch, error: Exception, code: int) -> None:
+    def failing(*_args: Any, **_kwargs: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(data_prepare, "run_prepare", failing)
+    assert data_prepare.main(["--config", str(ROOT / "config.yaml")]) == code
+
+
+def test_main_reports_an_unreadable_config(tmp_path: Path) -> None:
+    assert data_prepare.main(["--config", str(tmp_path / "missing.yaml")]) == 2

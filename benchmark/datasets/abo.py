@@ -20,7 +20,7 @@ import lzma
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PIL import Image
@@ -41,6 +41,8 @@ SPIN_GROUP_ORDER_PURPOSE = "spin_group_order"
 DEGREES_PER_AZIMUTH_STEP = 5
 _RENDER_PATH = re.compile(r"(?:train|test)/(?P<model>[^/]+)/render/(?P<env>\d+)/render_(?P<view>\d+)\.jpg")
 _BARE_ENGLISH = "en"
+#: Listing fields the product document uses (DESIGN.md §3.2); ``product_type`` and ``model_number`` carry no tags.
+DOCUMENT_FIELDS = ("item_name", "brand", "product_type", "color", "material", "model_name", "model_number", "bullet_point")
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,9 @@ class Listing:
     image_ids: tuple[str, ...]  # main image first, then the other images, duplicates dropped
     model_id: str | None  # the ``3dmodel_id`` field
     spin_id: str | None
+    #: The raw values of the fields the product document is built from (``DOCUMENT_FIELDS``), as in the
+    #: listings file; only prepare reads them, so they do not take part in equality.
+    raw_fields: Mapping[str, object] = field(default_factory=dict, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -149,6 +154,19 @@ def english_tag(tags: Iterable[str], preference: Sequence[str]) -> str | None:
     return _BARE_ENGLISH if _BARE_ENGLISH in present else None
 
 
+def english_values(entries: Sequence[Mapping[str, str]], preference: Sequence[str]) -> tuple[str | None, tuple[str, ...]]:
+    """The winning English tag of a tagged field and its values (DESIGN.md §3.2).
+
+    ``entries`` are the ``{"language_tag", "value"}`` objects of the field. The values are those under
+    the winning tag, in source order, exact duplicates dropped; ``(None, ())`` when the field has no
+    English tag.
+    """
+    tag = english_tag((entry["language_tag"] for entry in entries), preference)
+    if tag is None:
+        return None, ()
+    return tag, tuple(dict.fromkeys(entry["value"] for entry in entries if entry["language_tag"] == tag))
+
+
 # --- metadata readers ------------------------------------------------------------------------
 
 
@@ -177,6 +195,7 @@ def _listing_from(row: Mapping[str, object], preference: Sequence[str]) -> Listi
         image_ids=tuple(dict.fromkeys(str(i) for i in images)),
         model_id=str(model) if model else None,
         spin_id=str(spin) if spin else None,
+        raw_fields={name: row[name] for name in DOCUMENT_FIELDS if name in row},
     )
 
 
@@ -352,7 +371,7 @@ def spin_group_order(seed: int, group_ids: Iterable[str]) -> list[str]:
 # --- the fetch selection (DESIGN.md §3.1) ----------------------------------------------------
 
 
-class _SmallImages:
+class SmallImages:
     """Validity of ``small`` images, decoded on first use and remembered."""
 
     def __init__(self, raw_dir: Path, paths: Mapping[str, str], min_side: int) -> None:
@@ -369,6 +388,10 @@ class _SmallImages:
 
     def path_of(self, image_id: str) -> str:
         return self._paths[image_id]
+
+    def file_of(self, image_id: str) -> Path:
+        """The file of a ``small`` image below ``data/raw/images/small/``."""
+        return self._root / self._paths[image_id]
 
     def valid_ids(self, listing: Listing) -> tuple[str, ...]:
         return tuple(image for image in listing.image_ids if self.is_valid(image))
@@ -396,7 +419,7 @@ def select_candidates_for_fetch(raw_dir: Path, config: Config) -> FetchSelection
     dataset, spin = config.dataset, config.dataset.spin
     mvr = read_mvr(raw_dir / "benchmarks" / "abo-mvr.csv.xz")
     listings = read_listings(raw_dir / "listings" / "metadata", dataset.english_tag_preference)
-    images = _SmallImages(raw_dir, read_image_index(raw_dir / "images" / "metadata" / "images.csv.gz"), dataset.min_image_side)
+    images = SmallImages(raw_dir, read_image_index(raw_dir / "images" / "metadata" / "images.csv.gz"), dataset.min_image_side)
     small_original = config.defaults.catalog_images.small == "original"
     full_original = config.defaults.catalog_images.full == "original"
 

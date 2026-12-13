@@ -24,7 +24,7 @@ photo-to-catalog-bench measures how well three ways of finding a catalog product
 
 Delete each line below once it stops being true, and this section when it is empty.
 
-- Implemented so far: config and prices loading, the SQLite cache and the `bench cache` commands, the HTTP client with the Cohere and VLM connectors, exact search, metrics, statistics, the CSV writers and `bench data fetch`. The other `bench` commands (`data prepare`, `verify`, `index`, `run`, `replay`, `analyze`, `report`) are not implemented. List each script under Commands when its task adds it.
+- Implemented so far: config and prices loading, the SQLite cache and the `bench cache` commands, the HTTP client with the Cohere and VLM connectors, exact search, metrics, statistics, the CSV writers, `bench data fetch` and the first part of `bench data prepare` (gallery, documents, catalog images: `products.jsonl`, `catalog_images.csv`, `exclusions.csv`, `prepare_meta.json`; relevance groups, queries and the spin set are still to come). The other `bench` commands (`verify`, `index`, `run`, `replay`, `analyze`, `report`) are not implemented. List each script under Commands when its task adds it.
 - Section 2 data checks (items 1 to 6) ran and are in `docs/data-notes.md`; MVR renders are only inside `archives/abo-benchmark-material.tar`, and the owner chose `Range` reads into it, with the mechanism (member index by a parallel resynchronised header walk) specified in `DESIGN.md` section 3.1. Items 7 to 10 (API checks) have not run. Pipeline code that depends on unconfirmed API facts waits until they pass (`DESIGN.md` section 2).
 
 ## Workflow
@@ -100,6 +100,7 @@ Requires Python 3.11 or later and hatch (`pipx install hatch`, or `pip install -
 - Type check: `hatch run dev:typecheck`
 - Pipeline: each logical command of `DESIGN.md` section 9.3 (`bench data fetch`, `bench data prepare`, `bench verify ...`, `bench index build`, `bench run`, `bench replay`, `bench analyze`, `bench report`, `bench cache ...`) is a module under `scripts/`, run as `hatch run eval:<script> [args]`. Run order is in section 9.5.
 - Data fetch (`DESIGN.md` section 3.1): `hatch run eval:data-fetch [--config config.yaml] [--allow-large-fetch]`. It downloads several GB from the public bucket into `data/raw/` and needs the owner's go-ahead (see Guardrails); it refuses the `full` gallery at `original` without `--allow-large-fetch`.
+- Data prepare (`DESIGN.md` sections 3.2, 3.6, 3.7): `hatch run eval:data-prepare [--config config.yaml]`. Reads `data/raw/`, writes `data/prepared/`; no network. Needs fetched data, so do not run it before the owner approves the fetch.
 - Cache commands (`DESIGN.md` section 5.9): `hatch run eval:cache-stats`, `hatch run eval:cache-purge --namespace <ns>` (deletes paid-for entries; see Guardrails) and `hatch run eval:cache-verify [--sample N]`. Each takes `--config` (default `config.yaml`) and reads `paths.cache_file`.
 
 API keys come from the environment: `COHERE_API_KEY` (embedding and rerank) and `VLM_API_KEY` (the pinned VLM).

@@ -11,6 +11,14 @@ One writer per artifact of a run directory, each naming its file with the run's 
 - :func:`write_latency_comparison_csv` -> ``latency_comparison_{ts}.csv``
 - :func:`write_run_config`            -> ``run_config_{ts}.json``
 
+and the prepared-data files of ``bench data prepare`` (DESIGN.md §3.7), which have no timestamp and are
+sorted as the contract says:
+
+- :func:`write_products_jsonl`        -> ``products.jsonl``
+- :func:`write_catalog_images_csv`    -> ``catalog_images.csv``
+- :func:`write_exclusions_csv`        -> ``exclusions.csv``
+- :func:`write_prepare_meta`          -> ``prepare_meta.json``
+
 Serialisation rules (byte-stable files, DESIGN.md §10.1):
 
 - CSVs are UTF-8, comma-separated, ``\\n`` line ends, header present, written with :mod:`csv`.
@@ -71,6 +79,16 @@ METRICS_HEADER: tuple[str, ...] = (
     "mrr@100",
     "first_relevant_rank",
     "n_results",
+)
+
+CATALOG_IMAGES_HEADER: tuple[str, ...] = (
+    "image_id", "product_id", "resolution", "path", "width", "height", "bytes", "sha512",
+)  # fmt: skip
+
+EXCLUSIONS_HEADER: tuple[str, ...] = ("entity", "id", "reason")
+
+PRODUCT_KEYS = frozenset(
+    {"product_id", "group_id", "small_galleries", "item_name", "product_type", "doc_text", "doc_capped", "lang_tags", "image_ids"}
 )
 
 _COMPARISON_STATS: tuple[str, ...] = (
@@ -469,3 +487,39 @@ def _redact_secrets(node: Any, *, secret: bool = False) -> Any:
     if secret and isinstance(node, str) and _ENV_PLACEHOLDER.match(node) is None:
         return REDACTED
     return node
+
+
+# --- prepared data (DESIGN.md §3.7) ------------------------------------------------------------
+
+
+def write_products_jsonl(products: Iterable[Mapping[str, Any]], output_dir: str | Path) -> Path:
+    """Write ``products.jsonl``: one canonical JSON line per gallery product, sorted by ``product_id``."""
+    lines: list[tuple[str, str]] = []
+    for product in products:
+        keys = set(product)
+        if keys != PRODUCT_KEYS:
+            raise ValueError(
+                f"product keys differ from the schema: missing {sorted(PRODUCT_KEYS - keys)}, "
+                f"unknown {sorted(keys - PRODUCT_KEYS)}"
+            )
+        lines.append((str(product["product_id"]), canonical_json(product) + "\n"))
+    lines.sort(key=lambda item: item[0])
+    return _write_atomic(output_dir, "products.jsonl", "".join(text for _, text in lines))
+
+
+def write_catalog_images_csv(rows: Iterable[Mapping[str, Any]], output_dir: str | Path) -> Path:
+    """Write ``catalog_images.csv`` sorted by ``product_id, image_id, resolution``."""
+    ordered = sorted(rows, key=lambda row: (row["product_id"], row["image_id"], row["resolution"]))
+    return _write_table(CATALOG_IMAGES_HEADER, ordered, "catalog_images.csv", output_dir)
+
+
+def write_exclusions_csv(rows: Iterable[Mapping[str, Any]], output_dir: str | Path) -> Path:
+    """Write ``exclusions.csv`` sorted by ``entity, id, reason``."""
+    ordered = sorted(rows, key=lambda row: (row["entity"], row["id"], row["reason"]))
+    return _write_table(EXCLUSIONS_HEADER, ordered, "exclusions.csv", output_dir)
+
+
+def write_prepare_meta(meta: Mapping[str, Any], output_dir: str | Path) -> Path:
+    """Write ``prepare_meta.json``: sorted keys, indented, no NaN, ending with a newline."""
+    text = json.dumps(meta, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    return _write_atomic(output_dir, "prepare_meta.json", text + "\n")

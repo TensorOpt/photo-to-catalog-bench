@@ -487,3 +487,59 @@ def test_run_config_nan_is_refused(tmp_path: Path, config: Config) -> None:
     with pytest.raises(ValueError):
         io_csv.write_run_config(config, TS, tmp_path, extra={"x": math.nan})
     assert list(tmp_path.iterdir()) == []
+
+
+# --- prepared data (DESIGN.md §3.7) ------------------------------------------------------------
+
+
+def _product(product_id: str) -> dict[str, Any]:
+    return {
+        "product_id": product_id, "group_id": "single-" + product_id, "small_galleries": [], "item_name": "Chair",
+        "product_type": None, "doc_text": "Chair.", "doc_capped": False, "lang_tags": {"item_name": "en_US"},
+        "image_ids": ["a"],
+    }  # fmt: skip
+
+
+def test_products_jsonl_is_sorted_canonical_lines(tmp_path: Path) -> None:
+    path = io_csv.write_products_jsonl([_product("B@x"), _product("A@x")], tmp_path)
+    lines = _read(path).splitlines()
+    assert [json.loads(line)["product_id"] for line in lines] == ["A@x", "B@x"]
+    assert lines[0] == json.dumps(json.loads(lines[0]), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def test_products_jsonl_rejects_a_row_that_differs_from_the_schema(tmp_path: Path) -> None:
+    row = _product("A@x")
+    del row["doc_text"]
+    with pytest.raises(ValueError, match="doc_text"):
+        io_csv.write_products_jsonl([row], tmp_path)
+
+
+def test_catalog_images_csv_is_sorted_by_product_image_resolution(tmp_path: Path) -> None:
+    def row(product: str, image: str, resolution: str) -> dict[str, Any]:
+        return {"image_id": image, "product_id": product, "resolution": resolution, "path": "p", "width": 1,
+                "height": 2, "bytes": 3, "sha512": "ff"}  # fmt: skip
+
+    rows = [row("B", "a", "small"), row("A", "b", "small"), row("A", "a", "small"), row("A", "a", "original")]
+    path = io_csv.write_catalog_images_csv(rows, tmp_path)
+    parsed = list(csv.DictReader(_read(path).splitlines()))
+    assert [(r["product_id"], r["image_id"], r["resolution"]) for r in parsed] == [
+        ("A", "a", "original"), ("A", "a", "small"), ("A", "b", "small"), ("B", "a", "small"),
+    ]  # fmt: skip
+    assert _read(path).splitlines()[0] == "image_id,product_id,resolution,path,width,height,bytes,sha512"
+
+
+def test_exclusions_csv_is_sorted_by_entity_id_reason(tmp_path: Path) -> None:
+    rows = [
+        {"entity": "product", "id": "B", "reason": "x"}, {"entity": "image", "id": "z", "reason": "invalid"},
+        {"entity": "product", "id": "A", "reason": "y"}, {"entity": "product", "id": "A", "reason": "x"},
+    ]  # fmt: skip
+    path = io_csv.write_exclusions_csv(rows, tmp_path)
+    assert _read(path) == "entity,id,reason\nimage,z,invalid\nproduct,A,x\nproduct,A,y\nproduct,B,x\n"
+
+
+def test_prepare_meta_has_sorted_keys_and_a_final_newline(tmp_path: Path) -> None:
+    path = io_csv.write_prepare_meta({"seed": 1, "a": {"z": 1, "b": 2}}, tmp_path)
+    text = _read(path)
+    assert text.endswith("}\n") and text.index('"a"') < text.index('"seed"') and text.index('"b"') < text.index('"z"')
+    with pytest.raises(ValueError):
+        io_csv.write_prepare_meta({"x": math.nan}, tmp_path)
