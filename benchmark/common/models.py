@@ -101,6 +101,18 @@ class CallRecord:
     cache_status: str | None
 
 
+class CallError(RuntimeError):
+    """A model call that failed; the base of ``ProviderError`` (DESIGN.md §5.6, §10.3).
+
+    ``error_code`` is one of the scalar codes of DESIGN.md §5.6 and ``record`` the failed request's
+    :class:`CallRecord` (``None`` when there is none), so a caching decorator can report the failure
+    without knowing a provider.
+    """
+
+    error_code: str
+    record: CallRecord | None
+
+
 @dataclass(frozen=True)
 class Caption:
     """One VLM caption (DESIGN.md §4.2, §5.2, §5.6).

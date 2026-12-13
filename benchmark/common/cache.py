@@ -30,7 +30,7 @@ import sqlite3
 import uuid
 import zlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -41,7 +41,13 @@ import numpy as np
 
 from benchmark.common.determinism import canonical_json, derive_rng, freeze, thaw
 from benchmark.common.logging_setup import get_logger
-from benchmark.common.models import CALL_TYPES, CallRecord, Caption, sha512_hex
+from benchmark.common.models import (
+    CALL_TYPES,
+    CallError,
+    CallRecord,
+    Caption,
+    sha512_hex,
+)
 from benchmark.common.protocols import Captioner, Embedder, ImageEmbedder, RerankClient
 
 logger = get_logger(__name__)
@@ -303,6 +309,20 @@ class HitRecord:
 
 
 @dataclass(frozen=True)
+class CallFailure:
+    """How a call failed (DESIGN.md §10.3).
+
+    ``error_type`` is the exception class name. ``error_code`` and ``record`` come from a
+    :class:`CallError` (the failed request's code and :class:`CallRecord`) and are ``None`` for any
+    other exception, a ``read_only`` miss included: no request was made.
+    """
+
+    error_type: str
+    error_code: str | None
+    record: CallRecord | None
+
+
+@dataclass(frozen=True)
 class CacheReport:
     """What one public decorator call did (DESIGN.md §10.3).
 
@@ -322,6 +342,7 @@ class CacheReport:
     n_items_sent: int
     calls: tuple[CallMeta, ...]
     hits: Mapping[str, HitRecord]
+    failure: CallFailure | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "keys", tuple(self.keys))
@@ -335,27 +356,58 @@ class _ReportHolder:
     _report: CacheReport | None = None
 
     def last_report(self) -> CacheReport:
-        """The report of the most recent public call.
+        """The report of the most recent public call, a failed one included.
 
-        Raises ``RuntimeError`` before any call and after a call that raised: a failed call leaves
-        no report, so a caller never reads the previous call's figures by mistake.
+        A call that raised leaves a report with the :class:`CallMeta` of the requests completed
+        before the failure and the :class:`CallFailure`, so the spend of completed chunks is not
+        lost; a ``read_only`` miss leaves one with no call and a failure without code or record.
+        Raises ``RuntimeError`` before the first call.
         """
         if self._report is None:
-            raise RuntimeError("no report: no call has completed since the last failure or construction")
+            raise RuntimeError("no report: no call has been made yet")
         return self._report
 
-    def _begin(self) -> None:
-        self._report = None
+    def _run(
+        self,
+        cache: DiskCache,
+        mode: CacheMode,
+        namespace: str,
+        requests: Sequence[Mapping[str, Any]],
+        compute: Callable[[list[int]], Computed],
+        *,
+        chunk_size: int | None = None,
+        items_per_request: int = 1,
+    ) -> list[Any]:
+        """:func:`_serve_cached` with the report set whether or not it raises (the exception propagates)."""
+        tally = _Tally()
+        try:
+            responses = _serve_cached(
+                cache, mode, namespace, requests, compute,
+                chunk_size=chunk_size, items_per_request=items_per_request, tally=tally,
+            )
+        except _NotStored as refused:
+            # A refusal is a result, not a failure: its request completed and is in the report.
+            if refused.meta is not None:
+                tally.calls.append(refused.meta)
+            self._set_report(namespace, tally, None)
+            raise
+        except Exception as exc:
+            code, record = (exc.error_code, exc.record) if isinstance(exc, CallError) else (None, None)
+            self._set_report(namespace, tally, CallFailure(type(exc).__name__, code, record))
+            raise
+        self._set_report(namespace, tally, None)
+        return responses
 
-    def _finish(self, namespace: str, served: _Served) -> None:
+    def _set_report(self, namespace: str, tally: _Tally, failure: CallFailure | None) -> None:
         self._report = CacheReport(
             namespace=namespace,
-            keys=tuple(served.keys),
-            n_items_total=served.n_total,
-            n_items_cached=served.n_cached,
-            n_items_sent=served.n_sent,
-            calls=tuple(served.calls),
-            hits=served.hits,
+            keys=tuple(tally.keys),
+            n_items_total=tally.n_total,
+            n_items_cached=tally.n_cached,
+            n_items_sent=tally.n_sent,
+            calls=tuple(tally.calls),
+            hits=tally.hits,
+            failure=failure,
         )
 
 
@@ -402,17 +454,19 @@ def _entry(
     }
 
 
-@dataclass(frozen=True)
-class _Served:
-    """The responses of :func:`_serve_cached` and what it did to produce them (for the report)."""
+@dataclass
+class _Tally:
+    """What :func:`_serve_cached` has done so far; the report is built from it even when the call fails.
 
-    responses: list[Any]
-    keys: list[str]
-    n_total: int
-    n_cached: int
-    n_sent: int
-    calls: list[CallMeta]
-    hits: dict[str, HitRecord]
+    ``n_sent`` counts the items of every request attempted, the failed one included.
+    """
+
+    keys: list[str] = field(default_factory=list)
+    n_total: int = 0
+    n_cached: int = 0
+    n_sent: int = 0
+    calls: list[CallMeta] = field(default_factory=list)
+    hits: dict[str, HitRecord] = field(default_factory=dict)
 
 
 def _hit_record(entry: Mapping[str, Any]) -> HitRecord:
@@ -429,7 +483,8 @@ def _serve_cached(
     *,
     chunk_size: int | None = None,
     items_per_request: int = 1,
-) -> _Served:
+    tally: _Tally,
+) -> list[Any]:
     """Return one response per request, aligned to ``requests``, with a record of what was done (DESIGN.md §5.9).
 
     ``compute`` receives the indexes of the requests to send and returns their responses.
@@ -447,29 +502,24 @@ def _serve_cached(
     responses, that chunk stores nothing and earlier chunks stay stored.
 
     ``items_per_request`` is how many items one request stands for (a whole-request rerank entry
-    stands for all its documents); it scales the item counts of the result.
+    stands for all its documents); it scales the item counts. ``tally`` is filled as the call
+    proceeds, so the caller has it after a failure too.
     """
     if chunk_size is not None and chunk_size < 1:
         raise ValueError(f"chunk_size must be at least 1, got {chunk_size}")
     keys = [cache_key(request) for request in requests]
-    n_total = len(requests) * items_per_request
+    tally.keys, tally.n_total = keys, len(requests) * items_per_request
 
     hits: dict[str, dict[str, Any]] = {}
     match mode:
         case CacheMode.READ_ONLY:
             hits = cache.get_many(namespace, keys) if requests else {}
+            tally.hits = {key: _hit_record(entry) for key, entry in hits.items()}
+            tally.n_cached = sum(1 for key in keys if key in hits) * items_per_request
             missing = list(dict.fromkeys(key for key in keys if key not in hits))
             if missing:
                 raise CacheMissError(namespace, missing)
-            return _Served(
-                [hits[key]["response"] for key in keys],
-                keys,
-                n_total,
-                n_total,
-                0,
-                [],
-                {key: _hit_record(entry) for key, entry in hits.items()},
-            )
+            return [hits[key]["response"] for key in keys]
         case CacheMode.READ_WRITE:
             hits = cache.get_many(namespace, keys) if requests else {}
             first_miss: dict[str, int] = {}
@@ -483,18 +533,18 @@ def _serve_cached(
         case _:
             raise ValueError(f"unknown cache mode {mode!r}")
 
-    n_cached = sum(1 for key in keys if key in hits) * items_per_request
-    hit_records = {key: _hit_record(entry) for key, entry in hits.items()}
-    calls: list[CallMeta] = []
+    tally.n_cached = sum(1 for key in keys if key in hits) * items_per_request
+    tally.hits = {key: _hit_record(entry) for key, entry in hits.items()}
     sent_response: dict[int, Any] = {}
     step = chunk_size or len(to_send) or 1
     for start in range(0, len(to_send), step):
         chunk = to_send[start : start + step]
+        tally.n_sent += len(chunk) * items_per_request
         computed = compute(chunk)
+        if computed.meta is not None:
+            tally.calls.append(computed.meta)  # the request completed, whatever the response count
         if len(computed.responses) != len(chunk):
             raise ValueError(f"client returned {len(computed.responses)} responses for {len(chunk)} items sent")
-        if computed.meta is not None:
-            calls.append(computed.meta)
         sent_response.update(zip(chunk, computed.responses, strict=True))
         if mode is CacheMode.READ_WRITE or mode is CacheMode.WRITE_ONLY:
             batch_id = uuid.uuid4().hex
@@ -516,10 +566,8 @@ def _serve_cached(
     if mode is CacheMode.READ_WRITE:
         by_key = {key: entry["response"] for key, entry in hits.items()}
         by_key.update({keys[index]: response for index, response in sent_response.items()})
-        responses = [by_key[key] for key in keys]
-    else:
-        responses = [sent_response[index] for index in range(len(requests))]
-    return _Served(responses, keys, n_total, n_cached, len(to_send) * items_per_request, calls, hit_records)
+        return [by_key[key] for key in keys]
+    return [sent_response[index] for index in range(len(requests))]
 
 
 # --- decorators (DESIGN.md §5.9, §10.3) -------------------------------------------------------
@@ -583,7 +631,6 @@ class CachingEmbedder(_ReportHolder, Embedder):
         input_type: str,
         embed: Callable[[Sequence[str]], list[list[float]]],
     ) -> list[list[float]]:
-        self._begin()
         requests = [self._scope.request({"text": text}, {"input_type": input_type}) for text in texts]
 
         def compute(indexes: list[int]) -> Computed:
@@ -593,12 +640,11 @@ class CachingEmbedder(_ReportHolder, Embedder):
                 self._read_call() if self._read_call else None,
             )
 
-        served = _serve_cached(
+        encoded = self._run(
             self._cache, self._mode, self._scope.namespace, requests, compute, chunk_size=self._batch_limit
         )
-        self._finish(self._scope.namespace, served)
         # A fresh vector is served from its stored form too, so a miss and a hit are bit-identical.
-        return [decode_vector(item) for item in served.responses]
+        return [decode_vector(item) for item in encoded]
 
 
 class CachingImageEmbedder(_ReportHolder, ImageEmbedder):
@@ -649,7 +695,6 @@ class CachingImageEmbedder(_ReportHolder, ImageEmbedder):
         input_type: str,
         embed: Callable[[Sequence[bytes]], list[list[float]]],
     ) -> list[list[float]]:
-        self._begin()
         requests = [
             self._scope.request({"image_sha512": sha512_hex(image)}, {"input_type": input_type}) for image in images
         ]
@@ -661,12 +706,11 @@ class CachingImageEmbedder(_ReportHolder, ImageEmbedder):
                 self._read_call() if self._read_call else None,
             )
 
-        served = _serve_cached(
+        encoded = self._run(
             self._cache, self._mode, self._scope.namespace, requests, compute, chunk_size=self._batch_limit
         )
-        self._finish(self._scope.namespace, served)
         # As for text, a fresh vector is served from its stored form, so a miss and a hit are bit-identical.
-        return [decode_vector(item) for item in served.responses]
+        return [decode_vector(item) for item in encoded]
 
 
 class CachingRerankClient(_ReportHolder, RerankClient):
@@ -697,10 +741,9 @@ class CachingRerankClient(_ReportHolder, RerankClient):
         return dict(cast(_Countable, self._inner).counters())
 
     def rerank_scores(self, query: str, documents: Sequence[str]) -> list[float]:
-        self._begin()
         namespace = self._scope.namespace
         if not documents:
-            self._finish(namespace, _Served([], [], 0, 0, 0, [], {}))
+            self._run(self._cache, self._mode, namespace, [], lambda indexes: Computed([], None))
             return []
 
         if self._pointwise:
@@ -712,9 +755,7 @@ class CachingRerankClient(_ReportHolder, RerankClient):
                 scores = self._inner.rerank_scores(query, [documents[index] for index in indexes])
                 return Computed(scores, self._read_call() if self._read_call else None)
 
-            served = _serve_cached(self._cache, self._mode, namespace, requests, compute)
-            self._finish(namespace, served)
-            return cast(list[float], served.responses)
+            return cast(list[float], self._run(self._cache, self._mode, namespace, requests, compute))
 
         whole = [
             self._scope.request(
@@ -733,15 +774,21 @@ class CachingRerankClient(_ReportHolder, RerankClient):
                 item_usage=True,
             )
 
-        served = _serve_cached(
+        (result,) = self._run(
             self._cache, self._mode, namespace, whole, compute_whole, items_per_request=len(documents)
         )
-        self._finish(namespace, served)
-        return cast(list[float], served.responses[0])
+        return cast(list[float], result)
 
 
 class _NotStored(Exception):
-    """Raised inside ``compute`` to hand a refused caption back without storing it (DESIGN.md §5.9)."""
+    """Raised inside ``compute`` to hand a refused caption back without storing it (DESIGN.md §5.9).
+
+    ``meta`` is the refused request's :class:`CallMeta`, which still belongs in the report.
+    """
+
+    def __init__(self, meta: CallMeta | None) -> None:
+        super().__init__()
+        self.meta = meta
 
 
 class CachingCaptioner(_ReportHolder, Captioner):
@@ -777,23 +824,19 @@ class CachingCaptioner(_ReportHolder, Captioner):
         self.id = inner.id
 
     def caption(self, image_bytes: bytes) -> Caption:
-        self._begin()
         inputs: dict[str, Any] = {"image_sha512": sha512_hex(image_bytes)}
         if self._repeat_index is not None:
             inputs["repeat_index"] = self._repeat_index
         request = self._scope.request(inputs)
         namespace = self._scope.namespace
         live: list[Caption] = []
-        live_meta: list[CallMeta] = []
 
         def compute(indexes: list[int]) -> Computed:
             caption = self._inner.caption(image_bytes)
             live.append(caption)
             meta = self._read_call() if self._read_call else None
-            if meta is not None:
-                live_meta.append(meta)
             if caption.refused:
-                raise _NotStored
+                raise _NotStored(meta)
             return Computed(
                 [
                     {
@@ -810,14 +853,11 @@ class CachingCaptioner(_ReportHolder, Captioner):
             )
 
         try:
-            served = _serve_cached(self._cache, self._mode, namespace, [request], compute)
+            (stored,) = self._run(self._cache, self._mode, namespace, [request], compute)
         except _NotStored:
-            self._finish(namespace, _Served([], [cache_key(request)], 1, 0, 1, live_meta, {}))
             return live[0]
-        self._finish(namespace, served)
         if live:  # a miss: return the live caption with its record and tokens
             return live[0]
-        (stored,) = served.responses
         return Caption(
             text=stored["text"],
             truncated=stored["truncated"],

@@ -12,16 +12,16 @@ import pytest
 from benchmark.common.cache import (
     CacheMissError,
     CacheMode,
-    CacheReport,
     CachingEmbedder,
     CachingImageEmbedder,
     CachingRerankClient,
+    CallFailure,
     DiskCache,
     cache_key,
 )
-from benchmark.common.models import CALL_TYPES, CallRecord, sha512_hex
+from benchmark.common.models import CALL_TYPES, CallRecord, FailedAttempt, sha512_hex
 from benchmark.config import RERANK_BILLED_FIELD, ConfigError, output_dimension_of
-from benchmark.providers.inference import CohereEmbedder, CohereReranker
+from benchmark.providers.inference import CohereEmbedder, CohereReranker, ProviderError
 from tests.unit.test_cache import (
     IMAGES,
     StubEmbedder,
@@ -32,6 +32,7 @@ from tests.unit.test_cache import (
     make_image_embedder,
     make_reranker,
     rerank_scope,
+    stored_entries,
 )
 from tests.unit.test_cohere_connectors import (
     IMAGE_A,
@@ -85,17 +86,100 @@ def text_keys(texts: Sequence[str], kind: str = "document") -> list[str]:
 # --- last_report before and after a call -------------------------------------------------------
 
 
-def test_last_report_raises_before_any_call_and_after_a_failed_call(cache: DiskCache) -> None:
-    wrapped, inner = make_embedder(cache, CacheMode.READ_WRITE)
+def test_last_report_raises_before_any_call(cache: DiskCache) -> None:
+    wrapped, _ = make_embedder(cache, CacheMode.READ_WRITE)
     with pytest.raises(RuntimeError, match="no report"):
         wrapped.last_report()
     wrapped.embed_documents(["a"])
-    assert isinstance(wrapped.last_report(), CacheReport)
-    inner.fail = True
+    assert wrapped.last_report().failure is None
+
+
+def failing_third_call(inner: StubEmbedder, error: Exception) -> None:
+    original = inner._embed
+
+    def failing(batch: Sequence[str], kind: str) -> list[list[float]]:
+        if len(inner.sent) == 2:
+            inner.sent.append(list(batch))
+            raise error
+        return original(batch, kind)
+
+    inner._embed = failing  # type: ignore[method-assign]
+
+
+def failed_record() -> CallRecord:
+    return CallRecord(
+        attempts=4,
+        failed_attempts=(FailedAttempt(1, "http_500", 500, 3.0),),
+        ms=None,
+        ms_incl_retries=40.0,
+        usage=None,
+        connection_reused=None,
+        stale_reconnects=0,
+        error_code="http_500",
+        cache_status=None,
+    )
+
+
+def test_a_call_failing_on_chunk_3_reports_the_completed_chunks_and_the_failure(cache: DiskCache) -> None:
+    wrapped, inner = make_embedder(cache, CacheMode.READ_WRITE, batch_limit=2)
+    record = failed_record()
+    failing_third_call(inner, ProviderError("cohere", 500, "https://x", "boom", error_code="http_500", record=record))
+    texts = [f"t{i}" for i in range(5)]
+    with pytest.raises(ProviderError):
+        wrapped.embed_documents(texts)
+    report = wrapped.last_report()
+    assert len(report.calls) == 2 and [c.usage for c in report.calls] == [{"input_tokens": 20}] * 2
+    assert report.failure == CallFailure("ProviderError", "http_500", record)
+    assert report.failure is not None and report.failure.record is record
+    assert (report.n_items_total, report.n_items_cached, report.n_items_sent) == (5, 0, 5)
+    assert report.keys == tuple(text_keys(texts))
+    assert len(stored_entries(cache)) == 4  # chunks 1 and 2 stay stored
+
+
+def test_a_failure_without_a_provider_record_has_no_code_or_record(cache: DiskCache) -> None:
+    wrapped, inner = make_embedder(cache, CacheMode.READ_WRITE, batch_limit=2)
+    failing_third_call(inner, RuntimeError("provider error"))
     with pytest.raises(RuntimeError, match="provider error"):
+        wrapped.embed_documents([f"t{i}" for i in range(5)])
+    report = wrapped.last_report()
+    assert len(report.calls) == 2
+    assert report.failure == CallFailure("RuntimeError", None, None)
+
+
+def test_a_failed_call_replaces_the_previous_report_and_the_next_success_clears_the_failure(
+    cache: DiskCache,
+) -> None:
+    wrapped, inner = make_embedder(cache, CacheMode.READ_WRITE)
+    wrapped.embed_documents(["a"])
+    inner.fail = True
+    with pytest.raises(RuntimeError):
         wrapped.embed_documents(["b"])
-    with pytest.raises(RuntimeError, match="no report"):  # never the previous call's report
-        wrapped.last_report()
+    failed = wrapped.last_report()
+    assert failed.keys == tuple(text_keys(["b"])) and failed.calls == () and failed.failure is not None
+    inner.fail = False
+    wrapped.embed_documents(["b"])
+    assert wrapped.last_report().failure is None
+
+
+def test_a_read_only_miss_reports_the_hits_no_call_and_a_failure_without_record(cache: DiskCache) -> None:
+    make_embedder(cache, CacheMode.READ_WRITE)[0].embed_documents(["a"])
+    wrapped, inner = make_embedder(cache, CacheMode.READ_ONLY)
+    with pytest.raises(CacheMissError):
+        wrapped.embed_documents(["a", "b"])
+    report = wrapped.last_report()
+    assert (report.n_items_total, report.n_items_cached, report.n_items_sent, report.calls) == (2, 1, 0, ())
+    assert report.failure == CallFailure("CacheMissError", None, None)
+    assert inner.sent == []
+
+
+def test_a_failed_rerank_reports_its_failure(cache: DiskCache) -> None:
+    wrapped, inner = make_reranker(cache, CacheMode.READ_WRITE)
+    inner.fail = True
+    with pytest.raises(RuntimeError):
+        wrapped.rerank_scores("q", ["a", "b"])
+    report = wrapped.last_report()
+    assert (report.n_items_total, report.n_items_sent, report.calls) == (2, 2, ())
+    assert report.failure == CallFailure("RuntimeError", None, None)
 
 
 @pytest.mark.parametrize("make_decorator", [make_embedder, make_image_embedder])
@@ -332,6 +416,7 @@ def test_a_refused_caption_is_reported_though_never_stored(prompt_file: Path, ca
     report = cached.last_report()
     assert (report.n_items_total, report.n_items_cached, report.n_items_sent) == (1, 0, 1)
     assert len(report.calls) == 1 and cache.all_keys() == []
+    assert report.failure is None  # a refusal is a result, not a failure
     assert len(http.sent) == 1
 
 
@@ -434,8 +519,6 @@ def test_the_rerank_billing_units_have_one_home() -> None:
 
 @pytest.mark.parametrize("unit", sorted(RERANK_BILLED_FIELD))
 def test_each_billing_unit_requires_its_billed_field(unit: str) -> None:
-    from benchmark.providers.inference import ProviderError
-
     reranker, _ = make_cohere_reranker(lambda payload: rerank_body(payload, billed={"other": 1}), billing_unit=unit)
     with pytest.raises(ProviderError) as info:
         reranker.rerank_scores("q", ["a"])

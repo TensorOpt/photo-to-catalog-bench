@@ -51,7 +51,7 @@ import numpy as np
 from benchmark.common.cache import CacheScope, CallMeta
 from benchmark.common.determinism import thaw
 from benchmark.common.logging_setup import get_logger
-from benchmark.common.models import CallRecord, Caption, FailedAttempt
+from benchmark.common.models import CallError, CallRecord, Caption, FailedAttempt
 from benchmark.common.protocols import Captioner, Embedder, ImageEmbedder, RerankClient
 from benchmark.config import (
     PIN_BEFORE_RUN,
@@ -94,7 +94,7 @@ _KEEP_ALIVE_PARAM = re.compile(r"(timeout|max)\s*=\s*(\d+)", re.IGNORECASE)
 _Target = tuple[str, str, int]  # (scheme, host, port)
 
 
-class ProviderError(RuntimeError):
+class ProviderError(CallError):
     """A request failed unrecoverably; carries the raw context for inspection (DESIGN.md §5.6).
 
     ``status`` is the HTTP status (``None`` without a response); ``body`` the raw response body

@@ -28,6 +28,7 @@ from benchmark.common.cache import (
     Computed,
     DiskCache,
     _serve_cached,
+    _Tally,
     cache_key,
     decode_vector,
     encode_vector,
@@ -625,13 +626,13 @@ def test_plain_string_mode_is_coerced(cache: DiskCache) -> None:
 
 
 def test_serve_cached_rejects_an_unknown_mode(cache: DiskCache) -> None:
-    from benchmark.common.cache import _serve_cached
+    from benchmark.common.cache import _serve_cached, _Tally
 
     def compute(indexes: list[int]) -> Computed:
         raise AssertionError("must not be called")
 
     with pytest.raises(ValueError, match="unknown cache mode"):
-        _serve_cached(cache, "bogus", "ns", [{"a": 1}], compute)  # type: ignore[arg-type]
+        _serve_cached(cache, "bogus", "ns", [{"a": 1}], compute, tally=_Tally())  # type: ignore[arg-type]
 
 
 def test_lookups_are_chunked_at_500_keys_and_a_batch_write_is_one_transaction(cache: DiskCache) -> None:
@@ -869,7 +870,7 @@ def test_image_misses_are_chunked_too(cache: DiskCache) -> None:
 
 def test_serve_cached_rejects_a_chunk_size_below_1(cache: DiskCache) -> None:
     with pytest.raises(ValueError, match="chunk_size"):
-        _serve_cached(cache, CacheMode.OFF, "ns", [{"a": 1}], lambda idx: Computed([0], None), chunk_size=0)
+        _serve_cached(cache, CacheMode.OFF, "ns", [{"a": 1}], lambda idx: Computed([0], None), chunk_size=0, tally=_Tally())
 
 # --- rerank ------------------------------------------------------------------------------------
 
