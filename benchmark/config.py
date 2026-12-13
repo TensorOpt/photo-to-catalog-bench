@@ -867,7 +867,8 @@ def _parse_family(b: _Block) -> Family:
     # A duplicate or empty entry silently changes the Holm family size (DESIGN.md §6.5).
     if not cfg.contrasts:
         raise _fail(b.child_path("contrasts"), "expected a non-empty list of contrasts")
-    if len(set(cfg.contrasts)) != len(cfg.contrasts):
+    # [B, A] and [A, B] are the same test.
+    if len({frozenset(pair) for pair in cfg.contrasts}) != len(cfg.contrasts):
         raise _fail(b.child_path("contrasts"), "duplicate contrast pair")
     if len(set(cfg.metrics)) != len(cfg.metrics):
         raise _fail(b.child_path("metrics"), "duplicate metric")
@@ -884,19 +885,20 @@ def _parse_stats(b: _Block) -> StatsConfig:
     fam.done()
     # A (contrast, metric) test in both families would be counted twice (DESIGN.md §6.5).
     shared = {
-        (contrast, metric)
+        (frozenset(contrast), metric)
         for contrast in families.primary.contrasts
         for metric in families.primary.metrics
     } & {
-        (contrast, metric)
+        (frozenset(contrast), metric)
         for contrast in families.secondary.contrasts
         for metric in families.secondary.metrics
     }
     if shared:
-        contrast, metric = min(shared)
+        contrast_set, metric = min(shared, key=lambda item: (sorted(item[0]), item[1]))
+        first, second = sorted(contrast_set)
         raise _fail(
             fam.child_path("secondary"),
-            f"overlaps stats.families.primary at ({contrast[0]} vs {contrast[1]}, {metric})",
+            f"overlaps stats.families.primary at ({first} vs {second}, {metric})",
         )
     pw = b.block("power")
     power = PowerConfig(

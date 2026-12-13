@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 import sys
+from collections import ChainMap, UserDict
+from types import MappingProxyType
 
 import numpy as np
 import pytest
@@ -126,6 +128,13 @@ def test_freeze_is_read_only_deep_and_thaw_restores_plain_data() -> None:
     assert thaw(frozen) == plain
 
 
-def test_canonical_json_of_frozen_equals_that_of_plain() -> None:
+def test_canonical_json_of_thawed_equals_that_of_plain() -> None:
     plain = {"z": {"y": [1, 2], "x": "é"}, "a": 1.5}
-    assert canonical_json(freeze(plain)) == canonical_json(plain)
+    assert canonical_json(thaw(freeze(plain))) == canonical_json(plain)
+
+
+def test_canonical_json_rejects_every_mapping_that_is_not_a_dict() -> None:
+    for obj in (MappingProxyType({"a": 1}), ChainMap({"a": 1}), UserDict({"a": 1})):
+        with pytest.raises(TypeError):
+            canonical_json(obj)
+    assert canonical_json(thaw(MappingProxyType({"a": 1}))) == '{"a":1}'

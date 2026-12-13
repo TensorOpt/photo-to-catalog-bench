@@ -36,23 +36,10 @@ def derive_rng(seed: int, *parts: str) -> np.random.Generator:
 def canonical_json(obj: Any) -> str:
     """Serialise ``obj`` to canonical JSON (DESIGN.md §3); callers encode it as UTF-8.
 
-    Raises ``ValueError`` on NaN or infinity.
+    Raises ``ValueError`` on NaN or infinity and ``TypeError`` on anything but plain JSON data;
+    ``thaw`` frozen values first.
     """
-    return json.dumps(
-        obj,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-        default=_frozen_mapping,
-    )
-
-
-def _frozen_mapping(obj: Any) -> dict[Any, Any]:
-    """``json`` hook: a read-only mapping serialises as the dict it wraps; anything else is an error."""
-    if isinstance(obj, Mapping):
-        return dict(obj)
-    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
 def freeze(obj: Any) -> Any:

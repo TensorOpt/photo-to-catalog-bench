@@ -293,9 +293,20 @@ def test_scope_params_are_copied_and_read_only() -> None:
     params: dict[str, Any] = {"embedding_types": ["float"]}
     scope = embed_scope(params=params)
     params["embedding_types"].append("int8")
-    assert scope.params["embedding_types"] == ["float"]
+    assert scope.params["embedding_types"] == ("float",)
     with pytest.raises(TypeError):
         scope.params["x"] = 1  # type: ignore[index]
+
+
+def test_scope_nested_params_are_read_only() -> None:
+    scope = embed_scope(params={"extra_params": {"a": {"b": [1, 2]}}})
+    with pytest.raises(TypeError):
+        scope.params["extra_params"]["a"]["b"] = 1  # type: ignore[index]
+    with pytest.raises(AttributeError):
+        scope.params["extra_params"]["a"]["b"].append(3)  # type: ignore[attr-defined]
+    request = scope.request({"text": "a"}, {"extra": {"k": [1]}})
+    assert type(request["params"]["extra_params"]["a"]) is dict  # plain data, as sent
+    assert request["params"]["extra_params"]["a"]["b"] == [1, 2]
 
 
 def test_dataclasses_replace_gives_a_valid_scope_with_the_same_key() -> None:

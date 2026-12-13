@@ -838,3 +838,14 @@ def test_families_must_be_disjoint(tmp_path: Path) -> None:
     raw["stats"]["families"]["secondary"]["metrics"].append(metric)
     with pytest.raises(ConfigError, match=r"stats\.families\.secondary.*primary"):
         _load(tmp_path, raw)
+
+
+def test_families_treat_a_reversed_pair_as_the_same_test(tmp_path: Path) -> None:
+    raw = _set(_raw_config(), "stats.families.primary.contrasts", [["B", "A"], ["A", "B"]])
+    with pytest.raises(ConfigError, match=r"stats\.families\.primary\.contrasts.*duplicate"):
+        _load(tmp_path, raw)
+    raw = _raw_config()
+    _set(raw, "stats.families.secondary.contrasts", [["A", "B"]])
+    _set(raw, "stats.families.secondary.metrics", ["hit@1"])
+    with pytest.raises(ConfigError, match=r"stats\.families\.secondary.*primary"):
+        _load(tmp_path, raw)

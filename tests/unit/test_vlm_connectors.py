@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import dataclasses
 import hashlib
 import json
 from collections.abc import Callable, Iterator, Mapping
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from benchmark.common.cache import (
     CacheMissError,
@@ -18,10 +20,18 @@ from benchmark.common.cache import (
     CacheScope,
     CachingCaptioner,
     DiskCache,
+    cache_key,
 )
 from benchmark.common.models import Caption
 from benchmark.common.protocols import Captioner
-from benchmark.config import PIN_BEFORE_RUN, ConfigError, ProxyConfig, Secret, VlmConfig
+from benchmark.config import (
+    PIN_BEFORE_RUN,
+    ConfigError,
+    ProxyConfig,
+    Secret,
+    VlmConfig,
+    load_config,
+)
 from benchmark.providers.inference import (
     AnthropicCaptioner,
     GeminiCaptioner,
@@ -33,6 +43,7 @@ from tests.unit.test_cohere_connectors import FakeHttp
 
 KEY_VAR = "TEST_VLM_KEY"
 KEY_VALUE = "sk-test-vlm-secret"
+REPO_ROOT = Path(__file__).resolve().parents[2]
 TIMEOUT_S = 60.0
 NO_PROXY = ProxyConfig(layer=None, epoch=None)
 IMAGE = b"\xff\xd8 photo bytes"
@@ -989,3 +1000,32 @@ def test_gemini_null_content_or_parts_read_as_empty_defaults(candidate: dict[str
     with pytest.raises(ProviderError) as info:
         capped.caption(IMAGE)
     assert info.value.error_code == "empty_output"
+
+
+def test_loaded_frozen_config_gives_the_same_body_and_key_as_a_plain_one(
+    prompt_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VLM_API_KEY", "fake-key")
+    monkeypatch.setenv("COHERE_API_KEY", "fake-key")
+    extra = {"reasoning": {"effort": "low", "stops": ["a", "b"]}, "seed": 7}
+    raw = yaml.safe_load((REPO_ROOT / "config.yaml").read_text(encoding="utf-8"))
+    raw["models"]["vlm"]["extra_params"] = copy.deepcopy(extra)
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    loaded = dataclasses.replace(
+        load_config(path).models.vlm, provider="openai", base_url=BASE_URLS["openai"], prompt_file=prompt_file
+    )
+    assert not isinstance(loaded.extra_params, dict)  # frozen
+    frozen_http = FakeHttp(lambda p: reply("openai"))
+    frozen_cap = make_captioner(loaded, frozen_http, timeout_s=TIMEOUT_S)
+    plain_http = FakeHttp(lambda p: reply("openai"))
+    plain = dataclasses.replace(loaded, extra_params=extra)
+    plain_cap = make_captioner(plain, plain_http, timeout_s=TIMEOUT_S)
+    frozen_cap.caption(IMAGE)
+    plain_cap.caption(IMAGE)
+    assert frozen_http.sent[0].payload == plain_http.sent[0].payload
+    assert frozen_http.sent[0].payload["reasoning"] == {"effort": "low", "stops": ["a", "b"]}
+    inputs = {"image_sha512": "ab"}
+    frozen_scope = frozen_cap.cache_scope(NO_PROXY)
+    plain_scope = plain_cap.cache_scope(NO_PROXY)
+    assert cache_key(frozen_scope.request(inputs)) == cache_key(plain_scope.request(inputs))

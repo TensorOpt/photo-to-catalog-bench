@@ -34,12 +34,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, Protocol, cast, runtime_checkable
 
 import numpy as np
 
-from benchmark.common.determinism import canonical_json, derive_rng
+from benchmark.common.determinism import canonical_json, derive_rng, freeze, thaw
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import Caption
 from benchmark.common.protocols import Captioner, Embedder, ImageEmbedder, RerankClient
@@ -111,7 +110,8 @@ class CacheScope:
 
     ``params`` holds every parameter that can change the output (``input_type``, ``dimensions``,
     ``temperature``, ``max_tokens``, ``extra_params``, ``max_tokens_per_doc``, ...) as JSON-native
-    values; it is deep-copied and read-only. ``api_path`` and ``base_url`` are ``None`` for local
+    values; it is deep-copied and read-only all the way down (nested mappings are
+    ``MappingProxyType``, lists are tuples; ``request`` returns plain data). ``api_path`` and ``base_url`` are ``None`` for local
     models. ``proxy_layer`` and ``proxy_epoch`` come from ``proxy`` in ``config.yaml`` and are both
     ``None`` without a proxy.
     """
@@ -131,7 +131,7 @@ class CacheScope:
         if (self.proxy_layer is None) != (self.proxy_epoch is None):
             raise ValueError("proxy_layer and proxy_epoch must be set together")
         # A JSON round trip copies nested containers and rejects what a request cannot hold.
-        object.__setattr__(self, "params", MappingProxyType(json.loads(canonical_json(self.params))))
+        object.__setattr__(self, "params", freeze(json.loads(canonical_json(thaw(self.params)))))
 
     @property
     def namespace(self) -> str:
@@ -156,7 +156,7 @@ class CacheScope:
             "api_path": self.api_path,
             "base_url": self.base_url,
             "model_id": self.model_id,
-            "params": {**self.params, **(extra_params or {})},
+            "params": thaw({**self.params, **(extra_params or {})}),
             "inputs": dict(inputs),
         }
 

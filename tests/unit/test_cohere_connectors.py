@@ -488,7 +488,7 @@ def test_embedder_cache_scopes() -> None:
     assert text.namespace == "embed_text/embed-v5.0-pro"
     assert image.namespace == "embed_image/embed-v5.0-pro/L1@3"
     assert (text.provider, text.api_path, text.base_url) == ("cohere", "/v2/embed", "https://api.cohere.com")
-    assert dict(text.params) == {"output_dimension": DIM, "embedding_types": ["float"], "truncate": "NONE"}
+    assert dict(text.params) == {"output_dimension": DIM, "embedding_types": ("float",), "truncate": "NONE"}
     with pytest.raises(ValueError, match="embed_text"):
         embedder.cache_scope("rerank", NO_PROXY)
 
