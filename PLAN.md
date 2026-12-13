@@ -36,7 +36,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M4.T2 | TO-234 | `bench index build` and checked index loading | M4.T1, M1.T6, M1.T3, M2.T3, M1.T11 | signed off |
 | M4.T3 | TO-235 | Open-weight image variants (`b-dinov2`, `b-siglip2`) | M4.T2 | todo |
 | M5.T1 | TO-236 | Caption and image pipelines | M4.T2, M1.T7, M1.T11 | signed off |
-| M5.T2 | TO-237 | `bench run`: measured live pass and materialisation | M5.T1, M1.T3 | todo |
+| M5.T2 | TO-237 | `bench run`: measured live pass and materialisation | M5.T1, M1.T3 | in progress |
 | M5.T3 | TO-238 | `bench run`: resume, materialize, smoke and budget guard | M5.T2 | todo |
 | M5.T4 | TO-239 | `bench run --variability` | M5.T3 | todo |
 | M5.T5 | TO-240 | `bench replay` | M5.T3 | todo |
@@ -482,7 +482,8 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - Run directory and `run_config_{ts}.json` at start; `write_only` cache, fixed; warm-up of every active pipeline; FAISS thread assertion.
 - `progress.jsonl` with fsync per query (warm-up lines with calls only); materialisation into `per_query`, `result`, `calls` and `query_vectors` files plus diagnostics.
 - Failure limit: finish, materialise, exit non-zero above `max_failure_rate` for a main system.
-- Proxy cache-hit abort; `PIN_BEFORE_RUN` and null dimension refusal; CLI flags of §9.3 for this mode.
+- Proxy cache-hit abort; `PIN_BEFORE_RUN` and null dimension refusal in the runner's pre-flight.
+- Scope: the runner and materialisation as library code (`benchmark/runner.py`) that M5.T3's CLI calls; the `bench run` script and its flags come with the budget guard in M5.T3, so no paid measured mode exists without it.
 
 **Acceptance criteria.** The `run` tests of §9.4 for: no mode other than `write_only` for measured queries; 3 of 50 failures materialise and exit non-zero with NaN vector rows; `query_vectors` loads with `allow_pickle=False` and has the variant array names; empty-caption handling; warm-up calls present with `phase = warmup` after a kill and `--materialize`.
 
@@ -496,6 +497,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - `--resume`: config, index and query-set hash checks, skip set, warm-up again, `session` increments; `--materialize`; truncated final line handling.
 - `--smoke`: 20 smoke groups, `read_write` cache, `estimate_eligible`, stop on `empty_output`.
 - Budget guard: price checks, smoke-run matching on the `models` block and active variants, estimate × (measured + 20), `--confirm-cost`, `--estimate-from`.
+- `scripts/run.py` (`bench run`) and its hatch entry, calling the M5.T2 runner; the measured mode only behind the budget guard.
 - Every invalid CLI combination of §9.3 fails before any work.
 
 **Acceptance criteria.** The tests of §9.4 for resume equivalence after 7 of 20 queries, config-hash abort, truncated and corrupt progress lines, smoke eligibility (one `http_500`, all refused), `empty_output` exit, duplicate-document smoke rerank billing, partial rerank hits, caps mismatch refusal, and invalid CLI combinations.
