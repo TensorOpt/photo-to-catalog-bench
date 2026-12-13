@@ -1,8 +1,13 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.31, ready for implementation after the section 2 checks
+Status: design v2.8.32, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.32
+
+- Duplicate values of a multi-valued field are dropped after cleaning (3.2's whitespace and trailing-period rules), so "Oak frame." and "Oak frame" count as one bullet; empty values after cleaning are dropped too (3.2).
+- `prepare_meta.json -> source_checksums` also covers `images/metadata/images.csv.gz` and `fetch_manifest.csv`, which prepare reads (10.4).
 
 ### Changes in v2.8.31
 
@@ -404,7 +409,7 @@ All systems search the **same set of products**.
 
 - **Product identity:** a listing's `product_id` is `<item_id>@<domain_name>` (for example `B084LLQH9N@amazon.ca`); `item_id` alone is not unique, since one `item_id` can be listed in several marketplaces (section 2 item 4). A listing has renders for a group when its `3dmodel_id` field names a 3D model whose render rows in `abo-mvr.csv` carry that group's `group_id` and the listing itself is in that group (3.5); a listing with renders but no MVR group never yields an MVR query.
 - **Inclusion:** every listing that has at least one valid catalog image (validity rule below) and an English `item_name` (language rule below), and whose images do not span two MVR groups (3.5). Listings that fail any test are excluded for all systems, so the galleries stay identical.
-- **Language rule.** For each text field that carries language tags, pick one tag per field: `en_US` if present, else the alphabetically first tag starting with `en_` (so `en_GB` before `en_IN`), else a bare `en`. A field with no English tag is left out of the document. For a field with several values under the winning tag (`bullet_point`, and any other multi-valued field), take all values under that tag in source order and drop exact duplicates. Fields without language tags are used as they are; `product_type` and `model_number` are lists of `{"value": ...}` without tags, whose values are used in source order. `products.jsonl` records the winning tag per field (3.7).
+- **Language rule.** For each text field that carries language tags, pick one tag per field: `en_US` if present, else the alphabetically first tag starting with `en_` (so `en_GB` before `en_IN`), else a bare `en`. A field with no English tag is left out of the document. For a field with several values under the winning tag (`bullet_point`, and any other multi-valued field), take all values under that tag in source order, clean each as below, and drop empty values and exact duplicates of the cleaned values. Fields without language tags are used as they are; `product_type` and `model_number` are lists of `{"value": ...}` without tags, whose values are used in source order. `products.jsonl` records the winning tag per field (3.7).
 - **Two gallery sizes,** selected by config:
   - `full` (primary): all listings that pass the inclusion rule. This is the realistic case: many distractors.
   - `small`, **one per query set**: `small-mvr` holds the listings of every group in `queries_mvr.csv` (measured, warm-up and smoke); `small-spin` holds the listings of every group in `queries_spin.csv` plus the MVR warm-up groups (warm-up results are discarded, but the queries must run). Nearly no distractors; shows how much of each system's error comes from the distractors. Every query has its relevant products in `full` and in its own query set's `small` gallery. On the command line `--gallery small` resolves to `small-<query_set>`.
@@ -1527,7 +1532,7 @@ Empty objects and lists above stand for the same structure as their first siblin
 ```json
 {"seed": 20261212, "pillow_version": "...",
  "source_checksums": {"abo-listings.tar": "<sha256>", "abo-images-small.tar": "<sha256>",
-                      "abo-mvr.csv.xz": "<sha256>", "<spin metadata key, if the spin set is on>": "<sha256>",
+                      "abo-mvr.csv.xz": "<sha256>", "images.csv.gz": "<sha256>", "fetch_manifest.csv": "<sha256>", "<spin metadata key, if the spin set is on>": "<sha256>",
                       "fetch_manifest.csv": "<sha256>"},
  "settings": {"doc_char_cap": 2000, "doc_byte_cap": 4096, "min_image_side": 32, "query_long_side": 768,
               "original_long_side": 512, "catalog_images": {"full": "small", "small": "small"}},
