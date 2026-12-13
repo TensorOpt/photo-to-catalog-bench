@@ -392,6 +392,8 @@ class _ReportHolder:
             self._set_report(namespace, tally, None)
             raise
         except Exception as exc:
+            if isinstance(exc, ScoreCountError) and exc.meta is not None:
+                tally.calls.append(exc.meta)  # the request completed and was paid for
             code, record = (exc.error_code, exc.record) if isinstance(exc, CallError) else (None, None)
             self._set_report(namespace, tally, CallFailure(type(exc).__name__, code, record))
             raise
@@ -765,19 +767,23 @@ class CachingRerankClient(_ReportHolder, RerankClient):
 
         def compute_whole(indexes: list[int]) -> Computed:
             scores = self._inner.rerank_scores(query, documents)
+            meta = self._read_call() if self._read_call else None
             if len(scores) != len(documents):
-                raise ValueError(f"client returned {len(scores)} scores for {len(documents)} documents")
-            return Computed(
-                [list(scores)],
-                self._read_call() if self._read_call else None,
-                batch_size=len(documents),
-                item_usage=True,
-            )
+                raise ScoreCountError(len(scores), len(documents), meta)
+            return Computed([list(scores)], meta, batch_size=len(documents), item_usage=True)
 
         (result,) = self._run(
             self._cache, self._mode, namespace, whole, compute_whole, items_per_request=len(documents)
         )
         return cast(list[float], result)
+
+
+class ScoreCountError(ValueError):
+    """A whole-request rerank returned the wrong number of scores; ``meta`` is the completed request's."""
+
+    def __init__(self, n_scores: int, n_documents: int, meta: CallMeta | None) -> None:
+        super().__init__(f"client returned {n_scores} scores for {n_documents} documents")
+        self.meta = meta
 
 
 class _NotStored(Exception):

@@ -642,7 +642,7 @@ class HttpClient:
                     self._finish(target, streaming)
                 else:
                     self._evict(target)  # a short or unread stream: the connection is out of step
-                if error_code in ("timeout", "connection"):
+                if error_code in _RETRYABLE_ERROR_CODES:
                     status = None  # no complete response
             if error_code == "":
                 os.replace(part, dest)
@@ -1215,8 +1215,13 @@ class _VlmConnector(Captioner):
     def _auth_headers(self, key: str) -> dict[str, str]:
         raise NotImplementedError
 
-    def _connector_body(self, image_b64: str, params: Mapping[str, Any]) -> dict[str, Any]:
-        """The request body the connector builds from ``params``: one user message, image first, no system prompt."""
+    @staticmethod
+    def _connector_body(model_id: str, image_b64: str, media_type: str, params: Mapping[str, Any]) -> dict[str, Any]:
+        """The request body: a function of the model ID, the image and its media type, and ``params`` only.
+
+        One user message, image first, no system prompt. It reads nothing from the connector, so a
+        setting reaches the request only through :meth:`_request_params` (and so the cache key).
+        """
         raise NotImplementedError
 
     def _reply(self, response: JsonResponse) -> _Reply:
@@ -1264,7 +1269,7 @@ class _VlmConnector(Captioner):
 
     def _body(self, image_b64: str) -> dict[str, Any]:
         params = self._request_params()
-        body = self._connector_body(image_b64, params)
+        body = self._connector_body(self.id, image_b64, _VLM_IMAGE_MEDIA_TYPE, params)
         _merge_extra_params(body, params["extra_params"])
         return body
 
@@ -1342,14 +1347,15 @@ class OpenAiCaptioner(_VlmConnector):
     def _auth_headers(self, key: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {key}"}
 
-    def _connector_body(self, image_b64: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _connector_body(model_id: str, image_b64: str, media_type: str, params: Mapping[str, Any]) -> dict[str, Any]:
         body: dict[str, Any] = {
-            "model": self.id,
+            "model": model_id,
             "messages": [
                 {
                     "role": "user",
                     "content": [
-                        {"type": "image_url", "image_url": {"url": f"data:{_VLM_IMAGE_MEDIA_TYPE};base64,{image_b64}"}},
+                        {"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{image_b64}"}},
                         {"type": "text", "text": params["prompt"]},
                     ],
                 }
@@ -1407,9 +1413,10 @@ class AnthropicCaptioner(_VlmConnector):
     def _auth_headers(self, key: str) -> dict[str, str]:
         return {"x-api-key": key, "anthropic-version": _ANTHROPIC_VERSION}
 
-    def _connector_body(self, image_b64: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _connector_body(model_id: str, image_b64: str, media_type: str, params: Mapping[str, Any]) -> dict[str, Any]:
         body: dict[str, Any] = {
-            "model": self.id,
+            "model": model_id,
             "max_tokens": params["max_tokens"],
             "messages": [
                 {
@@ -1417,7 +1424,7 @@ class AnthropicCaptioner(_VlmConnector):
                     "content": [
                         {
                             "type": "image",
-                            "source": {"type": "base64", "media_type": _VLM_IMAGE_MEDIA_TYPE, "data": image_b64},
+                            "source": {"type": "base64", "media_type": media_type, "data": image_b64},
                         },
                         {"type": "text", "text": params["prompt"]},
                     ],
@@ -1471,7 +1478,8 @@ class GeminiCaptioner(_VlmConnector):
     def _auth_headers(self, key: str) -> dict[str, str]:
         return {"x-goog-api-key": key}
 
-    def _connector_body(self, image_b64: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _connector_body(model_id: str, image_b64: str, media_type: str, params: Mapping[str, Any]) -> dict[str, Any]:
         generation: dict[str, Any] = {"maxOutputTokens": params["max_tokens"]}
         if params["temperature"] is not None:
             generation["temperature"] = params["temperature"]
@@ -1480,7 +1488,7 @@ class GeminiCaptioner(_VlmConnector):
                 {
                     "role": "user",
                     "parts": [
-                        {"inlineData": {"mimeType": _VLM_IMAGE_MEDIA_TYPE, "data": image_b64}},
+                        {"inlineData": {"mimeType": media_type, "data": image_b64}},
                         {"text": params["prompt"]},
                     ],
                 }

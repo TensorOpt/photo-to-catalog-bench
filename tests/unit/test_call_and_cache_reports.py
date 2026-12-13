@@ -26,6 +26,7 @@ from tests.unit.test_cache import (
     IMAGES,
     StubEmbedder,
     StubReranker,
+    call_meta,
     embed_scope,
     image_scope,
     make_embedder,
@@ -318,8 +319,6 @@ def test_rerank_of_100_documents_with_30_cached_reports_30_cached(cache: DiskCac
 
 def test_whole_request_rerank_reports_documents_as_items(cache: DiskCache) -> None:
     inner = StubReranker()
-    from tests.unit.test_cache import call_meta
-
     wrapped = CachingRerankClient(
         inner,
         cache,
@@ -524,3 +523,55 @@ def test_each_billing_unit_requires_its_billed_field(unit: str) -> None:
         reranker.rerank_scores("q", ["a"])
     assert info.value.error_code == "invalid_response"
     assert RERANK_BILLED_FIELD[unit] in str(info.value)
+
+
+# --- a request that completed is reported even when its response is unusable -------------------
+
+
+def test_a_wrong_vector_count_still_reports_the_completed_requests_call_meta(cache: DiskCache) -> None:
+    class ShortEmbedder(StubEmbedder):
+        def _embed(self, texts: Sequence[str], kind: str) -> list[list[float]]:
+            return super()._embed(texts, kind)[:-1]
+
+    inner = ShortEmbedder()
+    wrapped = CachingEmbedder(
+        inner, cache, mode=CacheMode.READ_WRITE, scope=embed_scope(), read_call=lambda: call_meta(inner.last_usage)
+    )
+    with pytest.raises(ValueError, match="responses for 2 items"):
+        wrapped.embed_documents(["a", "b"])
+    report = wrapped.last_report()
+    assert [call.usage for call in report.calls] == [{"input_tokens": 20}]
+    assert report.failure == CallFailure("ValueError", None, None)
+    assert stored_entries(cache) == []
+
+
+def test_a_wrong_score_count_in_whole_request_mode_still_reports_the_call_meta(cache: DiskCache) -> None:
+    inner = StubReranker()
+    inner.truncate = True
+    wrapped = CachingRerankClient(
+        inner,
+        cache,
+        mode=CacheMode.READ_WRITE,
+        scope=rerank_scope(),
+        pointwise=False,
+        read_call=lambda: call_meta(inner.last_usage),
+    )
+    with pytest.raises(ValueError, match="scores for 3 documents"):
+        wrapped.rerank_scores("q", ["a", "b", "c"])
+    report = wrapped.last_report()
+    assert [call.usage for call in report.calls] == [{"input_tokens": 21}]
+    assert (report.n_items_total, report.n_items_sent) == (3, 3)
+    assert report.failure == CallFailure("ScoreCountError", None, None)
+    assert stored_entries(cache) == []
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini"])
+def test_the_connector_body_is_a_function_of_model_image_media_type_and_params(
+    provider: str, prompt_file: Path
+) -> None:
+    captioner, _ = make(provider, prompt_file)
+    cls = type(captioner)
+    body = cls._connector_body("model-x", "QUJD", "image/png", captioner._request_params())
+    text = json.dumps(body)
+    assert "model-x" in text or provider == "gemini"  # Gemini carries the model in the URL path
+    assert "QUJD" in text and "image/png" in text and "image/jpeg" not in text
