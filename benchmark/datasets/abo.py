@@ -35,9 +35,13 @@ logger = get_logger(__name__)
 RENDER_MEMBER_ROOT = "abo-benchmark-material"
 MVR_SPLITS = ("train", "val-query", "val-target", "test-query", "test-target")
 VALIDATION_SPLITS = frozenset({"val-query", "val-target"})
+TEST_SPLITS = frozenset({"test-query", "test-target"})
 #: Purpose labels of the seeded picks (DESIGN.md §3); the first part of every ``derive_rng`` call.
 RENDER_PURPOSE = "render"
 SPIN_GROUP_ORDER_PURPOSE = "spin_group_order"
+#: Prepare's own picks (DESIGN.md §3.3): the order of a group's listings, and the draw of the reserved groups.
+MVR_LISTING_ORDER_PURPOSE = "mvr_listing_order"
+RESERVED_GROUPS_PURPOSE = "reserved_groups"
 #: Frames of a spin sequence are 5 degrees apart per azimuth index (DESIGN.md §3.4).
 DEGREES_PER_AZIMUTH_STEP = 5
 _RENDER_PATH = re.compile(r"(?:train|test)/(?P<model>[^/]+)/render/(?P<env>\d+)/render_(?P<view>\d+)\.jpg")
@@ -89,6 +93,7 @@ class MvrData:
 
     image_group: Mapping[str, str]
     validation_groups: frozenset[str]
+    test_groups: frozenset[str]  # groups with a ``test-query`` or ``test-target`` row; the rest are train groups
     renders: Mapping[tuple[str, str], tuple[RenderRef, ...]]  # sorted by (env_map, view_id)
 
 
@@ -110,6 +115,7 @@ class GroupAssignment:
     merged_into_mvr: int  # outside listings that joined an MVR group through a shared ``spin_id``
     turntable_groups: int
     single_groups: int
+    spin_ids_shared_by_two_mvr_groups: int  # ``spin_id``s whose listings sit in two different MVR groups
 
 
 @dataclass(frozen=True)
@@ -246,6 +252,7 @@ def read_mvr(path: Path) -> MvrData:
     """
     image_group: dict[str, str] = {}
     validation: set[str] = set()
+    test: set[str] = set()
     renders: dict[tuple[str, str], set[tuple[int, int]]] = {}
     with lzma.open(path, "rt", encoding="utf-8", newline="") as handle:
         for row in csv.DictReader(handle):
@@ -254,6 +261,8 @@ def read_mvr(path: Path) -> MvrData:
                 raise ValueError(f"unknown split_set {split!r} in {path.name}")
             if split in VALIDATION_SPLITS:
                 validation.add(group)
+            elif split in TEST_SPLITS:
+                test.add(group)
             if kind == "image":
                 if image_group.setdefault(row["image_id"], group) != group:
                     raise ValueError(f"image {row['image_id']} is in two groups in {path.name}")
@@ -267,6 +276,7 @@ def read_mvr(path: Path) -> MvrData:
     return MvrData(
         image_group=image_group,
         validation_groups=frozenset(validation),
+        test_groups=frozenset(test),
         renders={
             (group, model): tuple(RenderRef(group, model, env, view) for env, view in sorted(views))
             for (group, model), views in renders.items()
@@ -360,7 +370,8 @@ def assign_groups(listings: Sequence[Listing], image_group: Mapping[str, str]) -
         else:
             group_of[listing.product_id] = f"single-{listing.product_id}"
             singles += 1
-    return GroupAssignment(group_of, merged, len(turntables), singles)
+    shared_by_two = sum(len(groups) >= 2 for groups in groups_of_spin.values())
+    return GroupAssignment(group_of, merged, len(turntables), singles, shared_by_two)
 
 
 # --- seeded picks (DESIGN.md §3) -------------------------------------------------------------
@@ -381,6 +392,31 @@ def spin_group_order(seed: int, group_ids: Iterable[str]) -> list[str]:
     ordered = sorted(set(group_ids))
     permutation = derive_rng(seed, SPIN_GROUP_ORDER_PURPOSE).permutation(len(ordered))
     return [ordered[int(index)] for index in permutation]
+
+
+def mvr_listing_order(seed: int, group_id: str, product_ids: Iterable[str]) -> list[str]:
+    """The order in which prepare tries a group's listings for its query (DESIGN.md §3.3): a permutation
+    drawn from ``derive_rng(seed, "mvr_listing_order", group_id)`` over the product IDs sorted ascending."""
+    ordered = sorted(set(product_ids))
+    permutation = derive_rng(seed, MVR_LISTING_ORDER_PURPOSE, group_id).permutation(len(ordered))
+    return [ordered[int(index)] for index in permutation]
+
+
+def draw_reserved_groups(
+    seed: int, validation_groups: Iterable[str], warmup: int, smoke: int
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The reserved warm-up and smoke groups (DESIGN.md §3.3): a permutation drawn from
+    ``derive_rng(seed, "reserved_groups")`` over the usable validation-split groups sorted ascending; the
+    first ``warmup`` are the warm-up groups, the next ``smoke`` the smoke groups.
+
+    ``ValueError`` when there are fewer than ``warmup + smoke`` groups.
+    """
+    ordered = sorted(set(validation_groups))
+    if len(ordered) < warmup + smoke:
+        raise ValueError(f"{len(ordered)} validation groups are fewer than the {warmup + smoke} to reserve")
+    permutation = derive_rng(seed, RESERVED_GROUPS_PURPOSE).permutation(len(ordered))
+    drawn = [ordered[int(index)] for index in permutation[: warmup + smoke]]
+    return tuple(drawn[:warmup]), tuple(drawn[warmup:])
 
 
 # --- the fetch selection (DESIGN.md §3.1) ----------------------------------------------------

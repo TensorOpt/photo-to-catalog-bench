@@ -25,7 +25,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M2.T1 | TO-226 | Section 2 data checks (items 1 to 6) | M0.T1 | signed off |
 | M2.T2 | TO-227 | `bench data fetch` | M1.T5, M2.T1 | signed off |
 | M2.T3 | TO-228 | `bench data prepare`: gallery, documents, catalog images | M2.T2 | signed off |
-| M2.T4 | TO-229 | `bench data prepare`: relevance groups and MVR queries | M2.T3, M1.T8 | in progress |
+| M2.T4 | TO-229 | `bench data prepare`: relevance groups and MVR queries | M2.T3, M1.T8 | done |
 | M2.T5 | TO-230 | `bench data prepare`: turntable (spin) query set | M2.T4 | todo |
 | M3.T1 | TO-231 | `bench verify cross-modal` and `bench verify rerank-pointwise` | M1.T6, M2.T4 | todo |
 | M3.T2 | TO-232 | Section 2 API checks (items 7 to 10) | M3.T1 | todo |

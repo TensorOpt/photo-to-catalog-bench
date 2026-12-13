@@ -537,6 +537,44 @@ def test_exclusions_csv_is_sorted_by_entity_id_reason(tmp_path: Path) -> None:
     assert _read(path) == "entity,id,reason\nimage,z,invalid\nproduct,A,x\nproduct,A,y\nproduct,B,x\n"
 
 
+def test_groups_csv_is_sorted_by_group_then_product(tmp_path: Path) -> None:
+    rows = [
+        {"group_id": "turntable-s1", "product_id": "B"}, {"group_id": "G2", "product_id": "Z"},
+        {"group_id": "G2", "product_id": "A"}, {"group_id": "G1", "product_id": "M"},
+    ]  # fmt: skip
+    path = io_csv.write_groups_csv(rows, tmp_path)
+    assert path.name == "groups.csv"
+    assert _read(path) == "group_id,product_id\nG1,M\nG2,A\nG2,Z\nturntable-s1,B\n"
+
+
+def _query_row(query_id: str, **override: object) -> dict[str, object]:
+    row: dict[str, object] = {
+        "query_id": query_id, "group_id": "G1", "product_id": "A@x", "role": "measured", "source_path": "renders/M/0/render_1.jpg",
+        "view_id": 1, "env_map": 0, "frame_index": None, "yaw_deg": None, "query_path": f"queries/mvr/{query_id}.jpg",
+        "width": 768, "height": 512, "bytes": 1234, "sha512": "ab",
+    }  # fmt: skip
+    return row | override
+
+
+def test_queries_csv_columns_order_and_empty_cells(tmp_path: Path) -> None:
+    path = io_csv.write_queries_csv([_query_row("mvr-G2"), _query_row("mvr-G1")], "mvr", tmp_path)
+    assert path.name == "queries_mvr.csv"
+    lines = _read(path).splitlines()
+    assert lines[0] == (
+        "query_id,group_id,product_id,role,source_path,view_id,env_map,frame_index,yaw_deg,query_path,width,height,bytes,sha512"
+    )
+    assert lines[1].startswith("mvr-G1,G1,A@x,measured,renders/M/0/render_1.jpg,1,0,,,queries/mvr/mvr-G1.jpg,768,512,1234,ab")
+    assert lines[2].startswith("mvr-G2,")
+
+
+def test_queries_csv_names_the_query_set_and_rejects_an_unknown_one(tmp_path: Path) -> None:
+    assert io_csv.write_queries_csv([], "spin", tmp_path).name == "queries_spin.csv"
+    with pytest.raises(ValueError, match="query set"):
+        io_csv.write_queries_csv([], "other", tmp_path)
+    with pytest.raises(ValueError, match="missing"):
+        io_csv.write_queries_csv([{"query_id": "q"}], "mvr", tmp_path)
+
+
 def test_prepare_meta_has_sorted_keys_and_a_final_newline(tmp_path: Path) -> None:
     path = io_csv.write_prepare_meta({"seed": 1, "a": {"z": 1, "b": 2}}, tmp_path)
     text = _read(path)

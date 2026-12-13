@@ -87,6 +87,14 @@ CATALOG_IMAGES_HEADER: tuple[str, ...] = (
 
 EXCLUSIONS_HEADER: tuple[str, ...] = ("entity", "id", "reason")
 
+GROUPS_HEADER: tuple[str, ...] = ("group_id", "product_id")
+
+QUERIES_HEADER: tuple[str, ...] = (
+    "query_id", "group_id", "product_id", "role", "source_path", "view_id", "env_map", "frame_index", "yaw_deg",
+    "query_path", "width", "height", "bytes", "sha512",
+)  # fmt: skip
+QUERY_SETS: tuple[str, ...] = ("mvr", "spin")
+
 PRODUCT_KEYS = frozenset(
     {"product_id", "group_id", "small_galleries", "item_name", "product_type", "doc_text", "doc_capped", "lang_tags", "image_ids"}
 )
@@ -526,6 +534,20 @@ def write_exclusions_csv(rows: Iterable[Mapping[str, Any]], output_dir: str | Pa
     """Write ``exclusions.csv`` sorted by ``entity, id, reason``."""
     ordered = sorted(rows, key=lambda row: (row["entity"], row["id"], row["reason"]))
     return _write_table(EXCLUSIONS_HEADER, ordered, "exclusions.csv", output_dir)
+
+
+def write_groups_csv(rows: Iterable[Mapping[str, Any]], output_dir: str | Path) -> Path:
+    """Write ``groups.csv`` sorted by ``group_id, product_id``."""
+    ordered = sorted(rows, key=lambda row: (row["group_id"], row["product_id"]))
+    return _write_table(GROUPS_HEADER, ordered, "groups.csv", output_dir)
+
+
+def write_queries_csv(rows: Iterable[Mapping[str, Any]], query_set: str, output_dir: str | Path) -> Path:
+    """Write ``queries_<query_set>.csv`` sorted by ``query_id``; a column that does not apply is ``None`` (empty)."""
+    if query_set not in QUERY_SETS:
+        raise ValueError(f"unknown query set {query_set!r}, expected one of {list(QUERY_SETS)}")
+    ordered = sorted(rows, key=lambda row: row["query_id"])
+    return _write_table(QUERIES_HEADER, ordered, f"queries_{query_set}.csv", output_dir)
 
 
 def write_prepare_meta(meta: Mapping[str, Any], output_dir: str | Path) -> Path:

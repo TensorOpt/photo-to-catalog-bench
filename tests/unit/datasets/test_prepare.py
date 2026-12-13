@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import csv
-import dataclasses
 import gzip
 import hashlib
 import json
@@ -16,7 +14,7 @@ import PIL
 import pytest
 from PIL import Image
 
-from benchmark.config import Config, load_config
+from benchmark.config import Config
 from benchmark.datasets import prepare
 from benchmark.datasets.abo import select_candidates_for_fetch
 from benchmark.datasets.prepare import PrepareError, run_prepare
@@ -25,23 +23,14 @@ from tests.unit.datasets.prepare_raw import (
     Raw,
     image_bytes,
     listing_row,
+    make_config,
+    prepared_dir,
+    read_csv,
+    read_products,
     small_path,
+    snapshot,
     tagged,
 )
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-
-
-def make_config(tmp_path: Path, *, full: str = "small", small: str = "small", **dataset: Any) -> Config:
-    base = load_config(REPO_ROOT / "config.yaml")
-    dataset_config = dataclasses.replace(base.dataset, doc_template=REPO_ROOT / "config" / "doc_template.txt", **dataset)
-    catalog = dataclasses.replace(base.defaults.catalog_images, full=full, small=small)
-    return dataclasses.replace(
-        base,
-        dataset=dataset_config,
-        defaults=dataclasses.replace(base.defaults, catalog_images=catalog),
-        paths=dataclasses.replace(base.paths, data_dir=tmp_path / "data"),
-    )
 
 
 def standard_raw(tmp_path: Path) -> Raw:
@@ -75,27 +64,9 @@ def standard_raw(tmp_path: Path) -> Raw:
     return raw
 
 
-def prepared_dir(config: Config) -> Path:
-    return config.paths.data_dir / "prepared"
-
-
-def read_products(config: Config) -> list[dict[str, Any]]:
-    text = (prepared_dir(config) / "products.jsonl").read_text(encoding="utf-8")
-    return [json.loads(line) for line in text.splitlines()]
-
-
-def read_csv(path: Path) -> list[dict[str, str]]:
-    with path.open(encoding="utf-8", newline="") as handle:
-        return list(csv.DictReader(handle))
-
-
 def run(raw: Raw, config: Config) -> dict[str, Any]:
     raw.write()
     return dict(run_prepare(config))
-
-
-def snapshot(root: Path) -> dict[str, bytes]:
-    return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
 
 
 GALLERY = ["A1@amazon.ca", "A1@amazon.com", "A4@amazon.com", "A6@amazon.com", "A7@amazon.com"]
@@ -338,14 +309,6 @@ def test_gallery_switched_to_original_without_fetch_fails(tmp_path: Path) -> Non
     raw.manifest_skip = frozenset({"i12"})  # the manifest says nothing about this original
     raw.write()
     with pytest.raises(PrepareError, match="i12"):
-        run_prepare(config)
-
-
-def test_small_galleries_at_original_wait_for_the_group_step(tmp_path: Path) -> None:
-    config = make_config(tmp_path, full="small", small="original")
-    raw = standard_raw(tmp_path)
-    raw.write()
-    with pytest.raises(PrepareError, match="small"):
         run_prepare(config)
 
 

@@ -18,8 +18,10 @@ from benchmark.datasets.abo import (
     Listing,
     RenderRef,
     assign_groups,
+    draw_reserved_groups,
     english_tag,
     image_is_valid,
+    mvr_listing_order,
     pick_render,
     read_image_index,
     read_listings,
@@ -129,6 +131,7 @@ def test_read_mvr_groups_images_validation_and_renders(raw: Path) -> None:
     mvr = read_mvr(raw / "benchmarks" / "abo-mvr.csv.xz")
     assert mvr.image_group == {image: group for image, (group, _split) in IMAGE_GROUPS.items()}
     assert mvr.validation_groups == frozenset({"G2"})  # val-query and val-target rows
+    assert mvr.test_groups == frozenset({"G3"})  # test-query and test-target rows; the other groups are train
     assert mvr.renders[("G1", "M1")] == (RenderRef("G1", "M1", 0, 1), RenderRef("G1", "M1", 0, 2), RenderRef("G1", "M1", 1, 3))
     # the path root (train/ or test/) does not follow the split label and plays no part
     assert mvr.renders[("G3", "M5")] == (RenderRef("G3", "M5", 0, 8), RenderRef("G3", "M5", 2, 7))
@@ -204,6 +207,7 @@ def test_groups_follow_the_mvr_group_of_the_images_else_turntable_else_single() 
         "L6@d": "single-L6@d", "L7@d": "single-L7@d",
     }  # fmt: skip
     assert (result.merged_into_mvr, result.turntable_groups, result.single_groups) == (1, 1, 2)
+    assert result.spin_ids_shared_by_two_mvr_groups == 0
 
 
 def test_a_spin_id_shared_by_two_mvr_groups_leaves_both_groups_and_the_outsiders_alone() -> None:
@@ -217,6 +221,17 @@ def test_a_spin_id_shared_by_two_mvr_groups_leaves_both_groups_and_the_outsiders
     assert group_of["L3@d"] == group_of["L4@d"] == "turntable-s"  # two or more outsiders still form one
     lone = assign_groups(listings[:3], image_group).group_of
     assert lone["L3@d"] == "single-L3@d"
+    assert assign_groups(listings, image_group).spin_ids_shared_by_two_mvr_groups == 1
+    assert assign_groups(listings[:3], image_group).spin_ids_shared_by_two_mvr_groups == 1
+
+
+def test_an_excluded_listing_never_changes_a_group() -> None:
+    """Merging runs over the gallery listings handed in: without the non-English L2, L1 and L3 stay apart."""
+    image_group = {"b": "G2"}
+    all_listings = [listing("L1", ("z1",), spin="s"), listing("L2", ("b",), spin="s"), listing("L3", ("z2",), spin="t")]
+    gallery = [item for item in all_listings if item.item_id != "L2"]
+    assert assign_groups(all_listings, image_group).group_of["L1@d"] == "G2"
+    assert assign_groups(gallery, image_group).group_of["L1@d"] == "single-L1@d"
 
 
 def test_a_listing_spanning_two_mvr_groups_is_not_assignable() -> None:
@@ -253,6 +268,32 @@ def test_spin_group_order_is_a_seeded_permutation_independent_of_input_order() -
     b = spin_group_order(11, list(reversed(groups)))
     assert a == b and sorted(a) == sorted(groups) and a != sorted(groups)
     assert spin_group_order(12, groups) != a
+
+
+def test_mvr_listing_order_is_a_seeded_permutation_independent_of_input_order() -> None:
+    products = [f"P{n:02d}@d" for n in range(30)]
+    a = mvr_listing_order(5, "G1", products)
+    assert a == mvr_listing_order(5, "G1", list(reversed(products))) and sorted(a) == products and a != products
+    assert mvr_listing_order(5, "G2", products) != a and mvr_listing_order(6, "G1", products) != a
+    expected = derive_rng(5, "mvr_listing_order", "G1").permutation(30)
+    assert a == [products[int(index)] for index in expected]
+    assert mvr_listing_order(5, "G1", ["only@d"]) == ["only@d"]
+
+
+def test_draw_reserved_groups_is_a_seeded_draw_of_distinct_groups() -> None:
+    groups = [f"G{n:03d}" for n in range(60)]
+    warmup, smoke = draw_reserved_groups(3, groups, 20, 20)
+    assert len(warmup) == len(smoke) == 20 and len(set(warmup) | set(smoke)) == 40 and set(warmup + smoke) <= set(groups)
+    assert (warmup, smoke) == draw_reserved_groups(3, list(reversed(groups)), 20, 20)
+    assert draw_reserved_groups(4, groups, 20, 20) != (warmup, smoke)
+    permutation = derive_rng(3, "reserved_groups").permutation(60)
+    assert warmup == tuple(groups[int(i)] for i in permutation[:20]) and smoke == tuple(groups[int(i)] for i in permutation[20:40])
+    assert draw_reserved_groups(3, groups[:40], 20, 20)[0] != () and draw_reserved_groups(3, [], 0, 0) == ((), ())
+
+
+def test_draw_reserved_groups_refuses_too_few_groups() -> None:
+    with pytest.raises(ValueError, match="39 .* 40"):
+        draw_reserved_groups(3, [f"G{n}" for n in range(39)], 20, 20)
 
 
 # --- select_candidates_for_fetch -------------------------------------------------------------

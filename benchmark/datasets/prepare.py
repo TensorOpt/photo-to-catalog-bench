@@ -1,8 +1,8 @@
 """``bench data prepare``: the shared gallery, its documents and its catalog images (DESIGN.md §3.2, §3.6, §3.7).
 
 Reads only ``data/raw/`` and writes only ``data/prepared/``. This module holds the steps for the
-gallery, the product documents and the catalog images; the relevance-group, query and spin steps are
-added to :func:`run_prepare` by their own tasks. Every output is sorted as DESIGN.md §3.7 says, so a
+gallery, its relevance groups and product documents, the MVR queries and the catalog images; the spin
+step is added to :func:`run_prepare` by its own task. Every output is sorted as DESIGN.md §3.7 says, so a
 re-run on the same inputs with the same seed gives byte-identical files.
 """
 
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +22,17 @@ from benchmark.common.models import Product
 from benchmark.config import CatalogImages as CatalogImagesConfig
 from benchmark.config import Config
 from benchmark.datasets.abo import (
+    GroupAssignment,
+    Listing,
+    MvrData,
+    RenderRef,
     SmallImages,
     assign_groups,
+    draw_reserved_groups,
     image_is_valid,
     listing_mvr_groups,
+    mvr_listing_order,
+    pick_render,
     read_image_index,
     read_listings,
     read_mvr,
@@ -44,12 +51,15 @@ from benchmark.datasets.images import (
     normalise_to_rgb,
     resize_long_side,
 )
+from benchmark.evaluation.stats import mde_by_discordance
 from benchmark.io_csv import (
     write_bytes_atomic,
     write_catalog_images_csv,
     write_exclusions_csv,
+    write_groups_csv,
     write_prepare_meta,
     write_products_jsonl,
+    write_queries_csv,
 )
 
 logger = get_logger(__name__)
@@ -69,6 +79,12 @@ REASON_TWO_MVR_GROUPS = "two_mvr_groups"
 REASON_NO_VALID_IMAGE = "no_valid_image"
 REASON_INVALID = "invalid"
 REASON_ABSENT = "absent"
+#: Reason of a ``group`` row of ``exclusions.csv``: no listing of the group gave a usable render (DESIGN.md §3.3).
+REASON_NO_QUERY_LISTING = "no_query_listing"
+#: Roles of a query (DESIGN.md §3.3, §3.7) and the galleries a product can belong to besides ``full`` (§3.2).
+ROLE_MEASURED, ROLE_WARMUP, ROLE_SMOKE = "measured", "warmup", "smoke"
+SMALL_MVR = "small-mvr"
+MVR_QUERY_SET = "mvr"
 _SMALL_DIR = "catalog_small"
 _ORIGINAL_DIR = "catalog_512"
 
@@ -109,6 +125,9 @@ class Gallery:
     capped_documents: int
     max_doc_text_bytes: int
     images: SmallImages  # validity of the ``small`` images, decoded once
+    listings: Mapping[str, Listing]  # the gallery listings by ``product_id``
+    mvr: MvrData
+    assignment: GroupAssignment  # relevance groups of the gallery listings and the merge counts
 
 
 @dataclass(frozen=True)
@@ -160,7 +179,8 @@ def build_gallery(raw_dir: Path, config: Config) -> Gallery:
             exclusions.add(Exclusion("product", listing.product_id, REASON_NO_VALID_IMAGE))
             continue
         kept.append((listing, fields, valid))
-    group_of = assign_groups([listing for listing, _, _ in kept], mvr.image_group).group_of
+    assignment = assign_groups([listing for listing, _, _ in kept], mvr.image_group)
+    group_of = assignment.group_of
     products = []
     for listing, fields, valid in kept:  # ``listings`` is sorted by product_id
         document = cap_text(render_document(template, fields), dataset.doc_char_cap, dataset.doc_byte_cap)
@@ -184,6 +204,149 @@ def build_gallery(raw_dir: Path, config: Config) -> Gallery:
         capped_documents=sum(product.doc_capped for product in products),
         max_doc_text_bytes=max((len(product.doc_text.encode("utf-8")) for product in products), default=0),
         images=images,
+        listings={listing.product_id: listing for listing, _, _ in kept},
+        mvr=mvr,
+        assignment=assignment,
+    )
+
+
+@dataclass(frozen=True)
+class Query:
+    """One row of ``queries_mvr.csv`` (DESIGN.md §3.7); paths are below ``data/raw/`` and ``data/prepared/``."""
+
+    query_id: str
+    group_id: str
+    product_id: str
+    role: str  # measured | warmup | smoke
+    source_path: str  # the render, below data/raw/
+    view_id: int
+    env_map: int
+    query_path: str
+    width: int
+    height: int
+    bytes: int
+    sha512: str
+
+
+@dataclass(frozen=True)
+class MvrQueries:
+    """The primary query set and what it dropped (DESIGN.md §3.3)."""
+
+    queries: tuple[Query, ...]  # sorted by query_id
+    exclusions: tuple[Exclusion, ...]  # entity ``render`` and ``group``
+    with_renders_by_split: Mapping[str, int]  # train | val | test: groups with render rows in ``abo-mvr.csv``
+    usable: int  # groups with a query before the reserved groups are taken out
+    reserved: int
+    measured: int
+
+
+def _render_status(manifest: Mapping[str, Mapping[str, str]], raw_dir: Path, ref: RenderRef, min_side: int) -> str | None:
+    """``None`` when the render passes, else the reason of its ``exclusions.csv`` row (DESIGN.md §3.3).
+
+    ``PrepareError`` when ``fetch_manifest.csv`` has no row for the render or lists it ``ok`` while the file is
+    missing: fetch has to run again.
+    """
+    row = manifest.get(ref.member_name)
+    if row is None:
+        raise PrepareError(
+            f"the render {ref.member_name} (group {ref.group_id}) is not in fetch_manifest.csv: run bench data fetch again"
+        )
+    status = row["status"]
+    if status == "absent":
+        return REASON_ABSENT
+    if status != "ok":
+        raise PrepareError(f"fetch_manifest.csv: unknown status {status!r} for {ref.member_name}")
+    source = raw_dir / ref.dest
+    if not source.is_file():
+        raise PrepareError(f"fetch_manifest.csv lists {ref.dest} as ok but {source} is missing: run bench data fetch again")
+    return None if image_is_valid(source, min_side) else REASON_INVALID
+
+
+def _pick_queries(gallery: Gallery, raw_dir: Path, config: Config) -> tuple[dict[str, tuple[str, RenderRef]], set[Exclusion]]:
+    """For each MVR group with renders, the first listing in the seeded order whose render is usable.
+
+    The candidates of a group are the gallery listings in it (by their own images) whose ``3dmodel_id``
+    names a model with render rows under that group, in :func:`mvr_listing_order`; each candidate's render is
+    :func:`pick_render`, the pick fetch made (DESIGN.md §3.3). A failing render is recorded and the next
+    candidate is tried; a group without a usable candidate is dropped and recorded.
+    """
+    mvr = gallery.mvr
+    manifest = read_manifest(raw_dir / SOURCE_FILES["fetch_manifest.csv"])
+    candidates: dict[str, list[str]] = {}
+    for product_id, listing in gallery.listings.items():
+        own = listing_mvr_groups(listing, mvr.image_group)
+        if len(own) == 1 and listing.model_id and (next(iter(own)), listing.model_id) in mvr.renders:
+            candidates.setdefault(next(iter(own)), []).append(product_id)
+    picked: dict[str, tuple[str, RenderRef]] = {}
+    exclusions: set[Exclusion] = set()
+    for group in sorted({group for group, _model in mvr.renders}):
+        for product_id in mvr_listing_order(config.seed, group, candidates.get(group, ())):
+            listing = gallery.listings[product_id]
+            ref = pick_render(config.seed, product_id, mvr.renders[(group, str(listing.model_id))])
+            reason = _render_status(manifest, raw_dir, ref, config.dataset.min_image_side)
+            if reason is None:
+                picked[group] = (product_id, ref)
+                break
+            exclusions.add(Exclusion("render", product_id, reason))
+        else:
+            exclusions.add(Exclusion("group", group, REASON_NO_QUERY_LISTING))
+    return picked, exclusions
+
+
+def build_mvr_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, config: Config) -> MvrQueries:
+    """Pick one query per MVR group, reserve the warm-up and smoke groups, and materialise the images.
+
+    ``PrepareError`` (before anything is written) when fewer than ``reserved_groups.warmup + smoke`` usable
+    validation-split groups or fewer than ``min_usable_groups`` usable groups exist (DESIGN.md §3.3); a
+    group is usable when it has a query. The reserved groups come out of the usable validation groups.
+    """
+    dataset = config.dataset
+    picked, exclusions = _pick_queries(gallery, raw_dir, config)
+    validation = sorted(set(picked) & gallery.mvr.validation_groups)
+    wanted = dataset.reserved_groups.warmup + dataset.reserved_groups.smoke
+    if len(validation) < wanted:
+        raise PrepareError(
+            f"{len(validation)} usable validation groups, fewer than the {wanted} to reserve "
+            f"({dataset.reserved_groups.warmup} warm-up + {dataset.reserved_groups.smoke} smoke): see DESIGN.md §3.3"
+        )
+    if len(picked) < dataset.min_usable_groups:
+        raise PrepareError(
+            f"{len(picked)} usable groups, fewer than dataset.min_usable_groups = {dataset.min_usable_groups}: see DESIGN.md §3.3"
+        )
+    warmup, smoke = draw_reserved_groups(config.seed, validation, dataset.reserved_groups.warmup, dataset.reserved_groups.smoke)
+    role_of = {**dict.fromkeys(picked, ROLE_MEASURED), **dict.fromkeys(warmup, ROLE_WARMUP), **dict.fromkeys(smoke, ROLE_SMOKE)}
+    queries: list[Query] = []
+    directory = f"queries/{MVR_QUERY_SET}"
+    for group, (product_id, ref) in sorted(picked.items()):
+        query_id = f"mvr-{group}"
+        if Path(query_id).name != query_id:
+            raise PrepareError(f"group id {group!r} does not make a file name")
+        relative = f"{directory}/{query_id}.jpg"
+        data, (width, height) = _resized_jpeg(raw_dir / ref.dest, dataset.query_long_side, dataset.jpeg_quality)
+        _write_image(prepared_dir / relative, data)
+        queries.append(
+            Query(query_id, group, product_id, role_of[group], ref.dest, ref.view_id, ref.env_map, relative,
+                  width, height, len(data), hashlib.sha512(data).hexdigest())
+        )  # fmt: skip
+    _remove_unlisted(prepared_dir / "queries" / MVR_QUERY_SET, {f"{query.query_id}.jpg" for query in queries})
+    mvr = gallery.mvr
+    with_renders = {group for group, _model in mvr.renders}
+    by_split = {
+        "val": len(with_renders & mvr.validation_groups),
+        "test": len(with_renders & mvr.test_groups),
+    }
+    by_split["train"] = len(with_renders) - by_split["val"] - by_split["test"]
+    logger.info(
+        "mvr queries: %d usable of %d groups with renders, %d reserved, %d measured",
+        len(picked), len(with_renders), len(warmup) + len(smoke), len(picked) - len(warmup) - len(smoke),
+    )  # fmt: skip
+    return MvrQueries(
+        queries=tuple(queries),
+        exclusions=tuple(sorted(exclusions, key=lambda e: (e.entity, e.id, e.reason))),
+        with_renders_by_split=dict(sorted(by_split.items())),
+        usable=len(picked),
+        reserved=len(warmup) + len(smoke),
+        measured=len(picked) - len(warmup) - len(smoke),
     )
 
 
@@ -210,14 +373,21 @@ def _prepare_small(gallery: Gallery, image_id: str, prepared_dir: Path, quality:
     return _describe(prepared_dir, relative, normalised.size), True
 
 
+def _resized_jpeg(source: Path, long_side: int, quality: int) -> tuple[bytes, tuple[int, int]]:
+    """Decode ``source``, normalise it (DESIGN.md §3.6), resize to ``long_side`` (no upscaling) and encode
+    it as baseline JPEG without metadata: the one recipe of ``catalog_512`` images and query images."""
+    with Image.open(source) as image:
+        image.load()
+        resized = resize_long_side(normalise_to_rgb(image), long_side)
+    return encode_jpeg(resized, quality), resized.size
+
+
 def _prepare_original(source: Path, image_id: str, prepared_dir: Path, config: Config) -> _File:
     """Resize an original once to ``original_long_side`` (no upscaling) into ``catalog_512/``."""
     relative = f"{_ORIGINAL_DIR}/{image_id}.jpg"
-    with Image.open(source) as image:
-        image.load()
-        resized = resize_long_side(normalise_to_rgb(image), config.dataset.original_long_side)
-    _write_image(prepared_dir / relative, encode_jpeg(resized, config.dataset.jpeg_quality))
-    return _describe(prepared_dir, relative, resized.size)
+    data, size = _resized_jpeg(source, config.dataset.original_long_side, config.dataset.jpeg_quality)
+    _write_image(prepared_dir / relative, data)
+    return _describe(prepared_dir, relative, size)
 
 
 def _wants_original(product: Product, catalog_images: CatalogImagesConfig) -> bool:
@@ -308,26 +478,46 @@ def source_checksums(raw_dir: Path) -> dict[str, str]:
     return checksums
 
 
+def _with_small_galleries(gallery: Gallery, queries: MvrQueries) -> Gallery:
+    """The gallery with ``small_galleries`` set: ``small-mvr`` holds every product of a group in
+    ``queries_mvr.csv``, warm-up and smoke groups included (DESIGN.md §3.2). ``small-spin`` is added by the
+    spin step, so only ``small-mvr`` is listed so far."""
+    query_groups = {query.group_id for query in queries.queries}
+    products = tuple(
+        replace(product, small_galleries=(SMALL_MVR,) if product.group_id in query_groups else ()) for product in gallery.products
+    )
+    return replace(gallery, products=products)
+
+
 def run_prepare(config: Config) -> Mapping[str, Any]:
     """Run ``bench data prepare`` and return the content of ``prepare_meta.json``.
 
-    Reads only ``data/raw/`` and writes only ``data/prepared/``. ``PrepareError`` when a raw input is missing, or when the ``small`` galleries are
-    configured at ``original`` while ``full`` is not: which products they hold is decided by the
-    relevance-group step, which is not part of this run yet.
+    Reads only ``data/raw/`` and writes only ``data/prepared/``. Steps: the gallery and its relevance groups,
+    the MVR queries (``PrepareError`` below the group minimums, before anything else is written), the
+    catalog images of the galleries configured with ``original`` (which products the ``small`` galleries
+    hold is known by then) and the files. ``PrepareError`` also when a raw input is missing.
     """
     catalog_config = config.defaults.catalog_images
-    if catalog_config.small == "original" and catalog_config.full != "original":
-        raise PrepareError(
-            "defaults.catalog_images.small is 'original' but full is not: the products of the small galleries "
-            "are chosen by the query-group step, which this run does not include yet"
-        )
     raw_dir = config.paths.data_dir / "raw"
     prepared_dir = config.paths.data_dir / "prepared"
     checksums = source_checksums(raw_dir)
     gallery = build_gallery(raw_dir, config)
+    queries = build_mvr_queries(gallery, raw_dir, prepared_dir, config)
+    gallery = _with_small_galleries(gallery, queries)
     catalog = prepare_catalog_images(gallery, raw_dir, prepared_dir, config)
-    excluded = {entity: sum(e.entity == entity for e in gallery.exclusions) for entity in EXCLUSION_ENTITIES}
+    exclusions = sorted({*gallery.exclusions, *queries.exclusions}, key=lambda e: (e.entity, e.id, e.reason))
+    excluded = {entity: sum(e.entity == entity for e in exclusions) for entity in EXCLUSION_ENTITIES}
     dataset = config.dataset
+    assignment = gallery.assignment
+    power_check = {
+        "n_groups": queries.measured,
+        "alpha": config.stats.power.alpha,
+        "mde_by_discordance": [
+            {"d": entry.d, "mde": entry.mde, "reachable": entry.reachable}
+            for entry in mde_by_discordance(queries.measured, config.stats.power)
+        ],
+    }
+    logger.info("power check: N = %d measured groups, %s", queries.measured, power_check["mde_by_discordance"])
     meta: dict[str, Any] = {
         "seed": config.seed,
         "pillow_version": PIL.__version__,
@@ -347,8 +537,18 @@ def run_prepare(config: Config) -> Mapping[str, Any]:
             "original_fallbacks": catalog.original_fallbacks,
             "capped_documents": gallery.capped_documents,
             "excluded": excluded,
+            "turntable_groups": assignment.turntable_groups,
+            "listings_joined_mvr_by_spin": assignment.merged_into_mvr,
+            "spin_ids_shared_by_two_mvr_groups": assignment.spin_ids_shared_by_two_mvr_groups,
+        },
+        "mvr_groups": {
+            "with_renders_by_split": dict(queries.with_renders_by_split),
+            "usable": queries.usable,
+            "reserved": queries.reserved,
+            "measured": queries.measured,
         },
         "max_doc_text_bytes": gallery.max_doc_text_bytes,
+        "power_check": power_check,
     }
     write_products_jsonl(
         (
@@ -362,6 +562,8 @@ def run_prepare(config: Config) -> Mapping[str, Any]:
         prepared_dir,
     )  # fmt: skip
     write_catalog_images_csv((vars(row) for row in catalog.rows), prepared_dir)
-    write_exclusions_csv((vars(e) for e in gallery.exclusions), prepared_dir)
+    write_groups_csv(({"group_id": p.group_id, "product_id": p.product_id} for p in gallery.products), prepared_dir)
+    write_queries_csv((vars(query) | {"frame_index": None, "yaw_deg": None} for query in queries.queries), MVR_QUERY_SET, prepared_dir)
+    write_exclusions_csv((vars(e) for e in exclusions), prepared_dir)
     write_prepare_meta(meta, prepared_dir)
     return meta
