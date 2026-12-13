@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.25, ready for implementation after the section 2 checks
+Status: design v2.8.26, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.26
+
+- Image-detail options inside message parts (OpenAI `detail`) are never sent: `extra_params` merges only into objects, so it cannot reach a list element; options that live in an object (Gemini `generationConfig` fields) can still be set there (4.2). A caption cache hit returns the stored token counts, so token cells stay filled on a hit (5.2); the stored caption entry therefore holds them (5.9). `Caption.stop_reason` holds the raw provider value only (5.6).
 
 ### Changes in v2.8.25
 
@@ -452,7 +456,7 @@ All model choices live in `config.yaml`. Record the exact model ID or revision s
 
 ### 4.2 System A: caption, then text search
 
-1. **Caption.** Send the query image to a VLM with the fixed prompt below. `temperature = 0` and `max_tokens = 150` by default; section 2 item 9 may change them (for example `temperature: null`, or a larger `max_tokens` for a reasoning model that cannot fully disable thinking), and any change is recorded in `docs/data-notes.md` and in the run manifest. Model: `models.vlm` (9.7). **Message layout, every provider:** one user message, no system prompt, the image part first and the prompt text second; provider image-detail or resolution options (for example OpenAI `detail`) are not sent unless set in `models.vlm.extra_params`.
+1. **Caption.** Send the query image to a VLM with the fixed prompt below. `temperature = 0` and `max_tokens = 150` by default; section 2 item 9 may change them (for example `temperature: null`, or a larger `max_tokens` for a reasoning model that cannot fully disable thinking), and any change is recorded in `docs/data-notes.md` and in the run manifest. Model: `models.vlm` (9.7). **Message layout, every provider:** one user message, no system prompt, the image part first and the prompt text second; provider image-detail options inside message parts (OpenAI `detail`) are never sent, since `extra_params` merges only into objects and cannot reach a list element; options that live in an object, such as Gemini `generationConfig` fields, can be set through `models.vlm.extra_params`.
 2. **Embed** the caption with Embed 5 Pro as a text query.
 3. **Search** the text index: exact cosine (`faiss.IndexFlatIP`), top 100 products.
 
@@ -670,7 +674,7 @@ Columns appear in this order: shared fields, caption pipeline, image pipeline, t
   A provider without both mappings cannot be pinned. Text that only sounds like a refusal ("I can't identify this product") is not detected; it is embedded like any caption and normally ends as a miss. A caption cut off by `max_tokens` with visible text is not a refusal: it is used as is and flagged `a_caption_truncated`.
 
   **An empty caption is never sent to embedding**, whatever the stop reason (the embedding API rejects empty input). If the provider signalled a refusal or stopped normally, it is a refusal (`a_refused = true`). If it stopped at `max_tokens` with no visible text, typical of a reasoning model that spent its budget on hidden reasoning, it is the error `empty_output` (not retried: the same settings give the same result). A smoke run stops right after the first query with `empty_output`, materialises what it has, exits with a non-zero status, and asks for the VLM settings to be fixed (section 2 item 9).
-- **How the connector reports it.** `Captioner.caption()` returns a `Caption` result: the caption text, `truncated`, `refused`, the raw stop reason, input, output and image tokens, and the call's `CallRecord`. A refusal is such a result (with `refused = true`), never an exception, and the caching decorator never stores it; `empty_output`, HTTP failures and `invalid_response` raise `ProviderError` with their error code. A stop reason outside the connector's fixed mapping, or a missing one, is `invalid_response`.
+- **How the connector reports it.** `Captioner.caption()` returns a `Caption` result: the caption text, `truncated`, `refused`, the raw stop reason, input, output and image tokens, and the call's `CallRecord`. A refusal is such a result (with `refused = true`), never an exception, and the caching decorator never stores it; a stored caption entry holds the text, `truncated`, the raw stop reason and the three token counts, and a cache hit returns them; the stop reason is the provider's raw value only (the refusal source, for example OpenAI `message.refusal`, goes to `refusal_reason` in `calls_{ts}.jsonl`); `empty_output`, HTTP failures and `invalid_response` raise `ProviderError` with their error code. A stop reason outside the connector's fixed mapping, or a missing one, is `invalid_response`.
 - **Refusals are not retried** (temperature 0 would return the same answer). Record `a_refused = true` and the raw provider reason in `calls_{ts}.jsonl`; A and A+R return no result for that query, which counts as a miss. Report the count and list these query IDs in the appendix.
 - **Open-weight variant errors** (for example GPU out of memory) abort the run; they indicate a setup problem.
 - **Failure limit.** If more than `max_failure_rate` (2%) of measured queries fail or are refused for any **main** system (A, A+R, B, C; variant failure rates are reported but do not trigger the limit), `bench run` still finishes the pass and materialises every artifact (5.7), so paid results are never left only in `progress.jsonl`; it then logs the rates per system and exits with a non-zero status. `bench analyze` refuses such a run unless `--allow-high-failure-rate` is given; the flag is recorded in `analysis_{ts}.json` and stated in the report.
