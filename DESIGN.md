@@ -1,8 +1,15 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.44, ready for implementation after the section 2 checks
+Status: design v2.8.45, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.45
+
+Settled with the TO-237 review:
+- **Query order.** A run's measured queries run in the order `derive_rng(seed, "query_order", query_set)` gives as a permutation of the measured rows sorted by `query_id`; warm-up queries run in `query_id` order. A resume runs the same order, skipping completed queries.
+- **Warm-up is never skipped.** A measured run whose `queries_mvr.csv` does not hold exactly `dataset.reserved_groups.warmup` warm-up rows stops before any call with a prepared-data error.
+- **Proxy-hit responses in the local cache.** The `write_only` decorators may already have stored the response of a call that the runner then aborts on for a proxy cache hit. That is allowed: the response is genuine model output, and the resume overwrites the entry. "Failed or refused results are never cached" (5.9) is unchanged.
 
 ### Changes in v2.8.44
 
@@ -730,7 +737,7 @@ Columns appear in this order: shared fields, caption pipeline, image pipeline, t
 ### 5.3 Latency protocol
 
 - **Concurrency 1,** sequential requests, one query at a time. This is the online case of one user and one photo.
-- **Warm-up:** the 20 reserved warm-up groups (3.3), run through every active pipeline (main and variant) before the measured queries, **only in measured runs** (and again on every `--resume` of a measured run), never in smoke, variability or replay runs; results discarded. Warm-up calls are live and paid: they are written to `progress.jsonl` as they finish (5.7) and materialised into `calls_{ts}.jsonl` with `phase = warmup`, their usage is summed into the run diagnostics, and the budget guard counts them (9.6).
+- **Warm-up:** the 20 reserved warm-up groups (3.3), run through every active pipeline (main and variant) before the measured queries, **only in measured runs** (and again on every `--resume` of a measured run), never in smoke, variability or replay runs; results discarded. Warm-up calls are live and paid: they are written to `progress.jsonl` as they finish (5.7) and materialised into `calls_{ts}.jsonl` with `phase = warmup`, their usage is summed into the run diagnostics, and the budget guard counts them (9.6). Warm-up queries run in `query_id` order and measured queries in the seeded order `derive_rng(seed, "query_order", query_set)` over the measured rows sorted by `query_id`; a run without exactly `dataset.reserved_groups.warmup` warm-up rows stops before any call (v2.8.45).
 - **No cache reads** during the live pass: the local cache runs in `write_only` mode (5.9). If the model proxy is used (`proxy.layer` set, 9.7), send `Cache-Control: no-cache` and record `X-Cache`; a proxy cache hit (`is_proxy_cache_hit`: the first token of `X-Cache`, upper-cased, ends in `HIT` or is `STALE`) during a measured run aborts the run at once, since the proxy is then not honouring `no-cache` (a setup problem; progress is kept, and `--resume` continues after the fix). Without the proxy, no `no-cache` header is sent and `X-Cache` headers from CDNs in front of a provider are ignored.
 - **One host** for the whole run. Record host type, region and the providers' API regions where known.
 - Timings are client-side wall clock with `time.perf_counter_ns()`, measured around each stage. Every `*_ms_*` and `*_ms_incl_retries` value comes from the inner connector (`CallRecord.ms` for API calls, synchronised GPU timers for local models), never from a timer around the `Caching*` decorators, so zlib compression and SQLite commits in `write_only` mode are never counted as latency.
