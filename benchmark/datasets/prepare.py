@@ -297,8 +297,8 @@ def build_mvr_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, confi
     """Pick one query per MVR group, reserve the warm-up and smoke groups, and materialise the images.
 
     ``PrepareError`` (before anything is written) when fewer than ``reserved_groups.warmup + smoke`` usable
-    validation-split groups or fewer than ``min_usable_groups`` usable groups exist (DESIGN.md §3.3); a
-    group is usable when it has a query. The reserved groups come out of the usable validation groups.
+    validation-split groups or fewer than ``min_usable_groups`` measured groups (usable minus reserved) exist
+    (DESIGN.md §3.3); a group is usable when it has a query. The reserved groups come out of the usable validation groups.
     """
     dataset = config.dataset
     picked, exclusions = _pick_queries(gallery, raw_dir, config)
@@ -309,9 +309,11 @@ def build_mvr_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, confi
             f"{len(validation)} usable validation groups, fewer than the {wanted} to reserve "
             f"({dataset.reserved_groups.warmup} warm-up + {dataset.reserved_groups.smoke} smoke): see DESIGN.md §3.3"
         )
-    if len(picked) < dataset.min_usable_groups:
+    measured = len(picked) - wanted
+    if measured < dataset.min_usable_groups:
         raise PrepareError(
-            f"{len(picked)} usable groups, fewer than dataset.min_usable_groups = {dataset.min_usable_groups}: see DESIGN.md §3.3"
+            f"{measured} measured groups ({len(picked)} usable minus {wanted} reserved), fewer than "
+            f"dataset.min_usable_groups = {dataset.min_usable_groups}: see DESIGN.md §3.3"
         )
     warmup, smoke = draw_reserved_groups(config.seed, validation, dataset.reserved_groups.warmup, dataset.reserved_groups.smoke)
     role_of = {**dict.fromkeys(picked, ROLE_MEASURED), **dict.fromkeys(warmup, ROLE_WARMUP), **dict.fromkeys(smoke, ROLE_SMOKE)}

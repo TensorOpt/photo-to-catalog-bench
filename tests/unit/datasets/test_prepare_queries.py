@@ -149,12 +149,22 @@ def test_prepare_stops_below_40_usable_validation_groups_and_writes_nothing(tmp_
 
 def test_prepare_stops_below_the_minimum_of_usable_groups(tmp_path: Path) -> None:
     config = make_config(tmp_path, min_usable_groups=4)
-    with pytest.raises(PrepareError, match=r"3 usable groups.*4"):
+    with pytest.raises(PrepareError, match=r"3 measured groups.*4"):
         run(build(tmp_path, train=3), config)
     assert not prepared_dir(config).exists()
     exactly = make_config(tmp_path / "ok", min_usable_groups=3)
     run(build(tmp_path / "ok", train=3), exactly)
     assert len(queries_of(exactly)) == 3
+
+
+def test_the_minimum_applies_to_the_measured_groups_after_the_reservation(tmp_path: Path) -> None:
+    config = reserved_config(tmp_path / "ok", minimum=5)
+    run(build(tmp_path / "ok", val=40, train=5), config)  # 45 usable = minimum + 40 reserved
+    assert Counter(q["role"] for q in queries_of(config)) == {"warmup": 20, "smoke": 20, "measured": 5}
+    short = reserved_config(tmp_path / "short", minimum=5)
+    with pytest.raises(PrepareError, match=r"4 measured groups.*5"):
+        run(build(tmp_path / "short", val=40, train=4), short)  # minimum + 39
+    assert not prepared_dir(short).exists()
 
 
 # --- one query per group -----------------------------------------------------------------------
