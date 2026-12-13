@@ -1,8 +1,16 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.34, ready for implementation after the section 2 checks
+Status: design v2.8.35, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.35
+
+Settled with TO-230 (3.4, 3.7, 10.4):
+- Seeded spin picks: the product within a group is `derive_rng(seed, "spin_product_order", group_id)` over the eligible `product_id`s sorted ascending; the frame is `derive_rng(seed, "spin_frame_order", product_id)` over the in-window frames sorted by frame index, and that one order also gives the fallbacks.
+- Exclusion reasons: a frame rejected by the leakage check is `phash_match`; a group dropped from the spin set is `no_spin_query` (distinct from the MVR set's `no_query_listing`, so a group dropped from both is counted twice, once per set).
+- `prepare_meta.json`: the spin metadata checksum key is `spins.csv.gz`; `spin` is `null` when the set is off.
+- `dataset.spin.max_queries` accepts 0 (the loader required at least 1, against 3.4).
 
 ### Changes in v2.8.34
 
@@ -452,7 +460,7 @@ All systems search the **same set of products**.
 
 ### 3.4 Secondary query set: turntable frames (optional)
 
-Real studio photos taken from angles where the catalog has no image. **At most one query per relevance group,** as in 3.3, so queries stay independent, and **at most `dataset.spin.max_queries` queries** (default 1,000): listings outside any MVR group form groups of their own (3.5), so without a cap the spin set could reach thousands of queries. Among the gallery products with a `spin_id`, group them by `group_id`, order the groups by one permutation from `derive_rng(seed, "spin_group_order")` over all candidate spin groups sorted by `group_id` (validation-split groups included in the draw), and walk that order, skipping every MVR validation-split group (the same superset of the reserved groups that fetch skips), until `max_queries` groups have yielded a query. Fetch downloaded frames only for the first `ceil(fetch_oversample × max_queries)` groups of that order (3.1); if prepare reaches the end of that fetched slice first, it stops there cleanly, records how many spin queries it got, and logs a warning suggesting a larger `fetch_oversample` (it never reads past the fetched slice). In each group, pick one product (seeded) among those eligible: a listing whose `spin_id` is shared by gallery listings of two different MVR groups is never a spin query product (it stays in the gallery; after the `two_mvr_groups` exclusion, section 2 item 6 leaves one such `spin_id`); then pick one frame (seeded) among that product's frames with `45 <= yaw_deg <= 135` (one side only, measured from frame 0); a frame must also pass the validity check of 3.2, and a corrupt or absent frame (`status = absent` in `fetch_manifest.csv`) is handled like a pHash rejection below, with reason `invalid` or `absent`. Setting `dataset.spin.max_queries: 0` skips the spin set in fetch and prepare (`queries_spin.csv` is then not written, no product lists `small-spin` in `products.jsonl`, and `index build --gallery small-spin` and `run --query-set spin` are rejected). Because reserved warm-up and smoke groups (3.3) are among the skipped groups, `queries_spin.csv` holds only `measured` rows; a spin run takes its 20 warm-up queries from `queries_mvr.csv` (`role = warmup`), so `bench run --query-set spin` requires that file too. Listings link to spins through `spin_id` (section 2 item 4).
+Real studio photos taken from angles where the catalog has no image. **At most one query per relevance group,** as in 3.3, so queries stay independent, and **at most `dataset.spin.max_queries` queries** (default 1,000): listings outside any MVR group form groups of their own (3.5), so without a cap the spin set could reach thousands of queries. Among the gallery products with a `spin_id`, group them by `group_id`, order the groups by one permutation from `derive_rng(seed, "spin_group_order")` over all candidate spin groups sorted by `group_id` (validation-split groups included in the draw), and walk that order, skipping every MVR validation-split group (the same superset of the reserved groups that fetch skips), until `max_queries` groups have yielded a query. Fetch downloaded frames only for the first `ceil(fetch_oversample × max_queries)` groups of that order (3.1); if prepare reaches the end of that fetched slice first, it stops there cleanly, records how many spin queries it got, and logs a warning suggesting a larger `fetch_oversample` (it never reads past the fetched slice). In each group, pick one product with `derive_rng(seed, "spin_product_order", group_id)` (a permutation of the eligible `product_id`s sorted ascending) among those eligible: a listing whose `spin_id` is shared by gallery listings of two different MVR groups is never a spin query product (it stays in the gallery; after the `two_mvr_groups` exclusion, section 2 item 6 leaves one such `spin_id`); then pick one frame with `derive_rng(seed, "spin_frame_order", product_id)` (a permutation of the in-window frames sorted by frame index; the same order gives the fallbacks) among that product's frames with `45 <= yaw_deg <= 135` (one side only, measured from frame 0); a frame must also pass the validity check of 3.2, and a corrupt or absent frame (`status = absent` in `fetch_manifest.csv`) is handled like a pHash rejection below, with reason `invalid` or `absent`. Setting `dataset.spin.max_queries: 0` skips the spin set in fetch and prepare (`queries_spin.csv` is then not written, no product lists `small-spin` in `products.jsonl`, and `index build --gallery small-spin` and `run --query-set spin` are rejected). Because reserved warm-up and smoke groups (3.3) are among the skipped groups, `queries_spin.csv` holds only `measured` rows; a spin run takes its 20 warm-up queries from `queries_mvr.csv` (`role = warmup`), so `bench run --query-set spin` requires that file too. Listings link to spins through `spin_id` (section 2 item 4).
 
 **Yaw:** the spin metadata (`spins/metadata/spins.csv.gz`, section 2 item 5) gives `azimuth` as a frame index in 5° steps, with frame 0 at 0° in every sequence, so `yaw_deg = 5 × azimuth` (24-frame sequences use the indices 0, 3, ..., 69, also 5° each). The rotation direction is not documented, so which side of the product the 45° to 135° window shows is not known; the report states it. Record the yaw method in `prepare_meta.json` and the yaw of each selected frame in `queries_spin.csv`. `query_id` is `spin-<group_id>`; the chosen product is in the `product_id` column.
 
@@ -485,7 +493,7 @@ A retrieved product is **relevant** if it is in the same MVR group as the query'
 | `queries/<query_set>/<query_id>.jpg` | Materialised query images (3.6) | |
 | `catalog_small/<image_id>.jpg` | Valid small images, hard-linked from `data/raw/` | |
 | `catalog_512/<image_id>.jpg` | Resized originals, only if `original` resolution is prepared | |
-| `exclusions.csv` | `entity, id, reason`; `entity` is `product`, `image`, `group`, `render` or `spin_frame`; product reasons are `no_english_item_name`, `two_mvr_groups` and `no_valid_image` (tested in that order, one per listing), the group reason is `no_query_listing`, image, render and spin-frame reasons `invalid` or `absent` (spin frames also the pHash rejection, 3.4) | `entity, id, reason` |
+| `exclusions.csv` | `entity, id, reason`; `entity` is `product`, `image`, `group`, `render` or `spin_frame`; product reasons are `no_english_item_name`, `two_mvr_groups` and `no_valid_image` (tested in that order, one per listing), the group reason is `no_query_listing` (MVR set) or `no_spin_query` (spin set), a spin frame rejected by the leakage check is `phash_match`, image, render and spin-frame reasons `invalid` or `absent` (spin frames also the pHash rejection, 3.4) | `entity, id, reason` |
 | `prepare_meta.json` | Source file checksums, seed, counts per step, the group counts of section 2 item 6, the yaw method, the Pillow version, the number of capped documents, `max_doc_text_bytes` (3.2), the sample size check (6.7), the caps used and the merge counts; schema in 10.4 | |
 
 ---
@@ -1544,7 +1552,7 @@ Empty objects and lists above stand for the same structure as their first siblin
 {"seed": 20261212, "pillow_version": "...",
  "source_checksums": {"abo-listings.tar": "<sha256>", "abo-images-small.tar": "<sha256>",
                       "abo-mvr.csv.xz": "<sha256>", "images.csv.gz": "<sha256>", "fetch_manifest.csv": "<sha256>",
-                      "<spin metadata key, if the spin set is on>": "<sha256>"},
+                      "spins.csv.gz": "<sha256> (only if the spin set is on)"},
  "settings": {"doc_char_cap": 2000, "doc_byte_cap": 4096, "min_image_side": 32, "query_long_side": 768,
               "original_long_side": 512, "catalog_images": {"full": "small", "small": "small"}},
  "counts": {"gallery_products": 0, "catalog_images": 0, "re_encoded_small_images": 0, "original_fallbacks": 0,
@@ -1556,6 +1564,8 @@ Empty objects and lists above stand for the same structure as their first siblin
  "power_check": {"n_groups": 0, "alpha": 0.025,
                  "mde_by_discordance": [{"d": 0.10, "mde": 0.0, "reachable": true}]}}
 ```
+
+`spin` is `null` when `dataset.spin.max_queries` is 0; `spins.csv.gz` is in `source_checksums` only when the spin set is on.
 
 **`run_config_{ts}.json`**, written by `run` at start; `diagnostics` (and `estimate_eligible` for smoke runs) are added at materialisation:
 
