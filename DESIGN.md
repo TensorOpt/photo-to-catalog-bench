@@ -1,8 +1,15 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.32, ready for implementation after the section 2 checks
+Status: design v2.8.33, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.33
+
+Settled with TO-229 (3.3, 3.7):
+- The 300-group minimum applies to the **measured** groups (usable groups minus the 40 reserved), since it guards the power of the measured comparison (6.7).
+- Seeded picks: a group's listing order is `derive_rng(seed, "mvr_listing_order", group_id)` over its candidate `product_id`s sorted ascending; the reserved groups are `derive_rng(seed, "reserved_groups")` over the usable validation-split groups sorted ascending, the first `warmup` of the permutation for warm-up and the next `smoke` for smoke.
+- A dropped group's exclusion reason is `no_query_listing`; `queries_*.csv -> source_path` is the source image's path relative to `data/raw/`.
 
 ### Changes in v2.8.32
 
@@ -433,11 +440,11 @@ All systems search the **same set of products**.
 - Queries are MVR background renders: 3D models rendered with cluttered indoor backgrounds and viewpoints not usually present in catalog photos. They stand in for a customer's phone photo.
 - **Pool all splits.** No system in this benchmark is trained or tuned on ABO, so the MVR train/validation/test split has no role here. The query pool is every MVR group with renders across all three splits, except the reserved groups below. This is necessary for statistical power: the test split alone may hold only a few hundred groups (section 2, item 6).
 - **Validation-split group:** any `group_id` with at least one row in the validation split of `abo-mvr.csv` (rows labelled `val-query` or `val-target`, section 2 item 2), even if it also has rows in other splits. Reserved-group sampling (below) and the spin skip (3.1, 3.4) use this one predicate.
-- **Reserved groups:** 40 groups drawn (seeded) from the validation-split groups that remain usable after every filter (3.2), so warm-up and smoke always get 20 valid queries each: 20 for the latency warm-up, 20 for the smoke run. They never appear in the measured run. If fewer than 40 usable validation groups exist, prepare stops and reports.
-- **One query per relevance group, from a gallery listing.** For each pooled group, order the group's listings that have renders and pass every gallery filter (3.2) by a generator seeded from `seed` and `group_id`, and take the first; its render (environment map and view) is the one seeded from `seed` and its `product_id`, so fetch and prepare make the same pick (3.1). The query's `product_id` is therefore always in `products.jsonl`. The render file must pass the same validity check as catalog images (`img.load()` and `min_image_side`, 3.2); a corrupt, too small or absent render (`status = absent` in `fetch_manifest.csv`, 3.1) is recorded in `exclusions.csv` (`entity = render`, `id = <product_id>`, reason `invalid` or `absent`) and the next listing in the seeded order is tried. A group with no such listing is dropped. This keeps queries independent, so the paired tests in section 6 apply without clustering corrections.
+- **Reserved groups:** 40 groups drawn with `derive_rng(seed, "reserved_groups")` (a permutation of the candidates sorted by `group_id`; the first 20 for warm-up, the next 20 for smoke) from the validation-split groups that remain usable after every filter (3.2), so warm-up and smoke always get 20 valid queries each: 20 for the latency warm-up, 20 for the smoke run. They never appear in the measured run. If fewer than 40 usable validation groups exist, prepare stops and reports.
+- **One query per relevance group, from a gallery listing.** For each pooled group, order the group's listings that have renders and pass every gallery filter (3.2) by `derive_rng(seed, "mvr_listing_order", group_id)` (a permutation of their `product_id`s sorted ascending), and take the first; its render (environment map and view) is the one seeded from `seed` and its `product_id`, so fetch and prepare make the same pick (3.1). The query's `product_id` is therefore always in `products.jsonl`. The render file must pass the same validity check as catalog images (`img.load()` and `min_image_side`, 3.2); a corrupt, too small or absent render (`status = absent` in `fetch_manifest.csv`, 3.1) is recorded in `exclusions.csv` (`entity = render`, `id = <product_id>`, reason `invalid` or `absent`) and the next listing in the seeded order is tried. A group with no such listing is dropped. This keeps queries independent, so the paired tests in section 6 apply without clustering corrections.
 - Drop groups with no listing that passes the inclusion rule (3.2), and record how many were dropped.
 - `query_id` is `mvr-<group_id>`, stable across re-runs of prepare.
-- **Minimum size:** if fewer than 300 usable groups remain, stop and report before running. Below that, a Hit@1 difference of a few percentage points is unlikely to be detected (see 6.7).
+- **Minimum size:** if fewer than 300 measured groups remain (usable groups minus the 40 reserved), stop and report before running. Below that, a Hit@1 difference of a few percentage points is unlikely to be detected (see 6.7).
 
 ### 3.4 Secondary query set: turntable frames (optional)
 
@@ -474,7 +481,7 @@ A retrieved product is **relevant** if it is in the same MVR group as the query'
 | `queries/<query_set>/<query_id>.jpg` | Materialised query images (3.6) | |
 | `catalog_small/<image_id>.jpg` | Valid small images, hard-linked from `data/raw/` | |
 | `catalog_512/<image_id>.jpg` | Resized originals, only if `original` resolution is prepared | |
-| `exclusions.csv` | `entity, id, reason`; `entity` is `product`, `image`, `group`, `render` or `spin_frame`; product reasons are `no_english_item_name`, `two_mvr_groups` and `no_valid_image` (tested in that order, one per listing), image, render and spin-frame reasons `invalid` or `absent` (spin frames also the pHash rejection, 3.4) | `entity, id, reason` |
+| `exclusions.csv` | `entity, id, reason`; `entity` is `product`, `image`, `group`, `render` or `spin_frame`; product reasons are `no_english_item_name`, `two_mvr_groups` and `no_valid_image` (tested in that order, one per listing), the group reason is `no_query_listing`, image, render and spin-frame reasons `invalid` or `absent` (spin frames also the pHash rejection, 3.4) | `entity, id, reason` |
 | `prepare_meta.json` | Source file checksums, seed, counts per step, the group counts of section 2 item 6, the yaw method, the Pillow version, the number of capped documents, `max_doc_text_bytes` (3.2), the sample size check (6.7), the caps used and the merge counts; schema in 10.4 | |
 
 ---
