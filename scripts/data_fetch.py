@@ -28,9 +28,9 @@ def main(argv: list[str] | None = None) -> int:
         help="fetch all original images (about 110 GB) when defaults.catalog_images.full is 'original'",
     )
     args = parser.parse_args(argv)
-    setup_logging()
     try:
         config = load_config(args.config)
+        setup_logging(log_dir=config.paths.logs_dir, name="data_fetch")
         run_fetch(config, allow_large_fetch=args.allow_large_fetch)
     except FileNotFoundError as exc:  # raised by load_config for a missing config.yaml
         logger.error("config file not found: %s", exc.filename)

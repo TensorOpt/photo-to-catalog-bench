@@ -43,3 +43,11 @@ def test_main_maps_failures_to_exit_codes(monkeypatch: pytest.MonkeyPatch, error
 
 def test_main_reports_an_unreadable_config(tmp_path: Path) -> None:
     assert data_prepare.main(["--config", str(tmp_path / "missing.yaml")]) == 2
+
+
+def test_main_logs_to_data_prepare_in_the_configured_logs_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(data_prepare, "setup_logging", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(data_prepare, "run_prepare", lambda config: {})
+    assert data_prepare.main(["--config", str(ROOT / "config.yaml")]) == 0
+    assert calls == [{"log_dir": Path("logs"), "name": "data_prepare"}]

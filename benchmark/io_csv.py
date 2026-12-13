@@ -555,7 +555,11 @@ def write_queries_csv(rows: Iterable[Mapping[str, Any]], query_set: str, output_
     return _write_table(QUERIES_HEADER, ordered, f"queries_{query_set}.csv", output_dir)
 
 
+#: File name of the record that marks a finished prepare (DESIGN.md §3.7).
+PREPARE_META_NAME = "prepare_meta.json"
+
+
 def write_prepare_meta(meta: Mapping[str, Any], output_dir: str | Path) -> Path:
     """Write ``prepare_meta.json``: sorted keys, indented, no NaN, ending with a newline."""
     text = json.dumps(meta, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
-    return _write_atomic(output_dir, "prepare_meta.json", text + "\n")
+    return _write_atomic(output_dir, PREPARE_META_NAME, text + "\n")

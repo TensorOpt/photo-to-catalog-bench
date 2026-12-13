@@ -165,3 +165,30 @@ All free public reads. Downloaded files: 112,153,955 bytes (metadata and READMEs
 ### pHash on synthetic patterns (2026-12-13)
 
 `imagehash` 4.3.2, Pillow 13.0.0, `imagehash.phash(img, hash_size=8, highfreq_factor=4)` on RGB images (no network, no real data). Smooth random patterns (an 8 x 6 random colour grid upsampled bicubically, saved as JPEG): the same pattern at 64 x 48 and at 128 x 96 has a Hamming distance of 0 to 4 (5 seeds), two different patterns 26 to 42. The spin tests use this to build leaking and clean frames against the default threshold of 8 (`dataset.spin.phash_max_distance`); the real distribution of distances between spin frames and catalog images is not known until the data is fetched.
+
+## Checklist for the first real fetch and prepare (2026-12-13)
+
+The expected values below come from the data checks above and from the synthetic-fixture tests; no real data has been fetched or prepared yet. Compare each line with the real run, and record the actual value and any difference here with the date. A difference is a finding, not a failure, until it is explained.
+
+### Fetch (`hatch run eval:data-fetch`, log `logs/data_fetch_{ts}.log`)
+
+- Free disk before the run: at least 12 GB (small-image tar 3.25 GB plus about 3 GB extracted, member index and walk progress about 1.2 GB, spin frames about 3 GB).
+- The render archive's header walk takes about 4 to 5 h; about 3 GB of request traffic in total.
+- Check with `tar -tf` whether `abo-images-small.tar` or `abo-listings.tar` contain `images/metadata/*` or other standalone keys. Record the SHA-256 of `images/metadata/images.csv.gz` before and after extraction (fetch always downloads it on its own, so the extracted copy must not change it).
+- Selection: renders about 1,500 to 2,000; spin groups exactly `ceil(fetch_oversample x max_queries)` (1,250 with the defaults); originals 0 by default.
+- Member index: about 5.5 million file members, no `TarIndexError`; note any duplicate-member warnings.
+- Absent objects, from the log line `fetch manifest: ... absent: render=N, spin_frame=N, original=N`: renders and spin frames about 0 (there is no failure threshold; any other value is a finding).
+- A second fetch makes no requests and leaves `fetch_manifest.csv` byte-identical.
+
+### Prepare (`hatch run eval:data-prepare`, log `logs/data_prepare_{ts}.log`)
+
+- Gallery products about 122,573. Exclusions: `no_english_item_name` 24,968, `two_mvr_groups` 19, `no_valid_image` about 142.
+- `with_renders_by_split`: train 478, val 529, test 327. Usable groups about 1,205, reserved 40, measured about 1,165.
+- `listings_joined_mvr_by_spin` 3, `turntable_groups` 6, `spin_ids_shared_by_two_mvr_groups` 1 (`f2e5e742`).
+- Spin queries 1,000 with `fetched_slice_exhausted` false.
+- Inspect a sample of the `phash_match` rejections by eye: the threshold of 8 was only checked on synthetic patterns (see the pHash probe above).
+- Open 20 random query JPEGs: each decodes as RGB; MVR long side 512 (the renders are 512 px and are not upscaled), spin long side 768; each file's SHA-512 matches `queries_*.csv`.
+- `re_encoded_small_images` about 0.
+- Query IDs are `mvr-<16 hex>` and `spin-<16 hex>`; none contains a group or product ID.
+- A rerun of prepare in a fresh process with a different `PYTHONHASHSEED` gives an identical SHA-256 over all of `data/prepared/`; `data/raw/` is unchanged.
+- Record peak memory and wall time.

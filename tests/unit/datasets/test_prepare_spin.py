@@ -31,7 +31,7 @@ from benchmark.datasets.abo import (
     spin_walk,
 )
 from benchmark.datasets.images import normalise_to_rgb
-from benchmark.datasets.prepare import PrepareError, run_prepare
+from benchmark.datasets.prepare import PrepareError, query_id_of, run_prepare
 from tests.unit.datasets.prepare_raw import (
     Raw,
     image_bytes,
@@ -133,7 +133,7 @@ def test_two_spin_products_of_one_mvr_group_yield_one_query(tmp_path: Path) -> N
     run(raw, config)
     rows = spin_queries(config)
     assert len(rows) == 1
-    assert rows[0]["query_id"] == "spin-G1" and rows[0]["group_id"] == "G1" and rows[0]["role"] == "measured"
+    assert rows[0]["query_id"] == query_id_of("spin", "G1") and rows[0]["group_id"] == "G1" and rows[0]["role"] == "measured"
     assert rows[0]["product_id"] in {"G1-0@amazon.com", "G1-1@amazon.com"}
 
 
@@ -156,7 +156,7 @@ def test_two_outside_listings_sharing_a_spin_make_one_turntable_group_and_one_qu
     add_spin(raw, "B", sid(7))
     run(raw, config)
     rows = spin_queries(config)
-    assert [(r["query_id"], r["group_id"]) for r in rows] == [(f"spin-turntable-{sid(7)}", f"turntable-{sid(7)}")]
+    assert [(r["query_id"], r["group_id"]) for r in rows] == [(query_id_of("spin", f"turntable-{sid(7)}"), f"turntable-{sid(7)}")]
 
 
 def test_a_spin_id_shared_by_two_mvr_groups_never_gives_a_query_and_its_group_keeps_its_place(tmp_path: Path) -> None:
@@ -312,7 +312,7 @@ def test_the_query_image_is_materialised_once_and_matches_its_recorded_sha512(tm
     run(raw, config)
     row = spin_queries(config)[0]
     data = (prepared_dir(config) / row["query_path"]).read_bytes()
-    assert row["query_path"] == "queries/spin/spin-single-S0@amazon.com.jpg"
+    assert row["query_path"] == f"queries/spin/{query_id_of('spin', single('S0'))}.jpg"
     assert hashlib.sha512(data).hexdigest() == row["sha512"] and len(data) == int(row["bytes"])
     with Image.open(io.BytesIO(data)) as image:
         assert image.format == "JPEG" and image.size == (768, 576) == (int(row["width"]), int(row["height"]))
@@ -645,7 +645,7 @@ def test_query_rows_have_the_documented_columns_and_are_sorted_by_query_id(tmp_p
         "query_path", "width", "height", "bytes", "sha512",
     ]  # fmt: skip
     assert [r["query_id"] for r in rows] == sorted(r["query_id"] for r in rows)
-    assert {r["query_id"] for r in rows} == {f"spin-{single(f'S{n}')}" for n in range(5)}
+    assert {r["query_id"] for r in rows} == {query_id_of("spin", single(f"S{n}")) for n in range(5)}
 
 
 def test_a_group_dropped_from_both_sets_has_two_exclusion_rows_and_counts_twice(tmp_path: Path) -> None:

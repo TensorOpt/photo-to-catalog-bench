@@ -1,7 +1,10 @@
-"""``bench data prepare``: build the gallery, documents and catalog images from ``data/raw/`` (DESIGN.md §3.7, §9.3).
+"""``bench data prepare``: build everything the later commands read from ``data/raw/`` (DESIGN.md §3.2 to §3.7, §9.3).
 
-Reads only ``data/raw/`` and writes only ``data/prepared/``; no network, no paid call. Run it after
-``bench data fetch``.
+Writes the gallery and its documents, the relevance groups, the catalog images, the MVR queries and, unless
+``dataset.spin.max_queries`` is 0, the spin queries, plus ``exclusions.csv`` and ``prepare_meta.json``. Reads only
+``data/raw/`` and writes only ``data/prepared/``; no network, no paid call. Run it after ``bench data fetch``.
+It deletes ``prepare_meta.json`` first and writes it last, so a failed run leaves none (§3.7), and logs to
+``logs/data_prepare_{ts}.log``.
 """
 
 from __future__ import annotations
@@ -22,9 +25,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default=DEFAULT_CONFIG, help="path of config.yaml")
     args = parser.parse_args(argv)
-    setup_logging()
     try:
         config = load_config(args.config)
+        setup_logging(log_dir=config.paths.logs_dir, name="data_prepare")
         run_prepare(config)
     except FileNotFoundError as exc:  # raised by load_config for a missing config.yaml
         logger.error("file not found: %s", exc.filename)

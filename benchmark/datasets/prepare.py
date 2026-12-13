@@ -18,6 +18,7 @@ import imagehash
 import PIL
 from PIL import Image
 
+from benchmark.common.determinism import canonical_json
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import Product
 from benchmark.config import CatalogImages as CatalogImagesConfig
@@ -64,6 +65,7 @@ from benchmark.datasets.images import (
 )
 from benchmark.evaluation.stats import mde_by_discordance
 from benchmark.io_csv import (
+    PREPARE_META_NAME,
     write_bytes_atomic,
     write_catalog_images_csv,
     write_exclusions_csv,
@@ -105,6 +107,12 @@ SMALL_MVR = "small-mvr"
 SMALL_SPIN = "small-spin"
 MVR_QUERY_SET = "mvr"
 SPIN_QUERY_SET = "spin"
+
+
+def query_id_of(query_set: str, group_id: str) -> str:
+    """The opaque ID of a query: ``<query_set>-<16 hex>`` (DESIGN.md §3.3, §3.4, §4.7)."""
+    digest = hashlib.sha256(canonical_json([query_set, group_id]).encode()).hexdigest()
+    return f"{query_set}-{digest[:16]}"
 #: Spin frames are below ``data/raw/spins/original/`` (``SpinFrame.path`` is relative to it) and ``prepare_meta.json``
 #: records how their yaw was found (DESIGN.md §3.4, §10.4).
 SPIN_FRAME_ROOT = "spins/original"
@@ -256,7 +264,7 @@ class Query:
 class MvrQueries:
     """The primary query set and what it dropped (DESIGN.md §3.3)."""
 
-    queries: tuple[Query, ...]  # sorted by query_id
+    queries: tuple[Query, ...]  # sorted by group_id; the CSV is sorted by query_id
     exclusions: tuple[Exclusion, ...]  # entity ``render`` and ``group``
     with_renders_by_split: Mapping[str, int]  # train | val | test: groups with render rows in ``abo-mvr.csv``
     usable: int  # groups with a query before the reserved groups are taken out
@@ -350,9 +358,7 @@ def build_mvr_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, confi
     queries: list[Query] = []
     directory = f"queries/{MVR_QUERY_SET}"
     for group, (product_id, ref) in sorted(picked.items()):
-        query_id = f"mvr-{group}"
-        if Path(query_id).name != query_id:
-            raise PrepareError(f"group id {group!r} does not make a file name")
+        query_id = query_id_of(MVR_QUERY_SET, group)
         relative = f"{directory}/{query_id}.jpg"
         data, (width, height) = _resized_jpeg(raw_dir / ref.dest, dataset.query_long_side, dataset.jpeg_quality)
         _write_image(prepared_dir / relative, data)
@@ -386,7 +392,7 @@ def build_mvr_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, confi
 class SpinQuery:
     """One row of ``queries_spin.csv`` (DESIGN.md §3.7); every spin query is ``measured``."""
 
-    query_id: str  # ``spin-<group_id>``
+    query_id: str  # ``spin-<16 hex>``, see ``query_id_of``
     group_id: str
     product_id: str
     role: str
@@ -404,7 +410,7 @@ class SpinQuery:
 class SpinQueries:
     """The secondary query set and what it dropped (DESIGN.md §3.4)."""
 
-    queries: tuple[SpinQuery, ...]  # sorted by query_id
+    queries: tuple[SpinQuery, ...]  # sorted by group_id; the CSV is sorted by query_id
     exclusions: tuple[Exclusion, ...]  # entity ``spin_frame`` and ``group``
     fetched_slice_exhausted: bool  # the fetched slice ended before ``max_queries`` groups gave a query
 
@@ -506,9 +512,7 @@ def build_spin_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, conf
         )  # fmt: skip
     queries: list[SpinQuery] = []
     for group, (product_id, frame) in sorted(picked.items()):
-        query_id = f"{SPIN_QUERY_SET}-{group}"
-        if Path(query_id).name != query_id:
-            raise PrepareError(f"group id {group!r} does not make a file name")
+        query_id = query_id_of(SPIN_QUERY_SET, group)
         relative = f"queries/{SPIN_QUERY_SET}/{query_id}.jpg"
         source = f"{SPIN_FRAME_ROOT}/{frame.path}"
         data, (width, height) = _resized_jpeg(raw_dir / source, config.dataset.query_long_side, config.dataset.jpeg_quality)
@@ -682,7 +686,8 @@ def _with_small_galleries(gallery: Gallery, queries: MvrQueries, spin: SpinQueri
 def run_prepare(config: Config) -> Mapping[str, Any]:
     """Run ``bench data prepare`` and return the content of ``prepare_meta.json``.
 
-    Reads only ``data/raw/`` and writes only ``data/prepared/``. Steps: the gallery and its relevance groups,
+    Reads only ``data/raw/`` and writes only ``data/prepared/``. It deletes ``prepare_meta.json`` first and
+    writes it last, so a failed run leaves none (DESIGN.md §3.7). Steps: the gallery and its relevance groups,
     the MVR queries (``PrepareError`` below the group minimums, before anything else is written), the
     catalog images of the galleries configured with ``original`` (which products the ``small`` galleries
     hold is known by then) and the files. ``PrepareError`` also when a raw input is missing.
@@ -690,6 +695,9 @@ def run_prepare(config: Config) -> Mapping[str, Any]:
     catalog_config = config.defaults.catalog_images
     raw_dir = config.paths.data_dir / "raw"
     prepared_dir = config.paths.data_dir / "prepared"
+    # All or nothing (DESIGN.md §3.1, §3.7): without it every later command refuses to start, so a prepare
+    # that fails part-way can never be read as valid. It is written again only as the very last step.
+    (prepared_dir / PREPARE_META_NAME).unlink(missing_ok=True)
     spin_on = config.dataset.spin.max_queries > 0
     checksums = source_checksums(raw_dir, spin=spin_on)
     gallery = build_gallery(raw_dir, config)

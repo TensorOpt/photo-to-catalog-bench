@@ -9,6 +9,7 @@ import csv
 import dataclasses
 import io
 import json
+import logging
 import tarfile
 import threading
 from collections import defaultdict
@@ -360,6 +361,22 @@ def test_an_object_missing_from_the_bucket_listing_is_recorded_as_absent(harness
     assert rows[victim]["status"] == "absent" and rows[victim]["listed_size"] == ""
     assert not (raw / victim).exists()
     assert victim not in {unquote(r.path.lstrip("/")) for r in object_requests(server)}
+
+
+def test_the_absent_objects_are_logged_per_kind(
+    harness: Harness, world: World, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    victim = f"spins/original/{spin_path(spin_id('d'), 12)}"
+    files = {k: v for k, v in world.files.items() if k != victim}
+    server = harness.server(bucket_handler(files))
+    with caplog.at_level(logging.INFO, logger="benchmark.datasets.fetch"):
+        run_fetch(fetch_config(tmp_path, server), allow_large_fetch=False, client_factory=lambda _n: harness.client())
+    rows = manifest_rows(tmp_path / "data" / "raw")
+    expected = {kind: sum(r["kind"] == kind and r["status"] == "absent" for r in rows) for kind in ("render", "spin_frame", "original")}
+    assert expected["spin_frame"] == 1 and expected["render"] >= 1
+    assert any(
+        f"absent: render={expected['render']}, spin_frame=1, original=0" in record.getMessage() for record in caplog.records
+    )
 
 
 def test_a_render_missing_from_the_member_index_is_absent_and_a_found_one_is_fetched_by_range(

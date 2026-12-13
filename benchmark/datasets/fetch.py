@@ -53,12 +53,14 @@ from benchmark.providers.inference import HttpClient, ProviderError
 
 logger = get_logger(__name__)
 
-#: Socket timeout of every fetch request (s): fixed, not configurable (DESIGN.md §3.1, v2.8.30). It
+#: Socket timeout of every fetch request (s): fixed, not configurable (DESIGN.md §3.1). It
 #: bounds one socket read, not a whole file, so a large archive still streams.
 FETCH_TIMEOUT_S = 60.0
 MANIFEST_COLUMNS = (
     "kind", "key", "product_id", "image_id", "env_map", "view_id", "frame_index", "listed_size", "status",
 )  # fmt: skip
+#: The kinds of fetched object, in the order the absent counts are logged (DESIGN.md §3.1, §10.4).
+ABSENT_LOG_KINDS = ("render", "spin_frame", "original")
 RENDER_ARCHIVE_KEY = "archives/abo-benchmark-material.tar"
 MEMBER_INDEX_NAME = "abo-benchmark-material.members.jsonl"
 METADATA_ARCHIVES = ("archives/abo-listings.tar", "archives/abo-images-small.tar")
@@ -401,8 +403,11 @@ def _fetch_selection(
     rows = read_manifest(manifest_path)
     rows.update({obj.key: _manifest_row(obj, size) for obj, size, _ in tasks if obj.key not in failed})
     write_manifest(manifest_path, rows)
-    n_absent = sum(size is None for _, size, _ in tasks)
-    logger.info("fetch manifest: %d objects selected, %d absent, %d failed", len(tasks), n_absent, len(failed))
+    absent = {kind: sum(obj.kind == kind and size is None for obj, size, _ in tasks) for kind in ABSENT_LOG_KINDS}
+    logger.info(
+        "fetch manifest: %d objects selected, %d absent: %s, %d failed", len(tasks), sum(absent.values()),
+        ", ".join(f"{kind}={count}" for kind, count in absent.items()), len(failed),
+    )  # fmt: skip
     if failed:
         raise FetchError(f"{len(failed)} of {len(tasks)} objects could not be downloaded; run fetch again to resume")
 

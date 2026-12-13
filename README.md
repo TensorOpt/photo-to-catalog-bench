@@ -4,7 +4,7 @@ A customer takes a photo of a product and wants the matching catalog entry. A co
 
 The point is the method: which approach is better is only known because it was measured, under identical conditions, with confidence intervals and paired significance tests. The benchmark compares a typical implementation of each approach; it does not try to build the best possible system.
 
-**Status:** design complete (`DESIGN.md`, v2.8.27); implementation is under way. `PLAN.md` lists the tasks and their status, each tracked as a Jira ticket under epic TO-216. So far the repository has config and prices loading, the SQLite cache and its `bench cache` commands, the HTTP client with the Cohere and VLM connectors, exact search, metrics, statistics and the CSV writers. The other commands below describe the planned interface and do not run yet. The section 2 API checks have not run.
+**Status:** design complete (`DESIGN.md`, v2.8.36); implementation is under way. `PLAN.md` lists the tasks and their status, each tracked as a Jira ticket under epic TO-216. So far the repository has config and prices loading, the SQLite cache and its `bench cache` commands, the HTTP client with the Cohere and VLM connectors, exact search, metrics, statistics, the CSV writers, `bench data fetch` and `bench data prepare` (gallery, documents, catalog images, relevance groups, the MVR and spin queries, exclusions and `prepare_meta.json`). Both data commands have only run on synthetic fixtures: the owner has not approved the fetch yet. Of the commands below, `bench data fetch`, `bench data prepare` and `bench cache` run; `verify`, `index`, `run`, `replay`, `analyze` and `report` describe the planned interface and do not run yet. The section 2 API checks have not run.
 
 ## Systems
 
@@ -52,7 +52,8 @@ CI (`.github/workflows/ci.yml`) runs the same three checks.
 
 - Python 3.11 or later and [hatch](https://hatch.pypa.io/) (`pipx install hatch`).
 - A Cohere API key (`COHERE_API_KEY`) and an API key for the pinned VLM (`VLM_API_KEY`).
-- Disk space for the dataset: the small catalog images alone are about 3 GB (`DESIGN.md` section 2, item 5).
+- Disk space for the data commands: at least about 12 GB under `data/raw/` (the small-image archive 3.25 GB plus about 3 GB extracted, the render archive's member index and walk progress about 1.2 GB, the spin frames about 3 GB), plus `data/prepared/`. The `original` resolution of the `full` gallery would add about 110 GB and needs `--allow-large-fetch`.
+- Time for the first fetch: about 4 to 5 hours, dominated by the walk over the render archive's tar headers (about 3 GB of request traffic); later fetches resume and make no requests for what is already there.
 - For the open-weight variants only: a CUDA GPU and the optional `torch`/`transformers` dependency group.
 
 ## Running the benchmark
@@ -60,7 +61,7 @@ CI (`.github/workflows/ci.yml`) runs the same three checks.
 Each command below is a logical name from `DESIGN.md` section 9.3; it runs as `hatch run eval:<script>`. The order follows section 9.5.
 
 1. Run the section 2 checks and write them up in `docs/data-notes.md`.
-2. Fetch and prepare the data: `bench data fetch`, then `bench data prepare`.
+2. Fetch and prepare the data: `bench data fetch` (needs the owner's go-ahead; logs to `logs/data_fetch_{ts}.log`), then `bench data prepare` (no network; logs to `logs/data_prepare_{ts}.log`). A prepare that fails part-way leaves no `prepare_meta.json`, so later commands refuse to start on its output.
 3. Sanity-check the models: `bench verify cross-modal` (images and texts share one vector space) and `bench verify rerank-pointwise` (rerank scores do not depend on the other documents in the request).
 4. Build the indexes, `small-mvr` first, then `full`: `bench index build --index text|image --gallery <gallery>`. Without `--confirm-cost` this embeds a 100-item sample and prints an estimate.
 5. Pin the VLM in `config.yaml` and fill in its price in `prices.yaml`.

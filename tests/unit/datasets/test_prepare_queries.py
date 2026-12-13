@@ -9,6 +9,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from benchmark.config import Config, ReservedGroups
 from benchmark.datasets import prepare
 from benchmark.datasets.abo import mvr_listing_order, select_candidates_for_fetch
 from benchmark.datasets.images import encode_jpeg
-from benchmark.datasets.prepare import PrepareError, run_prepare
+from benchmark.datasets.prepare import PrepareError, query_id_of, run_prepare
 from benchmark.evaluation.stats import mde_by_discordance
 from tests.unit.datasets.prepare_raw import (
     Raw,
@@ -221,7 +222,7 @@ def test_a_group_with_no_usable_render_is_dropped_and_recorded(tmp_path: Path) -
     spoil(raw, "T001", None)
     spoil(raw, "T002", b"junk")
     meta = run(raw, config)
-    assert [q["group_id"] for q in queries_of(config)] == ["T000", "T003"]
+    assert sorted(q["group_id"] for q in queries_of(config)) == ["T000", "T003"]
     exclusions = exclusions_of(config)
     assert {("group", "T001", "no_query_listing"), ("group", "T002", "no_query_listing")} <= exclusions
     assert {("render", product_of("T001", n), "absent") for n in range(2)} <= exclusions
@@ -279,12 +280,64 @@ def test_query_ids_and_the_render_pick_are_the_same_as_fetchs(tmp_path: Path) ->
     run(raw, config)
     renders = {obj.product_id: obj for obj in select_candidates_for_fetch(raw.root, config).renders}
     queries = queries_of(config)
-    assert [q["query_id"] for q in queries] == [f"mvr-T{n:03d}" for n in range(6)]
+    assert sorted(q["query_id"] for q in queries) == sorted(query_id_of("mvr", f"T{n:03d}") for n in range(6))
     for query in queries:
         fetched = renders[query["product_id"]]
         assert (int(query["env_map"]), int(query["view_id"])) == (fetched.env_map, fetched.view_id)
         assert query["source_path"] == fetched.dest
         assert query["frame_index"] == query["yaw_deg"] == ""
+
+
+def test_query_id_is_opaque_stable_and_differs_between_sets() -> None:
+    expected = "mvr-" + hashlib.sha256(json.dumps(["mvr", "G1"], separators=(",", ":")).encode()).hexdigest()[:16]
+    assert query_id_of("mvr", "G1") == expected == query_id_of("mvr", "G1")
+    assert re.fullmatch(r"(mvr|spin)-[0-9a-f]{16}", query_id_of("spin", "G1"))
+    assert query_id_of("mvr", "G1") != query_id_of("spin", "G1") and query_id_of("mvr", "G1") != query_id_of("mvr", "G2")
+
+
+def test_no_query_id_or_image_name_contains_a_group_or_product_id_and_a_rerun_gives_the_same_ids(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    run(build(tmp_path, train=4), config)
+    first = queries_of(config)
+    for query in first:
+        for secret in (query["group_id"], query["product_id"], query["product_id"].split("@")[0]):
+            assert secret not in query["query_id"] and secret not in query["query_path"]
+        assert query["query_path"] == f"queries/mvr/{query['query_id']}.jpg"
+    run_prepare(config)
+    assert [q["query_id"] for q in queries_of(config)] == [q["query_id"] for q in first]
+
+
+def test_a_prepare_that_fails_after_the_query_images_leaves_no_prepare_meta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = make_config(tmp_path)
+    run(build(tmp_path, train=3), config)
+    meta = prepared_dir(config) / "prepare_meta.json"
+    assert meta.exists()
+
+    def failing(*_args: Any, **_kwargs: Any) -> None:
+        raise PrepareError("forced failure in a later step")
+
+    monkeypatch.setattr(prepare, "prepare_catalog_images", failing)
+    with pytest.raises(PrepareError, match="forced"):
+        run_prepare(config)
+    assert not meta.exists() and any((prepared_dir(config) / "queries" / "mvr").iterdir())
+
+
+def test_prepare_meta_is_deleted_before_anything_is_written_and_written_last(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = make_config(tmp_path)
+    run(build(tmp_path, train=3), config)
+    meta = prepared_dir(config) / "prepare_meta.json"
+    original = prepare._write_image
+    seen: list[bool] = []
+
+    def spying(path: Path, data: bytes) -> None:
+        seen.append(meta.exists())
+        original(path, data)
+
+    monkeypatch.setattr(prepare, "_write_image", spying)
+    run_prepare(config)
+    assert seen and not any(seen) and meta.exists()
+    newest = max((p for p in prepared_dir(config).rglob("*") if p.is_file()), key=lambda p: p.stat().st_mtime_ns)
+    assert newest == meta
 
 
 # --- query images ------------------------------------------------------------------------------
@@ -341,7 +394,7 @@ def test_queries_csv_columns_and_sorting(tmp_path: Path) -> None:
         "query_id,group_id,product_id,role,source_path,view_id,env_map,frame_index,yaw_deg,query_path,width,height,bytes,sha512"
     )
     ids = [q["query_id"] for q in queries_of(config)]
-    assert ids == sorted(ids) and ids == [f"mvr-{g}" for g in sorted(["T000", "T001", "T002", "V000", "V001", "V002"])]
+    assert ids == sorted(ids) and ids == sorted(query_id_of("mvr", g) for g in ["T000", "T001", "T002", "V000", "V001", "V002"])
     assert {q["role"] for q in queries_of(config)} == {"measured", "warmup", "smoke"}
     for query in queries_of(config):
         assert query["source_path"] == f"renders/{model_of(query['group_id'])}/{query['env_map']}/render_{query['view_id']}.jpg"
@@ -351,10 +404,10 @@ def test_queries_csv_columns_and_sorting(tmp_path: Path) -> None:
 def test_stale_query_images_are_removed(tmp_path: Path) -> None:
     config = make_config(tmp_path)
     run(build(tmp_path, train=2), config)
-    stale = prepared_dir(config) / "queries" / "mvr" / "mvr-OLD.jpg"
+    stale = prepared_dir(config) / "queries" / "mvr" / "mvr-0000000000000000.jpg"
     stale.write_bytes(b"left over")
     run_prepare(config)
-    assert not stale.exists() and (prepared_dir(config) / "queries" / "mvr" / "mvr-T000.jpg").exists()
+    assert not stale.exists() and (prepared_dir(config) / "queries" / "mvr" / f"{query_id_of('mvr', 'T000')}.jpg").exists()
 
 
 # --- relevance groups and galleries ------------------------------------------------------------

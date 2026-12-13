@@ -2,14 +2,15 @@
 
 Use logging everywhere instead of ``print()`` (see CLAUDE.md). Call
 :func:`setup_logging` once at program start to attach a console handler (stderr)
-and a per-run file handler at ``logs/run_{timestamp}.log``; obtain module
+and a per-run file handler at ``logs/{name}_{timestamp}.log`` (``name`` is ``run`` unless a command passes its own); obtain module
 loggers with :func:`get_logger`.
 
 This is a cross-cutting leaf utility: it imports only the standard library and
 may be imported by any module.
 
 Copied from TensorOpt/search-rag-evaluation at commit af05a46 (DESIGN.md §10.1);
-the only code change is ``datetime.UTC`` in place of ``timezone.utc``.
+the code changes are ``datetime.UTC`` in place of ``timezone.utc`` and the ``name`` parameter
+(``data_fetch`` and ``data_prepare`` log to their own files, DESIGN.md §9.3).
 """
 
 from __future__ import annotations
@@ -30,14 +31,16 @@ def setup_logging(
     *,
     log_dir: str | Path = "logs",
     timestamp: str | None = None,
+    name: str = "run",
 ) -> Path | None:
     """Idempotently configure root logging: console (stderr) plus a per-run file
-    ``{log_dir}/run_{timestamp}.log``.
+    ``{log_dir}/{name}_{timestamp}.log``.
 
     - ``level`` defaults to the ``LOG_LEVEL`` env var or ``INFO``.
     - ``timestamp`` defaults to the current UTC time as ``YYYYMMDDTHHMMSSZ``
       (the run ID convention, DESIGN.md §5.7); pass the run's timestamp to align the log
       file name with that run's CSV artifacts.
+    - ``name`` is ``run`` for the harness; the data commands pass ``data_fetch`` and ``data_prepare``.
     - Set ``LOG_TO_FILE=0`` to disable the file handler (console only).
 
     Safe to call more than once; only the first call configures handlers.
@@ -59,7 +62,7 @@ def setup_logging(
         ts = timestamp or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         directory = Path(log_dir)
         directory.mkdir(parents=True, exist_ok=True)
-        _log_path = directory / f"run_{ts}.log"
+        _log_path = directory / f"{name}_{ts}.log"
         file_handler = logging.FileHandler(_log_path, encoding="utf-8")
         file_handler.setFormatter(fmt)
         root.addHandler(file_handler)
