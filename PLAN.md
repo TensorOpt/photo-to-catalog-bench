@@ -17,7 +17,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M1.T4 | TO-221 | Local SQLite cache and `bench cache` commands | M1.T1, M1.T2 | signed off |
 | M1.T5 | TO-222 | Persistent-connection HTTP client (`_post_json`) | M1.T1, M1.T2 | signed off |
 | M1.T6 | TO-223 | Cohere embedding and rerank connectors | M1.T4, M1.T5 | signed off |
-| M1.T7 | TO-224 | VLM captioner connectors | M1.T4, M1.T5 | validated |
+| M1.T7 | TO-224 | VLM captioner connectors | M1.T4, M1.T5 | signed off |
 | M1.T8 | TO-225 | Sample size power check | M1.T2 | signed off |
 | M2.T1 | TO-226 | Section 2 data checks (items 1 to 6) | M0.T1 | signed off |
 | M2.T2 | TO-227 | `bench data fetch` | M1.T5, M2.T1 | todo |
