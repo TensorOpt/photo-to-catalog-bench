@@ -239,6 +239,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - `dataclasses.replace` works on `CacheScope`.
 - `models.rerank.top_n` removed from `config.yaml`, `benchmark/config.py` and the tests.
 - Optional: Holm families checked for being disjoint at load.
+- `tests/unit/test_no_builtin_hash.py` also flags `__builtins__['hash']` (carried over from the M1.T9 review).
 
 **Acceptance criteria.** Mutating a loaded config's `extra_params` or `Prices.models` raises, and `a-large` still inherits correctly; `dataclasses.replace(scope, ...)` gives the same key for the same fields; `models.rerank.top_n` in a config is an unknown-key `ConfigError`; suite, lint and type check pass.
 
