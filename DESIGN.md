@@ -1060,8 +1060,8 @@ bench cache verify [--sample N]
 
 | Command | Reads | Writes |
 |---|---|---|
-| `data fetch` | S3 | `data/raw/` |
-| `data prepare` | `data/raw/` | `data/prepared/` (3.7) |
+| `data fetch` | S3 | `data/raw/`; `logs/data_fetch_{ts}.log` |
+| `data prepare` | `data/raw/` | `data/prepared/` (3.7); `logs/data_prepare_{ts}.log` |
 | `index build` | `data/prepared/`, cache, `prices.yaml` (budget guard) | `indexes/<index_id>/`: `index.faiss`, `index_map.csv`, `index_meta.json`, `probe_log.jsonl`, `build_log.jsonl`; cache entries |
 | `run` (all modes) | `data/prepared/` (never `groups.csv`), `indexes/`, cache, `prices.yaml` (budget guard) | `runs/<ts>/`: `run_config_{ts}.json`, `progress.jsonl`, then `per_query_{ts}.csv`, `result_{ts}.csv`, `calls_{ts}.jsonl`, `query_vectors_{ts}.npz` (variability runs: `variability_{ts}.csv` instead of the per-query and vector files, 5.8); `logs/run_{ts}.log`; cache entries |
 | `verify cross-modal` | `data/prepared/products.jsonl`, `queries_mvr.csv` and its query images, `prices.yaml` if set; cache off | `verify/cross_modal_{ts}.json`; a Markdown summary on stdout |
@@ -1436,7 +1436,7 @@ Everything for one run lives in `runs/<run_id>/`, where `run_id` is the house UT
 **`calls_{ts}.jsonl`**, one object per API call:
 
 ```json
-{"query_id": "mvr-123", "session": 0, "phase": "measured", "pipeline": "caption", "system": "A",
+{"query_id": "mvr-3f9a1c0e7b2d4a65", "session": 0, "phase": "measured", "pipeline": "caption", "system": "A",
  "call": "vlm", "model_id": "...", "model_id_returned": "...",
  "attempts": 2, "connection_reused": true, "stale_reconnects": 0,
  "n_items_total": 1, "n_items_cached": 0, "n_items_sent": 1,
@@ -1481,7 +1481,7 @@ Open-weight index builds log each GPU batch to `probe_log.jsonl` and `build_log.
 **`progress.jsonl`**, one object per completed query:
 
 ```json
-{"query_id": "mvr-123", "phase": "measured", "session": 0, "completed_at": "2026-12-14T10:22:31Z",
+{"query_id": "mvr-3f9a1c0e7b2d4a65", "phase": "measured", "session": 0, "completed_at": "2026-12-14T10:22:31Z",
  "record": {"...": "every per_query_{ts}.csv column of 5.2, including variant columns"},
  "rankings": {"A": [["<product_id>", 0.8123], "..."], "A+R": [], "B": [], "C": []},
  "calls": [{"...": "one calls_{ts}.jsonl object per call"}],
@@ -1629,7 +1629,7 @@ Empty objects and lists above stand for the same structure as their first siblin
 {"checked_at": "2026-12-14T10:22:31Z", "seed": 20261212, "model_id": "embed-v5.0-pro",
  "output_dimension_sent": null, "vector_length": 1536,
  "query_input_type": "search_query", "document_input_type": "search_document",
- "cases": [{"query_id": "mvr-123", "product_id": "...", "own_similarity": 0.0,
+ "cases": [{"query_id": "mvr-3f9a1c0e7b2d4a65", "product_id": "...", "own_similarity": 0.0,
             "max_other_similarity": 0.0, "n_others": 20, "passed": true}],
  "n_passed": 0, "required": 4, "passed": false}
 ```
