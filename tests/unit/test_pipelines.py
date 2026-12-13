@@ -20,9 +20,6 @@ from benchmark.common.determinism import derive_rng
 from benchmark.common.models import Caption, ImageQuery, ScoredDoc
 from benchmark.io_csv import per_query_header
 from benchmark.pipelines import (
-    PURPOSE_PIPELINE_ORDER,
-    PURPOSE_RERANK_ORDER,
-    PURPOSE_SEARCH_ORDER,
     CaptionPipeline,
     ImagePipeline,
     PipelineOutcome,
@@ -63,6 +60,7 @@ def ids(ranking: Any) -> list[str]:
 
 
 def expected_order(purpose: str, query_id: str, items: list[str]) -> list[str]:
+    assert purpose in ("pipeline_order", "search_order", "rerank_order")  # the labels of DESIGN.md §5.1, as literals
     rng = derive_rng(SEED, purpose, query_id)
     return [items[i] for i in rng.permutation(len(items))]
 
@@ -200,11 +198,40 @@ def test_search_unit_billing_is_the_live_usage_when_nothing_was_cached(cache: Di
     assert_close(out.fields["r_billed_live"], 1.0)
 
 
-def test_search_unit_billing_after_a_cache_hit_is_not_defined_yet(cache: DiskCache) -> None:
+def test_search_unit_billing_on_a_partial_hit_is_one_unit_and_live_usage_only(cache: DiskCache) -> None:
+    world = make_caption_world(cache, mode=CacheMode.READ_WRITE, unit="search_units")
+    world.caching_pro.rerank_scores(CAPTION_TEXT, [f"doc P{i:03d}" for i in range(30)])
+    out = run_caption(world)
+    f = out.fields
+    assert_close(f["r_billed"], 1.0)
+    assert_close(f["r_billed_live"], 1.0)  # the 70-document call's own usage
+    assert f["r_attempts"] == 1
+    assert f["r_ms_rerank"] is None and f["r_ms_total"] is None and f["r_ms_total_incl_retries"] is None
+
+
+def test_search_unit_billing_on_a_full_hit_is_one_unit_and_no_live_usage(cache: DiskCache) -> None:
     world = make_caption_world(cache, mode=CacheMode.READ_WRITE, unit="search_units")
     run_caption(world)
-    with pytest.raises(NotImplementedError, match="search-unit"):
-        run_caption(world)  # all 100 pairs now come from the cache
+    f = run_caption(world).fields
+    assert_close(f["r_billed"], 1.0)
+    assert_close(f["r_billed_live"], 0.0)
+    assert f["r_attempts"] is None and f["r_ms_rerank"] is None
+
+
+def test_search_unit_billing_with_a_removed_duplicate_is_still_one_unit(cache: DiskCache) -> None:
+    world = make_caption_world(cache, mode=CacheMode.READ_WRITE, unit="search_units", shared=(5, 6))
+    out = run_caption(world)
+    assert out.calls[-1].report.n_items_sent == 99
+    assert_close(out.fields["r_billed"], 1.0)
+
+
+def test_search_unit_billing_counts_started_blocks_of_100_documents(cache: DiskCache) -> None:
+    world = make_caption_world(cache, mode=CacheMode.READ_WRITE, unit="search_units")
+    report = run_caption(world).calls[-1].report
+    from dataclasses import replace
+
+    assert_close(rerank_billed(replace(report, n_items_total=101, n_items_cached=1), "search_units"), 2.0)
+    assert_close(rerank_billed(replace(report, n_items_total=100, n_items_cached=1), "search_units"), 1.0)
 
 
 def test_an_unknown_billing_unit_is_rejected(cache: DiskCache) -> None:
@@ -223,7 +250,7 @@ def test_rerank_order_follows_the_seeded_shuffle_and_both_orders_occur(cache: Di
         query_id = f"mvr-{n:04d}"
         world = make_caption_world(cache, with_fast=True, query_id=query_id)
         out = run_caption(world)
-        expected = expected_order(PURPOSE_RERANK_ORDER, query_id, ["pro", "fast"])
+        expected = expected_order("rerank_order", query_id, ["pro", "fast"])
         assert out.fields["rerank_order"] == ">".join(expected)
         assert [e for e in world.events if e.startswith("rerank_")] == [f"rerank_{name}" for name in expected]
         seen.add(out.fields["rerank_order"])
@@ -241,7 +268,7 @@ def test_a_r_fast_always_runs_after_a_search_inside_the_caption_pipeline(cache: 
 def query_id_with_order(order: str) -> str:
     for n in range(100):
         query_id = f"mvr-{n:04d}"
-        if ">".join(expected_order(PURPOSE_RERANK_ORDER, query_id, ["pro", "fast"])) == order:
+        if ">".join(expected_order("rerank_order", query_id, ["pro", "fast"])) == order:
             return query_id
     raise AssertionError(f"no query id found for {order}")
 
@@ -297,12 +324,12 @@ def test_a_refused_caption_makes_no_further_call_and_writes_nothing_to_the_cache
         assert f[cell] is None, cell
 
 
-def test_a_blank_caption_is_a_refusal_even_if_the_connector_did_not_flag_it(cache: DiskCache) -> None:
+def test_a_blank_caption_not_flagged_refused_is_a_connector_bug_and_is_never_embedded(cache: DiskCache) -> None:
     blank = Caption("  \n", False, False, "stop", input_tokens=10, output_tokens=0)
     world = make_caption_world(cache, caption=blank)
-    out = run_caption(world)
-    assert out.fields["a_refused"] is True and world.embedder.sent == []
-    assert out.fields["a_embed_attempts"] == 0 and out.fields["a_error"] is None
+    with pytest.raises(ValueError, match="blank caption not flagged refused"):
+        run_caption(world)
+    assert world.embedder.sent == []
 
 
 def test_an_empty_output_error_is_not_a_refusal_and_is_never_embedded(cache: DiskCache) -> None:
@@ -472,7 +499,7 @@ def test_search_order_follows_the_seeded_shuffle_and_both_orders_occur(cache: Di
         query_id = f"mvr-{n:04d}"
         world = make_image_world(cache, query_id=query_id)
         out = world.pipeline.run(world.query)
-        expected = expected_order(PURPOSE_SEARCH_ORDER, query_id, ["B", "C"])
+        expected = expected_order("search_order", query_id, ["B", "C"])
         assert out.fields["search_order"] == ">".join(expected)
         assert [e for e in world.events if e.startswith("search_")] == [f"search_{name}" for name in expected]
         seen.add(out.fields["search_order"])
@@ -536,7 +563,7 @@ def test_the_pipeline_order_is_the_seeded_shuffle_of_the_canonical_list(variants
     for n in range(12):
         query_id = f"mvr-{n:04d}"
         order = pipeline_order(SEED, query_id, variants)
-        assert order == expected_order(PURPOSE_PIPELINE_ORDER, query_id, canonical)
+        assert order == expected_order("pipeline_order", query_id, canonical)
         assert sorted(order) == sorted(canonical)
 
 
@@ -666,3 +693,29 @@ def test_a_reranker_returning_the_wrong_number_of_scores_is_an_error(cache: Disk
 def test_scored_docs_are_plain_scored_docs(cache: DiskCache) -> None:
     out = run_caption(make_caption_world(cache))
     assert all(isinstance(doc, ScoredDoc) for doc in out.rankings["A"])
+
+
+def test_the_query_record_has_exactly_the_pipeline_columns(cache: DiskCache) -> None:
+    runner_owned = {
+        "query_id", "group_id", "product_id", "view_id", "frame_index", "query_bytes", "query_width",
+        "query_height", "session",
+    }  # fmt: skip
+    for variants in ([], ["a-large", "a+r-fast"]):
+        query_pipelines, _ = make_query_pipelines(cache, variants, "mvr-0007")
+        outcome = query_pipelines.run(ImageQuery.from_bytes("mvr-0007", IMAGE_BYTES))
+        assert set(outcome.record) == set(per_query_header(variants)) - runner_owned
+
+
+def test_rerank_order_and_search_order_are_recorded_even_when_the_calls_never_run(cache: DiskCache) -> None:
+    refused = Caption("", False, True, "content_filter", input_tokens=1, output_tokens=0)
+    caption = make_caption_world(cache, with_fast=True, caption=refused, query_id="mvr-0011")
+    out = run_caption(caption)
+    assert out.fields["rerank_order"] == ">".join(expected_order("rerank_order", "mvr-0011", ["pro", "fast"]))
+    failed = make_caption_world(cache, with_fast=True, query_id="mvr-0012")
+    failed.captioner.script.failures.append(provider_error("http_503"))
+    assert run_caption(failed).fields["rerank_order"] == ">".join(expected_order("rerank_order", "mvr-0012", ["pro", "fast"]))
+    image = make_image_world(cache, query_id="mvr-0013")
+    image.embedder.script.failures.append(provider_error("http_429"))
+    out = image.pipeline.run(image.query)
+    assert out.fields["search_order"] == ">".join(expected_order("search_order", "mvr-0013", ["B", "C"]))
+    assert image.events == ["embed_image"]

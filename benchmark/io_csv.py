@@ -160,7 +160,7 @@ _PER_QUERY_SHARED: tuple[str, ...] = (
 )
 #: Caption pipeline (A and A+R), in the row order of the DESIGN.md §5.2 table. The ``a_`` columns, with the
 #: ``a_`` prefix replaced, are also the columns of variant ``a-large`` ("the same order as A's").
-_PER_QUERY_CAPTION: tuple[str, ...] = (
+PER_QUERY_CAPTION: tuple[str, ...] = (
     "a_caption",
     "a_caption_truncated",
     "a_ms_caption",
@@ -184,7 +184,7 @@ _PER_QUERY_CAPTION: tuple[str, ...] = (
     "r_ms_total_incl_retries",
     "a_refused",
 )
-_PER_QUERY_IMAGE: tuple[str, ...] = (
+PER_QUERY_IMAGE: tuple[str, ...] = (
     "q_ms_embed",
     "q_embed_tokens",
     "q_attempts",
@@ -199,7 +199,7 @@ _PER_QUERY_IMAGE: tuple[str, ...] = (
     "c_ms_total",
     "c_ms_total_incl_retries",
 )
-_A_RERANK_FAST_SUFFIXES: tuple[str, ...] = (
+A_RERANK_FAST_SUFFIXES: tuple[str, ...] = (
     "ms_rerank",
     "ms_total",
     "billed",
@@ -208,7 +208,7 @@ _A_RERANK_FAST_SUFFIXES: tuple[str, ...] = (
     "error",
     "ms_total_incl_retries",
 )
-_OPEN_WEIGHT_SUFFIXES: tuple[str, ...] = (
+OPEN_WEIGHT_SUFFIXES: tuple[str, ...] = (
     "ms_preprocess",
     "ms_embed",
     "ms_search",
@@ -229,11 +229,11 @@ def _variant_columns(variant_id: str) -> tuple[str, ...]:
     """Columns of one variant (DESIGN.md §5.2), in the order of the section."""
     prefix = variant_prefix(variant_id)
     if variant_id == "a-large":
-        return tuple(prefix + c[len("a_") :] for c in _PER_QUERY_CAPTION if c.startswith("a_"))
+        return tuple(prefix + c[len("a_") :] for c in PER_QUERY_CAPTION if c.startswith("a_"))
     if variant_id == "a+r-fast":
-        return tuple(prefix + s for s in _A_RERANK_FAST_SUFFIXES)
+        return tuple(prefix + s for s in A_RERANK_FAST_SUFFIXES)
     if variant_id in ("b-dinov2", "b-siglip2"):
-        return tuple(prefix + s for s in _OPEN_WEIGHT_SUFFIXES)
+        return tuple(prefix + s for s in OPEN_WEIGHT_SUFFIXES)
     raise ValueError(f"unknown variant {variant_id!r}; expected one of {VARIANT_IDS}")
 
 
@@ -248,7 +248,7 @@ def per_query_header(variants: Sequence[str]) -> tuple[str, ...]:
     unknown = [v for v in variants if v not in VARIANT_IDS]
     if unknown:
         raise ValueError(f"unknown variant {unknown[0]!r}; expected one of {VARIANT_IDS}")
-    header = [*_PER_QUERY_SHARED, *_PER_QUERY_CAPTION, *_PER_QUERY_IMAGE]
+    header = [*_PER_QUERY_SHARED, *PER_QUERY_CAPTION, *PER_QUERY_IMAGE]
     for variant_id in VARIANT_IDS:
         if variant_id in variants:
             header.extend(_variant_columns(variant_id))

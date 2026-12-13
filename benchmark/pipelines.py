@@ -22,8 +22,9 @@ was refused, was never made or was served in whole or in part from the local cac
 
 from __future__ import annotations
 
+import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -40,8 +41,14 @@ from benchmark.common.protocols import (
     Searcher,
 )
 from benchmark.common.ranking import rerank_local
-from benchmark.config import RERANK_BILLED_FIELD
-from benchmark.io_csv import variant_prefix
+from benchmark.config import RERANK_BILLED_FIELD, VARIANT_IDS
+from benchmark.io_csv import (
+    A_RERANK_FAST_SUFFIXES,
+    OPEN_WEIGHT_SUFFIXES,
+    PER_QUERY_CAPTION,
+    PER_QUERY_IMAGE,
+    variant_prefix,
+)
 from benchmark.providers.inference import IMAGE_TOKEN_FIELD, TEXT_TOKEN_FIELD
 from benchmark.search import ImageProductSearcher, normalise_rows
 
@@ -53,9 +60,11 @@ PURPOSE_RERANK_ORDER = "rerank_order"
 CAPTION_PIPELINE = "caption"
 IMAGE_PIPELINE = "image"
 #: Variants that are their own pipeline (DESIGN.md §5.1); ``a+r-fast`` runs inside the caption pipeline.
-STANDALONE_VARIANTS = ("a-large", "b-dinov2", "b-siglip2")
 A_R_FAST = "a+r-fast"
-_ALL_VARIANTS = (*STANDALONE_VARIANTS, A_R_FAST)
+STANDALONE_VARIANTS = tuple(variant for variant in VARIANT_IDS if variant != A_R_FAST)
+
+#: One billing block of the search-unit rule: one unit per started block of 100 documents (DESIGN.md §5.2).
+SEARCH_UNIT_BLOCK_DOCUMENTS = 100
 
 #: Rerank stage names in canonical order, as written in the ``rerank_order`` field (DESIGN.md §5.2).
 PRO, FAST = "pro", "fast"
@@ -155,9 +164,9 @@ def pipeline_order(seed: int, query_id: str, variants: Sequence[str]) -> list[st
     """
     if len(set(variants)) != len(variants):
         raise ValueError(f"duplicate variant in {list(variants)}")
-    unknown = [v for v in variants if v not in _ALL_VARIANTS]
+    unknown = [v for v in variants if v not in VARIANT_IDS]
     if unknown:
-        raise ValueError(f"unknown variant {unknown[0]!r}; expected one of {_ALL_VARIANTS}")
+        raise ValueError(f"unknown variant {unknown[0]!r}; expected one of {VARIANT_IDS}")
     canonical = [CAPTION_PIPELINE, IMAGE_PIPELINE, *sorted(v for v in variants if v in STANDALONE_VARIANTS)]
     return _shuffled(seed, PURPOSE_PIPELINE_ORDER, query_id, canonical)
 
@@ -241,25 +250,23 @@ def _billing_field(billing_unit: str) -> str:
 def rerank_billed(report: CacheReport, billing_unit: str) -> float | None:
     """The rerank usage as a full live call would bill it, even on a partial cache hit (``r_billed``, DESIGN.md §5.2).
 
-    A call that sent every document bills exactly the usage the API reported. Otherwise, under token billing,
-    it is the sum over all ``n_items_total`` slots of each slot's share: its share of this call's live usage
-    if its key was sent now, else the stored share of its key (a key that fills two slots counts twice). A
-    whole-request entry (``pointwise_cache: false``) is its stored usage. Under search-unit billing the rule for a
-    call that did not send every document is not defined yet (DESIGN.md §2 item 8) and raises
-    ``NotImplementedError`` rather than guess.
+    A call that sent every document slot live bills exactly the usage the API reported. Otherwise (smoke runs only):
+    under token billing it is the sum over all ``n_items_total`` slots of each slot's share, its share of this call's
+    live usage if its key was sent now, else the stored share of its key (a key that fills two slots counts twice; a
+    whole-request entry is its stored usage); under search-unit billing it is ``ceil(n_items_total / 100)`` units,
+    one per started block of 100 documents.
     """
     field_name = _billing_field(billing_unit)
     if report.n_items_cached == 0 and report.n_items_sent == report.n_items_total:
         return _live_usage(report, field_name)
+    if billing_unit == "search_units":
+        return float(math.ceil(report.n_items_total / SEARCH_UNIT_BLOCK_DOCUMENTS))
     if billing_unit != "tokens":
-        raise NotImplementedError(
-            f"r_billed under {billing_unit!r} billing for a call that did not send every document needs the "
-            "search-unit billing rule of DESIGN.md §5.2, which depends on section 2 item 8 (search-unit billing "
-            "is not confirmed)"
-        )
+        raise ValueError(f"unknown billing unit {billing_unit!r}")
     if len(report.keys) != report.n_items_total:  # a whole-request entry: one key for all the documents
         (key,) = report.keys
-        return _item_usage(report, key, field_name) if key not in report.hits else _number(report.hits[key].usage, field_name)
+        hit = report.hits.get(key)
+        return _number(hit.usage, field_name) if hit is not None else _item_usage(report, key, field_name)
     shares = [_item_usage(report, key, field_name) for key in report.keys]
     return None if any(share is None for share in shares) else float(sum(s for s in shares if s is not None))
 
@@ -271,6 +278,14 @@ def _query_vector(vectors: Sequence[Sequence[float]]) -> np.ndarray:
     matrix = np.asarray([vectors[0]], dtype=np.float32)
     normalise_rows(matrix)
     return matrix[0]
+
+
+def _empty_fields(columns: Iterable[str]) -> dict[str, Any]:
+    """A record with every column unset: attempts 0 (never made), ``refused`` false, the rest ``None`` (empty cell)."""
+    return {
+        column: 0 if column.endswith("attempts") else False if column.endswith("refused") else None
+        for column in columns
+    }
 
 
 def _timed_search(clock: Clock, search: Callable[[], Any]) -> tuple[Any, float]:
@@ -393,29 +408,28 @@ class CaptionPipeline:
 
     def run(self, query: ImageQuery) -> PipelineOutcome:
         p = self._prefix
-        fields: dict[str, Any] = {
-            f"{p}caption": None, f"{p}caption_truncated": None, f"{p}ms_caption": None, f"{p}ms_embed": None,
-            f"{p}ms_search": None, f"{p}ms_total": None, f"{p}vlm_input_tokens": None,
-            f"{p}vlm_output_tokens": None, f"{p}vlm_image_tokens": None, f"{p}embed_tokens": None,
-            f"{p}vlm_attempts": 0, f"{p}embed_attempts": 0, f"{p}error": None,
-            f"{p}ms_total_incl_retries": None, f"{p}refused": False,
-        }  # fmt: skip
+        fields: dict[str, Any] = _empty_fields(f"{p}{column[len('a_'):]}" for column in PER_QUERY_CAPTION if column.startswith("a_"))
+        if self._stages:  # the seeded order is recorded even when the calls it orders never run (DESIGN.md §5.2)
+            fields["rerank_order"] = (
+                ">".join(stage.name for stage in self._rerank_sequence(query.query_id)) if len(self._stages) > 1 else ""
+            )
         rankings: dict[str, list[ScoredDoc]] = {self._system: []}
         calls: list[StageCall] = []
         for stage in self._stages:
             rankings[stage.system] = []
             fields.update(self._empty_rerank_fields(stage))
-        if self._stages:
-            fields["rerank_order"] = ""
         vector = self._upstream(query, fields, rankings, calls)
         return PipelineOutcome(self._id, fields, rankings, {self._vector_key: vector}, tuple(calls))
 
     def _empty_rerank_fields(self, stage: RerankStage) -> dict[str, Any]:
-        q = stage.field_prefix
-        return {
-            f"{q}ms_rerank": None, f"{q}ms_total": None, f"{q}billed": None, f"{q}billed_live": None,
-            f"{q}attempts": 0, f"{q}error": None, f"{q}ms_total_incl_retries": None,
-        }  # fmt: skip
+        return _empty_fields(f"{stage.field_prefix}{suffix}" for suffix in A_RERANK_FAST_SUFFIXES)
+
+    def _rerank_sequence(self, query_id: str) -> list[RerankStage]:
+        """The stages in this query's ``rerank_order`` (a pure function of the seed and ``query_id``)."""
+        if len(self._stages) < len(_RERANK_NAMES):
+            return list(self._stages)
+        order = _shuffled(self._seed, PURPOSE_RERANK_ORDER, query_id, [stage.name for stage in self._stages])
+        return sorted(self._stages, key=lambda stage: order.index(stage.name))
 
     def _upstream(
         self, query: ImageQuery, fields: dict[str, Any], rankings: dict[str, list[ScoredDoc]], calls: list[StageCall]
@@ -441,9 +455,11 @@ class CaptionPipeline:
         fields[f"{p}vlm_input_tokens"] = caption.input_tokens
         fields[f"{p}vlm_output_tokens"] = caption.output_tokens
         fields[f"{p}vlm_image_tokens"] = caption.image_tokens
-        if caption.refused or not caption.text.strip():  # an empty caption is never embedded (DESIGN.md §5.6)
+        if caption.refused:
             fields[f"{p}refused"] = True
             return None
+        if not caption.text.strip():  # the connector classifies blanks (DESIGN.md §5.6); never embed one
+            raise ValueError("connector returned a blank caption not flagged refused (DESIGN.md §5.6)")
         fields[f"{p}ms_caption"] = caption_view.ms
 
         # 2. Embed the caption as a text query.
@@ -473,13 +489,7 @@ class CaptionPipeline:
         fields[f"{p}ms_total_incl_retries"] = total_incl
 
         # 4. Rerank A's top candidates, each stage on the same caption and the same list.
-        if len(self._stages) == len(_RERANK_NAMES):
-            order = _shuffled(self._seed, PURPOSE_RERANK_ORDER, query.query_id, [stage.name for stage in self._stages])
-            fields["rerank_order"] = ">".join(order)
-            stages = sorted(self._stages, key=lambda stage: order.index(stage.name))
-        else:
-            stages = self._stages
-        for stage in stages:
+        for stage in self._rerank_sequence(query.query_id):
             ranked, stage_fields = self._rerank(stage, caption.text, candidates, total, total_incl, calls)
             rankings[stage.system] = ranked
             fields.update(stage_fields)
@@ -528,9 +538,10 @@ class ImagePipeline:
 
     B and C get the same vector object from one embedding call, and their searches run in ``search_order``. With
     ``text_searcher=None`` this is an image variant's pipeline (``pipeline_id`` the variant ID): there is no C,
-    ``fields`` hold the variant columns this class can fill from its own report (``v_<id>_ms_embed``,
-    ``_ms_search``, ``_k_final``, ``_n_images_kept``, ``_error``; a local embedder adds ``_ms_preprocess``,
-    ``_ms_total`` and ``_gpu_seconds`` from its own timers).
+    ``fields`` hold every column of the variant (DESIGN.md §5.2) and this class fills the ones it can read from
+    its own report: ``v_<id>_ms_embed``, ``_ms_search``, ``_k_final``, ``_n_images_kept`` and ``_error``. The other
+    columns (``_ms_preprocess``, ``_ms_total``, ``_gpu_seconds``) stay empty here: they come from the open-weight
+    connector's own synchronised timers and usage (DESIGN.md §4.6, §5.4), which that connector supplies.
     """
 
     def __init__(
@@ -568,7 +579,10 @@ class ImagePipeline:
         fields = self._empty_fields(main)
         if main:
             fields.update(q_attempts=view.attempts, q_error=error)
+            order = _shuffled(self._seed, PURPOSE_SEARCH_ORDER, query.query_id, ["B", "C"])
+            fields["search_order"] = ">".join(order)  # recorded even when the searches never run (DESIGN.md §5.2)
         else:
+            order = ["B"]
             fields[f"{variant_prefix(self._id)}error"] = error
         if error is not None:
             return PipelineOutcome(self._id, fields, rankings, {vector_key: None}, tuple(calls))
@@ -579,10 +593,7 @@ class ImagePipeline:
                 q_ms_embed=view.ms, q_ms_embed_incl_retries=view.ms_incl_retries,
                 q_embed_tokens=_item_usage(report, report.keys[0], IMAGE_TOKEN_FIELD),
             )  # fmt: skip
-            order = _shuffled(self._seed, PURPOSE_SEARCH_ORDER, query.query_id, ["B", "C"])
-            fields["search_order"] = ">".join(order)
         else:
-            order = ["B"]
             fields[f"{variant_prefix(self._id)}ms_embed"] = view.ms
         text_searcher = self._text_searcher
         for system in order:
@@ -603,13 +614,8 @@ class ImagePipeline:
 
     def _empty_fields(self, main: bool) -> dict[str, Any]:
         if main:
-            return dict.fromkeys(
-                ("q_ms_embed", "q_embed_tokens", "q_attempts", "q_error", "q_ms_embed_incl_retries", "b_ms_search",
-                 "b_ms_total", "b_ms_total_incl_retries", "b_k_final", "b_n_images_kept", "c_ms_search", "c_ms_total",
-                 "c_ms_total_incl_retries"),
-            )  # fmt: skip
-        prefix = variant_prefix(self._id)
-        return dict.fromkeys(f"{prefix}{suffix}" for suffix in ("ms_embed", "ms_search", "k_final", "n_images_kept", "error"))
+            return _empty_fields(PER_QUERY_IMAGE)
+        return _empty_fields(f"{variant_prefix(self._id)}{suffix}" for suffix in OPEN_WEIGHT_SUFFIXES)
 
     def _fill_b(
         self, fields: dict[str, Any], main: bool, ms: float, k_final: int, n_images_kept: int, view: CallView
