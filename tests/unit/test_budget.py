@@ -225,3 +225,36 @@ def test_a_rerank_price_in_the_wrong_unit_is_refused(tmp_path: Path) -> None:
     wrong = RUN_PRICES.replace("rerank-v5.0-pro: {unit: per_1m_tokens", "rerank-v5.0-pro: {unit: per_1k_search_units")
     with pytest.raises(ConfigError, match="factor of 1,000"):
         estimate_cost(world.config, prices(world, wrong), (), run_dir, n_queries=1, n_warmup=0)
+
+
+def fake_smoke_run(root: Path, rows: list[dict[str, str]]) -> Path:
+    import csv
+
+    run_dir = root / "fake-smoke"
+    run_dir.mkdir()
+    columns = ["a_vlm_input_tokens", "a_vlm_output_tokens", "a_embed_tokens", "r_billed", "q_embed_tokens", "a_refused"]
+    with (run_dir / "per_query_x.csv").open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, columns)
+        writer.writeheader()
+        writer.writerows(rows)
+    return run_dir
+
+
+def test_a_refused_query_still_counts_for_the_image_embedding_average(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    ok = {"a_vlm_input_tokens": "1000", "a_vlm_output_tokens": "10", "a_embed_tokens": "5", "r_billed": "50", "q_embed_tokens": "1000", "a_refused": "false"}
+    refused = {**ok, "a_vlm_output_tokens": "0", "a_embed_tokens": "", "r_billed": "", "q_embed_tokens": "2000", "a_refused": "true"}
+    run_dir = fake_smoke_run(tmp_path, [ok, refused])
+    estimate = estimate_cost(world.config, prices(world), (), run_dir, n_queries=1, n_warmup=0)
+    assert math.isclose(estimate.per_query["query image embedding"], 1500 * 4 / 1e6, abs_tol=ZERO_ABS_TOL)
+    assert math.isclose(estimate.per_query["vlm output"], 10 * 15 / 1e6, abs_tol=ZERO_ABS_TOL)  # refused: left out
+
+
+def test_a_smoke_run_without_rows_or_file_is_a_config_error(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    empty = fake_smoke_run(tmp_path, [])
+    with pytest.raises(ConfigError, match="no queries"):
+        estimate_cost(world.config, prices(world), (), empty, n_queries=1, n_warmup=0)
+    (empty / "per_query_x.csv").unlink()
+    with pytest.raises(ConfigError, match="does not exist"):
+        estimate_cost(world.config, prices(world), (), empty, n_queries=1, n_warmup=0)

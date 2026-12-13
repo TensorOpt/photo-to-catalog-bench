@@ -15,6 +15,7 @@ import pytest
 
 from benchmark.common.cache import CacheMode
 from benchmark.config import ConfigError
+from benchmark.datasets.prepared import PreparedDataError
 from benchmark.runner import ProgressLogError, materialize, plan_resume, plan_run
 from tests.unit.index_world import product_id
 from tests.unit.runner_world import (
@@ -330,6 +331,7 @@ def duplicate_world(root: Path, unit: str = "tokens") -> RunWorld:
 def test_a_first_smoke_rerank_with_a_duplicated_document_sends_99_and_bills_100(tmp_path: Path) -> None:
     row, rerank = smoke_rows(duplicate_world(tmp_path))
     assert (rerank["n_items_total"], rerank["n_items_cached"], rerank["n_items_sent"]) == (100, 0, 99)
+    assert len(rerank["cache_keys"]) == 99  # one key per document sent, the duplicate counted once
     live = 10.0 * 99
     assert math.isclose(float(row["r_billed_live"]), live, abs_tol=ZERO_ABS_TOL)
     assert math.isclose(float(row["r_billed"]), live * 100 / 99, abs_tol=ZERO_ABS_TOL)
@@ -377,3 +379,25 @@ def test_materialising_a_smoke_run_again_gives_the_same_files(tmp_path: Path) ->
     assert {path.name: path.read_bytes() for path in run_dir.iterdir()} == before
     with np.load(next(run_dir.glob("query_vectors_*.npz")), allow_pickle=False) as loaded:
         assert loaded["query_ids"].shape == (2,)
+
+
+def test_a_smoke_run_killed_part_way_and_materialised_is_not_eligible_and_a_complete_resume_is(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=4)
+    world.stubs.act_on(sorted(world.smoke)[2], "kill")
+    with pytest.raises(Killed):
+        world.run(smoke=True)
+    run_dir = world.only_run()
+    materialize(run_dir)
+    assert run_config_of(run_dir)["estimate_eligible"] is False
+    world.stubs.plan.clear()
+    world.resume(run_dir.name)
+    assert run_config_of(run_dir)["estimate_eligible"] is True
+
+
+def test_a_smoke_run_needs_exactly_the_configured_number_of_smoke_queries(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=3)
+    dataset = world.config.dataset
+    other = replace(world.config, dataset=replace(dataset, reserved_groups=replace(dataset.reserved_groups, smoke=5)))
+    with pytest.raises(PreparedDataError, match="smoke"):
+        world.run(smoke=True, config=other)
+    assert not world.runs

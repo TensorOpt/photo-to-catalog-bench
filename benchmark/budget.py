@@ -24,12 +24,11 @@ from benchmark.config import (
     Prices,
     require_prices,
 )
-from benchmark.pipelines import A_R_FAST
+from benchmark.pipelines import A_LARGE, A_R_FAST
 from benchmark.runner import RUN_MODE_SMOKE
 
 logger = get_logger(__name__)
 
-_A_LARGE = "a-large"
 #: Tokens per price unit of a ``per_1m_tokens`` model and units per price unit of ``per_1k_search_units``.
 _UNIT_SIZE = {"per_1m_tokens": 1_000_000.0, "per_1k_search_units": 1_000.0}
 #: ``dataset`` settings that shape the query images and the documents, hence the usage per query (DESIGN.md §9.6).
@@ -38,7 +37,7 @@ _USAGE_DATASET_KEYS = ("query_long_side", "jpeg_quality", "doc_char_cap", "doc_b
 
 def _vlm_ids(config: Config, variants: Sequence[str]) -> list[str]:
     ids = [config.models.vlm.model_id]
-    if _A_LARGE in variants:
+    if A_LARGE in variants:
         large = config.variants.a_large.vlm
         if large is None:
             raise ConfigError("variants.a-large.model_id is null but the a-large variant is active")
@@ -205,16 +204,28 @@ def _rerank_unit_price(config: Config, prices: Prices, model_id: str) -> float:
     return entry.input / _UNIT_SIZE[entry.unit]
 
 
-def _averages(path: Path, columns: Sequence[str], refused_column: Mapping[str, str]) -> dict[str, float]:
-    """The mean of each of ``columns`` over the rows of a smoke run's ``per_query_{ts}.csv`` that are not refused and
-    have the cell filled. ``refused_column`` names the ``*_refused`` column that excludes a row from a usage column."""
-    with path.open(newline="", encoding="utf-8") as handle:
-        rows = list(csv.DictReader(handle))
+def _per_query_name(run_dir: Path) -> str:
+    """The file name of a run's ``per_query_{ts}.csv`` (a name that does not exist when the run has none)."""
+    names = sorted(path.name for path in run_dir.glob("per_query_*.csv"))
+    return names[0] if names else "per_query_missing.csv"
+
+
+def _averages(path: Path, columns: Sequence[str], refused_column: Mapping[str, str | None]) -> dict[str, float]:
+    """The mean of each of ``columns`` over the rows of a smoke run's ``per_query_{ts}.csv`` with the cell filled.
+    ``refused_column`` names the ``*_refused`` column that leaves a refused query out of a caption-pipeline column;
+    ``None`` (the image pipeline) uses every query (DESIGN.md §9.6)."""
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+    except FileNotFoundError:
+        raise ConfigError(f"{path} does not exist: the smoke run has no per_query file") from None
+    if not rows:
+        raise ConfigError(f"{path} holds no queries, so the usage per query is unknown")
     averages: dict[str, float] = {}
     for column in columns:
         if column not in rows[0]:
             raise ConfigError(f"{path} has no column {column!r}")
-        values = [float(row[column]) for row in rows if row[column] != "" and row[refused_column[column]] != "true"]
+        values = [float(row[column]) for row in rows if row[column] != "" and (refused_column[column] is None or row[refused_column[column]] != "true")]
         if not values:
             raise ConfigError(f"{path}: no query has a value for {column}, so the usage per query is unknown")
         averages[column] = sum(values) / len(values)
@@ -234,7 +245,7 @@ def estimate_cost(
 
     Per query: the VLM (input and output tokens), the caption embedding (text price), the rerank (``r_billed``) and the
     query-image embedding (``image_input``), plus the same for ``a-large`` and the Fast reranker when active. A refused
-    query is left out of the averages. ``ConfigError`` for a price in a unit that does not match the run's rerank
+    caption leaves its query out of the caption-pipeline averages only; the query-image embedding uses every query. ``ConfigError`` for a price in a unit that does not match the run's rerank
     billing unit.
     """
     embed_id, vlm_id = config.models.embed.model_id, config.models.vlm.model_id
@@ -245,8 +256,9 @@ def estimate_cost(
         "rerank": ("r_billed", _rerank_unit_price(config, prices, config.models.rerank.model_id)),
         "query image embedding": ("q_embed_tokens", _token_price(prices, embed_id, "image_input")),
     }
-    refused = {column: "a_refused" for column, _ in components.values()}
-    if _A_LARGE in variants:
+    refused: dict[str, str | None] = {column: "a_refused" for column, _ in components.values()}
+    refused["q_embed_tokens"] = None  # the image pipeline does not depend on the caption
+    if A_LARGE in variants:
         large_id = _vlm_ids(config, variants)[1]
         for name, column, entry in (
             ("a-large vlm input", "v_a_large_vlm_input_tokens", _token_price(prices, large_id, "input")),
@@ -259,7 +271,7 @@ def estimate_cost(
         fast_id = config.variants.a_r_fast.rerank_model_id
         components["a+r-fast rerank"] = ("v_a_r_fast_billed", _rerank_unit_price(config, prices, fast_id))
         refused["v_a_r_fast_billed"] = "a_refused"
-    averages = _averages(next(smoke_run.glob("per_query_*.csv")), [column for column, _ in components.values()], refused)
+    averages = _averages(smoke_run / _per_query_name(smoke_run), [column for column, _ in components.values()], refused)
     per_query = {name: averages[column] * unit_price for name, (column, unit_price) in components.items()}
     per_query_total = sum(per_query.values())
     return CostEstimate(

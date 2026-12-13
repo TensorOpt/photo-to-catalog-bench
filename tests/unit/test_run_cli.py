@@ -99,6 +99,10 @@ INVALID = [
     ["--gallery", "small-spin"],  # the default query set is mvr
     ["--smoke", "--query-set", "spin"],
     ["--smoke", "--gallery", "small-spin"],
+    ["--smoke", "--confirm-cost"],
+    ["--smoke", "--estimate-from", "X"],
+    ["--materialize", "X", "--confirm-cost"],
+    ["--materialize", "X", "--estimate-from", "Y"],
     ["--variant", "b-dinov2"],  # open-weight variants are not built yet
     ["--variant", "b-siglip2"],
     ["--smoke", "--variant", "b-dinov2"],

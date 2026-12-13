@@ -96,6 +96,7 @@ from benchmark.io_csv import (
     write_run_config,
 )
 from benchmark.pipelines import (
+    A_LARGE,
     A_R_FAST,
     CAPTION_PIPELINE,
     IMAGE_PIPELINE,
@@ -146,8 +147,7 @@ SMOKE_QUERY_SET = "mvr"
 #: ``derive_rng`` purpose of the order of the measured queries (DESIGN.md §5.3).
 PURPOSE_QUERY_ORDER = "query_order"
 
-_A_LARGE = "a-large"
-_OPEN_WEIGHT_VARIANTS = tuple(variant for variant in STANDALONE_VARIANTS if variant != _A_LARGE)
+_OPEN_WEIGHT_VARIANTS = tuple(variant for variant in STANDALONE_VARIANTS if variant != A_LARGE)
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _RUN_ID_FORMAT = "%Y%m%dT%H%M%SZ"
 _STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -360,7 +360,7 @@ def _model_id(config: Config, stage_call: StageCall) -> str:
     """The requested model of a stage call, for ``calls_{ts}.jsonl``."""
     match stage_call.call:
         case "vlm":
-            if stage_call.system == _A_LARGE:
+            if stage_call.system == A_LARGE:
                 large = config.variants.a_large.vlm
                 if large is None:
                     raise ConfigError("variants.a-large.model_id is null but an a-large call was made")
@@ -490,7 +490,7 @@ def check_variants(config: Config, variants: Sequence[str]) -> tuple[str, ...]:
             raise ConfigError(f"unknown variant {variant!r}; expected one of {VARIANT_IDS}")
         if variant in _OPEN_WEIGHT_VARIANTS:
             raise ConfigError(f"variant {variant} is open-weight: the run has no local image pipeline for it")
-        if variant == _A_LARGE and not config.variants.a_large.configured:
+        if variant == A_LARGE and not config.variants.a_large.configured:
             raise ConfigError("variants.a-large.model_id is null: set it in config.yaml to run the a-large variant")
     return tuple(variant for variant in VARIANT_IDS if variant in variants)
 
@@ -533,7 +533,7 @@ def _select_queries(config: Config, prepared: Path, query_set: str, mode: _Mode)
     """The queries of ``mode`` in their seeded order and the warm-up queries (always the MVR ones, in ``query_id``
     order; none for a smoke run), without their images (DESIGN.md §5.3).
 
-    A measured run whose ``queries_mvr.csv`` does not hold exactly ``dataset.reserved_groups.warmup`` warm-up queries
+    A smoke run likewise needs exactly ``dataset.reserved_groups.smoke`` smoke queries. A measured run whose ``queries_mvr.csv`` does not hold exactly ``dataset.reserved_groups.warmup`` warm-up queries
     stops here: the warm-up is never skipped.
     """
     role = ROLE_SMOKE if mode.is_smoke else ROLE_MEASURED
@@ -543,6 +543,12 @@ def _select_queries(config: Config, prepared: Path, query_set: str, mode: _Mode)
     order = derive_rng(config.seed, PURPOSE_QUERY_ORDER, query_set).permutation(len(rows))
     ordered = [rows[int(i)] for i in order]
     if mode.is_smoke:
+        expected = config.dataset.reserved_groups.smoke
+        if len(rows) != expected:
+            raise PreparedDataError(
+                f"{queries_name(query_set)} holds {len(rows)} smoke queries, dataset.reserved_groups.smoke is {expected}: "
+                "run `bench data prepare` again"
+            )
         return ordered, []
     warmup = read_queries(prepared, "mvr", ROLE_WARMUP)
     expected = config.dataset.reserved_groups.warmup
@@ -613,10 +619,10 @@ def _build_pipelines(
             text_searcher=text_searcher, **common,
         ),
     }  # fmt: skip
-    if _A_LARGE in variants:
+    if A_LARGE in variants:
         if clients.captioner_large is None:
             raise ValueError("the client factory made no a-large captioner")
-        pipelines[_A_LARGE] = CaptionPipeline.a_large(
+        pipelines[A_LARGE] = CaptionPipeline.a_large(
             captioner=clients.captioner_large, embedder=clients.text_embedder, searcher=text_searcher, **common
         )
     return QueryPipelines(seed=config.seed, variants=variants, pipelines=pipelines)
@@ -1053,7 +1059,7 @@ def _host_of(call: Mapping[str, Any], config_json: Mapping[str, Any]) -> str:
     match call["call"]:
         case "vlm":
             config = config_json["config"]
-            block = config["variants"][_A_LARGE]["vlm"] if call["system"] == _A_LARGE else config["models"]["vlm"]
+            block = config["variants"][A_LARGE]["vlm"] if call["system"] == A_LARGE else config["models"]["vlm"]
         case "embed_text" | "embed_image":
             block = config_json["config"]["models"]["embed"]
         case "rerank":
@@ -1106,12 +1112,17 @@ def _diagnostics(
     }
 
 
-def _estimate_eligible(lines: Sequence[Mapping[str, Any]], measured: Sequence[Mapping[str, Any]]) -> bool:
+def _estimate_eligible(
+    lines: Sequence[Mapping[str, Any]], measured: Sequence[Mapping[str, Any]], n_smoke: int
+) -> bool:
     """Whether a smoke run can feed the budget guard (DESIGN.md §9.6).
 
-    Any call error (``empty_output`` included) makes it ineligible, and so does a run with nothing to average: no
+    Every one of the ``n_smoke`` smoke queries must have completed (a killed run materialised part-way is not
+    eligible). Any call error (``empty_output`` included) makes it ineligible, and so does a run with nothing to average: no
     query, or every query refused. A refusal alone does not (refused queries are left out of the averages).
     """
+    if len({line["query_id"] for line in measured}) != n_smoke:
+        return False
     if any(call["error_code"] is not None for line in lines for call in line["calls"]):
         return False
     return any(line["record"]["a_refused"] is not True for line in measured)
@@ -1173,7 +1184,7 @@ def materialize(run_dir: Path) -> Materialization:
     write_query_vectors_npz([line["query_id"] for line in measured], arrays, timestamp, run_dir)
     updates: dict[str, Any] = {"materialized": True, "diagnostics": _diagnostics(lines, measured, config_json)}
     if mode.is_smoke:
-        updates["estimate_eligible"] = _estimate_eligible(lines, measured)
+        updates["estimate_eligible"] = _estimate_eligible(lines, measured, config_json["config"]["dataset"]["reserved_groups"]["smoke"])
     update_run_config(run_dir, timestamp, updates)
 
     failures = {system: sum(1 for line in measured if _failed(line["record"], system)) for system in SYSTEM_IDS}

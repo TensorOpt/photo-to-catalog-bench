@@ -41,6 +41,7 @@ from benchmark.config import (
 )
 from benchmark.datasets.prepared import GALLERIES, GALLERY_FULL
 from benchmark.index import IndexIntegrityError
+from benchmark.pipelines import A_LARGE
 from benchmark.runner import (
     RUN_MODE_MEASURED,
     SMOKE_QUERY_SET,
@@ -102,6 +103,9 @@ def resolve_request(args: argparse.Namespace, config: Config) -> Request:
     modes = [name for name, given in (("--smoke", args.smoke), ("--resume", args.resume), ("--materialize", args.materialize)) if given]
     if len(modes) > 1:
         raise ConfigError(f"{' and '.join(modes)} cannot be combined: each is its own mode")
+    if (args.smoke or args.materialize) and (args.confirm_cost or args.estimate_from):
+        flags = [f for f, v in (("--confirm-cost", args.confirm_cost), ("--estimate-from", args.estimate_from)) if v]
+        raise ConfigError(f"{', '.join(flags)} cannot be combined with {modes[0]}: it needs no estimate approval")
     if args.resume or args.materialize:
         given = [flag for flag, value in (("--query-set", args.query_set), ("--gallery", args.gallery), ("--variant", args.variant)) if value]
         if given:
@@ -129,7 +133,7 @@ def _require_api_keys(config: Config, variants: tuple[str, ...]) -> None:
     """``ConfigError`` for a missing API key, before the cache file or any run directory is created."""
     secrets = [config.models.embed.api_key, config.models.rerank.api_key, config.models.vlm.api_key]
     large = config.variants.a_large.vlm
-    if "a-large" in variants and large is not None:
+    if A_LARGE in variants and large is not None:
         secrets.append(large.api_key)
     for secret in secrets:
         secret.value()
@@ -154,12 +158,13 @@ def _prepare(config: Config, request: Request, args: argparse.Namespace) -> RunP
         plan = plan_run(
             config, smoke=request.kind == "smoke", query_set=request.query_set, gallery=request.gallery, variants=request.variants
         )
-    require_run_prices(config, load_prices(args.prices), plan.variants)
+    prices = load_prices(args.prices)
+    require_run_prices(config, prices, plan.variants)
     if plan.run_mode != RUN_MODE_MEASURED or not plan.queries:
         return plan  # a smoke run is the source of estimates and needs none; a finished run has nothing left to price
     smoke_run = find_smoke_run(config, plan.variants, plan.prompt_sha256, estimate_from=args.estimate_from)
     estimate = estimate_cost(
-        config, load_prices(args.prices), plan.variants, smoke_run, n_queries=len(plan.queries), n_warmup=len(plan.warmup)
+        config, prices, plan.variants, smoke_run, n_queries=len(plan.queries), n_warmup=len(plan.warmup)
     )
     logger.info("%s", estimate.describe())
     if plan.resume is None and not args.confirm_cost:

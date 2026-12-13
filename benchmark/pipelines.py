@@ -61,6 +61,7 @@ CAPTION_PIPELINE = "caption"
 IMAGE_PIPELINE = "image"
 #: Variants that are their own pipeline (DESIGN.md §5.1); ``a+r-fast`` runs inside the caption pipeline.
 A_R_FAST = "a+r-fast"
+A_LARGE = "a-large"
 STANDALONE_VARIANTS = tuple(variant for variant in VARIANT_IDS if variant != A_R_FAST)
 
 #: One billing block of the search-unit rule: one unit per started block of 100 documents (DESIGN.md §5.2).
