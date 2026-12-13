@@ -27,6 +27,9 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M2.T3 | TO-228 | `bench data prepare`: gallery, documents, catalog images | M2.T2 | signed off |
 | M2.T4 | TO-229 | `bench data prepare`: relevance groups and MVR queries | M2.T3, M1.T8 | signed off |
 | M2.T5 | TO-230 | `bench data prepare`: turntable (spin) query set | M2.T4 | signed off |
+| M2.T6 | TO-254 | Opaque query IDs, all-or-nothing prepare, data logs, docs | M2.T1 to M2.T5 | todo |
+| M2.T7 | TO-255 | One home for the fetch and prepare rules | M2.T6 | todo |
+| M2.T8 | TO-256 | Fetch robustness and end-to-end data tests | M2.T7 | todo |
 | M3.T1 | TO-231 | `bench verify cross-modal` and `bench verify rerank-pointwise` | M1.T6, M2.T4 | todo |
 | M3.T2 | TO-232 | Section 2 API checks (items 7 to 10) | M3.T1 | todo |
 | M4.T1 | TO-233 | Exact search with deterministic cut-off and B's adaptive k | M1.T1 | signed off |
@@ -334,6 +337,49 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - `queries_spin.csv`, `queries/spin/*.jpg`, `small-spin` membership; `max_queries: 0` disables the set.
 
 **Acceptance criteria.** The spin tests of §9.4: frame 6 of 24 has yaw 90°; a 13-group slice with 5 failures gives 8 queries and a warning, reading no frame outside the slice; one query per group; pHash fallback order; `small-spin` contents.
+
+### M2.T6: Opaque query IDs, all-or-nothing prepare, data logs, docs (TO-254)
+
+**Context.** The M2 audit (2026-12-13) found that `query_id` leaked ground truth to pipelines, that a failed prepare could leave a mixed state, and stale docs (§3.3, §3.4, §3.7, §4.7, §9.3, §10.4, v2.8.36).
+
+**Dependencies.** M2.T1 to M2.T5.
+
+**Tasks.**
+- `query_id` = `<query_set>-<first 16 hex of SHA-256 of canonical_json([query_set, group_id])>` for MVR and spin queries, from one helper; query image names follow it.
+- Prepare deletes `prepare_meta.json` before writing anything and writes it last.
+- Logs `logs/data_fetch_{ts}.log` and `logs/data_prepare_{ts}.log`; fetch logs absent counts per kind.
+- `CLAUDE.md` Status and Commands (prepare complete; fetch duration and disk footprint), README (version, implemented list, disk and time), `scripts/data_prepare.py` docstring, and the changelog reference in `fetch.py` replaced by a section reference.
+
+**Acceptance criteria.** No `query_id` contains a `group_id` or `product_id`, IDs are stable across reruns and differ between sets; a prepare that fails after writing query images leaves no `prepare_meta.json`; log names as specified with per-kind absent counts; docs true to the repository; suite, lint and type check pass.
+
+### M2.T7: One home for the fetch and prepare rules (TO-255)
+
+**Context.** Fetch and prepare agree today, but several rules are written twice (§3.1 to §3.5, §3.7; `CLAUDE.md` DRY).
+
+**Dependencies.** M2.T6.
+
+**Tasks.**
+- One gallery-inclusion predicate in `abo.py` (returns the exclusion reason or none), used by fetch and prepare.
+- One spin-candidate helper (walk, slice, eligible products per group, blocked `spin_id`s) used by both; one computation of `spin_id`s shared by two MVR groups, also feeding `assign_groups`.
+- One home for the raw layout (keys, roots, paths) and the manifest vocabulary (kinds, statuses), used by `abo`, `fetch`, `prepare` and the test fixtures.
+- One home for the `products.jsonl` schema and the English item-name tag; `abo` errors surface as `FetchError` or `PrepareError`.
+- Fetch's and the member index's `.part`-then-rename writers reuse the one atomic writer where the pattern is the same.
+
+**Acceptance criteria.** Fetch selections and prepare outputs byte-identical before and after on the fixtures; no second copy of these rules remains; suite, lint and type check pass.
+
+### M2.T8: Fetch robustness and end-to-end data tests (TO-256)
+
+**Context.** Robustness gaps for the first real fetch, and fetch/prepare agreement tested only through fixture copies (§3.1, §3.7, §9.4).
+
+**Dependencies.** M2.T7.
+
+**Tasks.**
+- Render member name and destination built from the CSV path string (integers only for sorting).
+- Standalone metadata wins over archive members with the same key.
+- Stop the remaining walk workers on the first failure; the resync-mismatch message names the progress files; `data_fetch` reports "config file not found" only for a missing config; explicit kind branching in `_listing_prefix`.
+- End-to-end test: `run_fetch` against the stub bucket, then `run_prepare` on its output; a prepare rerun in two subprocesses with different `PYTHONHASHSEED` gives a byte-identical `data/prepared/`.
+
+**Acceptance criteria.** A zero-padded render name in `abo-mvr.csv` is found in the member index; an archive holding a different `images.csv.gz` does not replace the standalone file; a failing walk segment ends the fetch promptly with a `FetchError`; the end-to-end and two-process tests pass; suite, lint and type check pass.
 
 ---
 
