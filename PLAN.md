@@ -19,6 +19,9 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M1.T6 | TO-223 | Cohere embedding and rerank connectors | M1.T4, M1.T5 | signed off |
 | M1.T7 | TO-224 | VLM captioner connectors | M1.T4, M1.T5 | signed off |
 | M1.T8 | TO-225 | Sample size power check | M1.T2 | signed off |
+| M1.T9 | TO-251 | M1 audit fixes: docs and test guards | M1.T1 to M1.T8 | todo |
+| M1.T10 | TO-252 | Frozen config data and the rerank `top_n` removal | M1.T2, M1.T4 | todo |
+| M1.T11 | TO-253 | Call and cache reports, protocol batch limits, one builder per connector | M1.T4 to M1.T7 | todo |
 | M2.T1 | TO-226 | Section 2 data checks (items 1 to 6) | M0.T1 | signed off |
 | M2.T2 | TO-227 | `bench data fetch` | M1.T5, M2.T1 | todo |
 | M2.T3 | TO-228 | `bench data prepare`: gallery, documents, catalog images | M2.T2 | todo |
@@ -27,9 +30,9 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M3.T1 | TO-231 | `bench verify cross-modal` and `bench verify rerank-pointwise` | M1.T6, M2.T4 | todo |
 | M3.T2 | TO-232 | Section 2 API checks (items 7 to 10) | M3.T1 | todo |
 | M4.T1 | TO-233 | Exact search with deterministic cut-off and B's adaptive k | M1.T1 | signed off |
-| M4.T2 | TO-234 | `bench index build` and checked index loading | M4.T1, M1.T6, M1.T3, M2.T3 | todo |
+| M4.T2 | TO-234 | `bench index build` and checked index loading | M4.T1, M1.T6, M1.T3, M2.T3, M1.T11 | todo |
 | M4.T3 | TO-235 | Open-weight image variants (`b-dinov2`, `b-siglip2`) | M4.T2 | todo |
-| M5.T1 | TO-236 | Caption and image pipelines | M4.T2, M1.T7 | todo |
+| M5.T1 | TO-236 | Caption and image pipelines | M4.T2, M1.T7, M1.T11 | todo |
 | M5.T2 | TO-237 | `bench run`: measured live pass and materialisation | M5.T1, M1.T3 | todo |
 | M5.T3 | TO-238 | `bench run`: resume, materialize, smoke and budget guard | M5.T2 | todo |
 | M5.T4 | TO-239 | `bench run --variability` | M5.T3 | todo |
@@ -208,6 +211,51 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - Exact power over `M ~ Binomial(N, d)` with precomputed rejection bounds `c_m` (sentinel -1), integer basis-point grid, `θ` clamped to 1, `"unreachable"` when 80% is not reached; lives in `benchmark/evaluation/stats.py`.
 
 **Acceptance criteria.** The power tests of §9.4: agreement with a 20,000-draw simulation within 0.01 for N = 500, d = 0.2, delta = 0.06; monotonic in delta; no delta above d evaluated; N = 20 gives `"unreachable"`; the d = 0.30 grid ends exactly at 0.30; `c_m = -1` for every `m <= 6` at alpha 0.025 and `c_7 = 0`.
+
+### M1.T9: M1 audit fixes: docs and test guards (TO-251)
+
+**Context.** The M1 audit (2026-12-13) found stale docs and tests that do not enforce their rule (§3, §9.2, `CLAUDE.md` Status and Conventions).
+
+**Dependencies.** M1.T1 to M1.T8.
+
+**Tasks.**
+- `CLAUDE.md` Status lines and `README.md` brought up to date (implemented modules, design version, renders decision, licence treated as non-commercial).
+- Stale module docstrings (`providers/inference.py`, `common/protocols.py`, `common/models.py`) and bare `§x.y` references without `DESIGN.md` fixed; unused `tmp_path` in `tests/unit/test_config.py` removed.
+- `tests/unit/test_no_builtin_hash.py` catches every use of the built-in `hash` (`builtins.hash`, `from builtins import hash`, aliases, `key=hash`).
+- A golden test pins `derive_rng` to the §3 formula.
+- `tests/unit/test_import_graph.py` covers `search`, `evaluation.*`, `providers.inference` and `scripts`, including "evaluation and report never import providers".
+- An autouse test guard removes `COHERE_API_KEY` and `VLM_API_KEY` and blocks non-loopback connections.
+
+**Acceptance criteria.** Each new guard test fails on a planted violation; `CLAUDE.md` Status and README describe the repository as it is; suite, lint and type check pass.
+
+### M1.T10: Frozen config data and the rerank `top_n` removal (TO-252)
+
+**Context.** Mutable dicts inside frozen config dataclasses can make a cache key and its request differ; `models.rerank.top_n` has no consumer (§9.7, §10.1, §5.9, v2.8.27).
+
+**Dependencies.** M1.T2, M1.T4.
+
+**Tasks.**
+- `VlmConfig.extra_params` and `Prices.models` read-only (nested), with the `a-large` inheritance and every deep-copy path handled.
+- `dataclasses.replace` works on `CacheScope`.
+- `models.rerank.top_n` removed from `config.yaml`, `benchmark/config.py` and the tests.
+- Optional: Holm families checked for being disjoint at load.
+
+**Acceptance criteria.** Mutating a loaded config's `extra_params` or `Prices.models` raises, and `a-large` still inherits correctly; `dataclasses.replace(scope, ...)` gives the same key for the same fields; `models.rerank.top_n` in a config is an unknown-key `ConfigError`; suite, lint and type check pass.
+
+### M1.T11: Call and cache reports, protocol batch limits, one builder per connector (TO-253)
+
+**Context.** Embedding and rerank calls do not expose their `CallRecord` on success and the decorators report nothing per call, so later commands could not fill latency, attempts, `calls_{ts}.jsonl` or token cells on hits without breaking §5.3 (§5.2, §5.3, §5.5, §5.9, §10.3, §10.4, v2.8.27).
+
+**Dependencies.** M1.T4 to M1.T7.
+
+**Tasks.**
+- `CallMeta` carries the request's `CallRecord`; every connector's `read_call()` returns it.
+- `Embedder.text_batch_limit` and `ImageEmbedder.image_batch_limit` protocol properties; decorators read the limit from the inner connector (no `batch_limit` argument).
+- `last_report() -> CacheReport` on every caching decorator (§10.3).
+- Each connector builds its request body and its cache-scope parameters from one function.
+- One home each for the image SHA-512, the output-dimension refusal, the rerank billing units, `_invalid`, the `CallMeta` builder and the retryable error codes.
+
+**Acceptance criteria.** A successful embed, image embed, rerank and caption expose a `CallRecord` (attempts, ms, connection reuse) through the report; 10 texts with 4 cached report `n_items_cached = 4`, `n_items_sent = 6` and one `CallMeta` per chunk; a full hit reports the stored usage and model ID and no `CallMeta`; a rerank of 100 documents with 30 cached reports `n_items_cached = 30`; adding a parameter to a request body changes the cache key; suite, lint and type check pass.
 
 ---
 
