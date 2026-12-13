@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 import yaml
 
+from benchmark.common.determinism import canonical_json, thaw
 from benchmark.config import (
     PIN_BEFORE_RUN,
     RANKING_DEPTH,
@@ -353,7 +354,6 @@ def test_wrong_type_rejected(tmp_path: Path, dotted: str, value: Any) -> None:
         ("models.embed.batch_size_text", 0),
         ("models.embed.output_dimension", 0),
         ("models.embed.batch_size_image", 0),
-        ("models.rerank.top_n", 0),
         ("models.rerank.query_budget_tokens", -1),
         ("models.vlm.max_tokens", 0),
         ("http.timeout_s.vlm", 0),
@@ -775,3 +775,66 @@ def test_require_output_dimension(tmp_path: Path) -> None:
         require_output_dimension(load_config(CONFIG_YAML))
     raw = _set(_raw_config(), "models.embed.output_dimension", 1024)
     require_output_dimension(_load(tmp_path, raw))
+
+
+# --- frozen data, rerank top_n, disjoint families (DESIGN.md §9.7, §10.1) ---------------------
+
+NESTED_EXTRA = {"reasoning": {"effort": "low", "stops": ["a", "b"]}, "seed": 7}
+
+
+def test_extra_params_are_read_only_all_the_way_down(tmp_path: Path) -> None:
+    raw = _set(_raw_config(), "models.vlm.extra_params", copy.deepcopy(NESTED_EXTRA))
+    extra = _load(tmp_path, raw).models.vlm.extra_params
+    with pytest.raises(TypeError):
+        extra["seed"] = 8  # type: ignore[index]
+    with pytest.raises(TypeError):
+        extra["reasoning"]["effort"] = "high"  # type: ignore[index]
+    with pytest.raises(AttributeError):
+        extra["reasoning"]["stops"].append("c")  # a tuple, not a list
+    assert thaw(extra) == NESTED_EXTRA
+
+
+def test_a_large_extra_params_are_read_only_and_inherited(tmp_path: Path) -> None:
+    raw = _set(_raw_config(), "models.vlm.extra_params", copy.deepcopy(NESTED_EXTRA))
+    raw["variants"]["a-large"] = {"model_id": "big-vlm"}
+    config = _load(tmp_path, raw)
+    large = config.variants.a_large.vlm
+    assert large is not None
+    assert thaw(large.extra_params) == NESTED_EXTRA
+    with pytest.raises(TypeError):
+        large.extra_params["reasoning"]["effort"] = "high"  # type: ignore[index]
+
+
+def test_prices_models_are_read_only(tmp_path: Path) -> None:
+    prices = load_prices(PRICES_YAML)
+    with pytest.raises(TypeError):
+        prices.models["x"] = prices.models["embed-v5.0-pro"]  # type: ignore[index]
+
+
+def test_snapshot_of_frozen_extra_params_is_plain_and_unchanged(tmp_path: Path) -> None:
+    raw = _set(_raw_config(), "models.vlm.extra_params", copy.deepcopy(NESTED_EXTRA))
+    snap = _load(tmp_path, raw).snapshot()
+    assert snap["models"]["vlm"]["extra_params"] == NESTED_EXTRA
+    assert type(snap["models"]["vlm"]["extra_params"]) is dict
+    assert type(snap["models"]["vlm"]["extra_params"]["reasoning"]["stops"]) is list
+    assert (
+        canonical_json(snap["models"]["vlm"]["extra_params"])
+        == '{"reasoning":{"effort":"low","stops":["a","b"]},"seed":7}'
+    )
+
+
+def test_rerank_top_n_is_an_unknown_key(tmp_path: Path) -> None:
+    raw = _set(_raw_config(), "models.rerank.top_n", 100)
+    with pytest.raises(ConfigError, match=r"models\.rerank\.top_n"):
+        _load(tmp_path, raw)
+    assert "top_n" not in CONFIG_YAML.read_text(encoding="utf-8")
+
+
+def test_families_must_be_disjoint(tmp_path: Path) -> None:
+    raw = _raw_config()
+    pair = raw["stats"]["families"]["primary"]["contrasts"][0]
+    metric = raw["stats"]["families"]["primary"]["metrics"][0]
+    assert list(pair) in raw["stats"]["families"]["secondary"]["contrasts"]
+    raw["stats"]["families"]["secondary"]["metrics"].append(metric)
+    with pytest.raises(ConfigError, match=r"stats\.families\.secondary.*primary"):
+        _load(tmp_path, raw)

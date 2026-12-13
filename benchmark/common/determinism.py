@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -36,4 +38,39 @@ def canonical_json(obj: Any) -> str:
 
     Raises ``ValueError`` on NaN or infinity.
     """
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return json.dumps(
+        obj,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+        default=_frozen_mapping,
+    )
+
+
+def _frozen_mapping(obj: Any) -> dict[Any, Any]:
+    """``json`` hook: a read-only mapping serialises as the dict it wraps; anything else is an error."""
+    if isinstance(obj, Mapping):
+        return dict(obj)
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def freeze(obj: Any) -> Any:
+    """Read-only deep copy: mappings become ``MappingProxyType``, lists and tuples become tuples.
+
+    ``copy.deepcopy`` rejects a ``MappingProxyType``; ``thaw`` is the way back to plain data.
+    """
+    if isinstance(obj, Mapping):
+        return MappingProxyType({key: freeze(value) for key, value in obj.items()})
+    if isinstance(obj, (list, tuple)):
+        return tuple(freeze(item) for item in obj)
+    return obj
+
+
+def thaw(obj: Any) -> Any:
+    """Fresh plain data from ``freeze`` output: mappings become dicts, sequences become lists."""
+    if isinstance(obj, Mapping):
+        return {key: thaw(value) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [thaw(item) for item in obj]
+    return obj

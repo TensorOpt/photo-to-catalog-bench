@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import sqlite3
 import zlib
@@ -295,6 +296,24 @@ def test_scope_params_are_copied_and_read_only() -> None:
     assert scope.params["embedding_types"] == ["float"]
     with pytest.raises(TypeError):
         scope.params["x"] = 1  # type: ignore[index]
+
+
+def test_dataclasses_replace_gives_a_valid_scope_with_the_same_key() -> None:
+    extra = {"reasoning": {"effort": "low", "stops": ["a", "b"]}, "seed": 7}
+    scope = CacheScope(
+        "vlm", "p", "/chat", "https://x", "m", {"temperature": 0.0, "max_tokens": 64, "extra_params": extra}
+    )
+    request = {"image_sha512": "ab"}
+    pinned = (
+        "52d40c0fa4771291b097b84c3d910e4575bd0cd0b96c8592e3d8aff979987ad0"
+        "24afcfff9e1b613713171dc47bcb4785000becafb28ef4483cdd346377c0a3b8"
+    )
+    assert cache_key(scope.request(request)) == pinned
+    same = dataclasses.replace(scope)
+    assert cache_key(same.request(request)) == pinned
+    other = dataclasses.replace(scope, model_id="m2")
+    assert other.model_id == "m2"
+    assert cache_key(other.request(request)) != pinned
 
 
 # --- namespaces --------------------------------------------------------------------------------

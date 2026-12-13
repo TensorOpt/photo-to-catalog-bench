@@ -14,7 +14,6 @@ Imports only the standard library, yaml and ``benchmark.common``.
 
 from __future__ import annotations
 
-import copy
 import dataclasses
 import datetime
 import math
@@ -23,9 +22,12 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, TypeVar
 
 import yaml
+
+from benchmark.common.determinism import freeze
 
 T = TypeVar("T")
 
@@ -146,7 +148,6 @@ class RerankConfig:
     model_id: str
     base_url: str
     api_key: Secret
-    top_n: int
     max_tokens_per_doc: int
     query_budget_tokens: int
     billing_unit: str | None
@@ -163,7 +164,7 @@ class VlmConfig:
     temperature: float | None
     max_tokens: int
     max_tokens_field: str
-    extra_params: dict[str, Any]
+    extra_params: Mapping[str, Any]
     prompt_file: Path
 
 
@@ -353,7 +354,7 @@ class TrafficScenarios:
 @dataclass(frozen=True)
 class Prices:
     currency: str
-    models: dict[str, ModelPrice]
+    models: Mapping[str, ModelPrice]
     gpu: GpuPrice
     traffic_scenarios: TrafficScenarios
 
@@ -501,7 +502,7 @@ def _secret(value: Any, path: str) -> Secret:
     return Secret(match.group(1))
 
 
-def _extra_params(value: Any, path: str) -> dict[str, Any]:
+def _extra_params(value: Any, path: str) -> Mapping[str, Any]:
     """Free-form request fields (DESIGN.md §10.3): JSON-like data, with no ``${VAR}`` and no
     string under a secret-named key."""
     if not isinstance(value, Mapping):
@@ -529,7 +530,7 @@ def _extra_params(value: Any, path: str) -> dict[str, Any]:
 
     checked = check(value, path, None)
     assert isinstance(checked, dict)
-    return checked
+    return freeze(checked)
 
 
 def _proxy_id(value: Any, path: str) -> str | int:
@@ -745,7 +746,6 @@ def _parse_rerank(b: _Block) -> RerankConfig:
         model_id=b.take("model_id", _str),
         base_url=b.take("base_url", _str),
         api_key=b.take("api_key", _secret),
-        top_n=b.take("top_n", _int(ge=1)),
         max_tokens_per_doc=b.take("max_tokens_per_doc", _int(ge=1)),
         query_budget_tokens=b.take("query_budget_tokens", _int(ge=0)),
         billing_unit=b.take("billing_unit", _nullable(_enum(_BILLING_UNITS))),
@@ -776,7 +776,7 @@ def _parse_a_large(b: _Block, base: VlmConfig) -> ALargeVariant:
     b.done()
     if model_id is None:
         return ALargeVariant(model_id=None, vlm=None)
-    fields = {"extra_params": copy.deepcopy(base.extra_params), **overrides}
+    fields = {"extra_params": base.extra_params, **overrides}
     return ALargeVariant(model_id=model_id, vlm=dataclasses.replace(base, model_id=model_id, **fields))
 
 
@@ -882,6 +882,22 @@ def _parse_stats(b: _Block) -> StatsConfig:
         secondary=_parse_family(fam.block("secondary")),
     )
     fam.done()
+    # A (contrast, metric) test in both families would be counted twice (DESIGN.md §6.5).
+    shared = {
+        (contrast, metric)
+        for contrast in families.primary.contrasts
+        for metric in families.primary.metrics
+    } & {
+        (contrast, metric)
+        for contrast in families.secondary.contrasts
+        for metric in families.secondary.metrics
+    }
+    if shared:
+        contrast, metric = min(shared)
+        raise _fail(
+            fam.child_path("secondary"),
+            f"overlaps stats.families.primary at ({contrast[0]} vs {contrast[1]}, {metric})",
+        )
     pw = b.block("power")
     power = PowerConfig(
         alpha=pw.take("alpha", _float(gt=0, lt=1)),
@@ -1005,7 +1021,7 @@ def load_prices(path: str | Path) -> Prices:
     )
     traffic_block.done()
     root.done()
-    return Prices(currency=currency, models=models, gpu=gpu, traffic_scenarios=traffic)
+    return Prices(currency=currency, models=MappingProxyType(models), gpu=gpu, traffic_scenarios=traffic)
 
 
 def _int_list(*, ge: int) -> Parser[tuple[int, ...]]:

@@ -9,7 +9,7 @@ import sys
 import numpy as np
 import pytest
 
-from benchmark.common.determinism import canonical_json, derive_rng
+from benchmark.common.determinism import canonical_json, derive_rng, freeze, thaw
 
 _DRAW = (
     "from benchmark.common.determinism import derive_rng\n"
@@ -111,3 +111,21 @@ def test_canonical_json_keeps_non_ascii() -> None:
 def test_canonical_json_rejects_non_finite(value: float) -> None:
     with pytest.raises(ValueError):
         canonical_json({"x": value})
+
+
+def test_freeze_is_read_only_deep_and_thaw_restores_plain_data() -> None:
+    plain = {"a": {"b": [1, {"c": [2]}]}, "d": None}
+    frozen = freeze(plain)
+    with pytest.raises(TypeError):
+        frozen["a"]["b"] = 1
+    assert isinstance(frozen["a"]["b"], tuple)
+    thawed = thaw(frozen)
+    assert thawed == plain
+    assert type(thawed["a"]) is dict and type(thawed["a"]["b"]) is list
+    thawed["a"]["b"].append(3)  # a fresh copy: the frozen value is unaffected
+    assert thaw(frozen) == plain
+
+
+def test_canonical_json_of_frozen_equals_that_of_plain() -> None:
+    plain = {"z": {"y": [1, 2], "x": "é"}, "a": 1.5}
+    assert canonical_json(freeze(plain)) == canonical_json(plain)

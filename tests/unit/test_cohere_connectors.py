@@ -81,7 +81,6 @@ def rerank_config(**overrides: Any) -> RerankConfig:
         "model_id": "rerank-v5.0-pro",
         "base_url": "https://api.cohere.com",
         "api_key": Secret(KEY_VAR),
-        "top_n": 100,
         "max_tokens_per_doc": 4096,
         "query_budget_tokens": 0,
         "billing_unit": "search_units",
@@ -577,8 +576,8 @@ def test_rerank_request_body() -> None:
     assert sent.usage_path == ("meta", "billed_units")
 
 
-def test_top_n_follows_the_document_count_not_the_config() -> None:
-    reranker, http = make_reranker(top_n=100)
+def test_top_n_follows_the_document_count() -> None:
+    reranker, http = make_reranker()
     reranker.rerank_scores("q", ["a", "b"])
     assert http.sent[0].payload["top_n"] == 2
 

@@ -45,7 +45,6 @@ models:
     model_id: rerank-v5.0-pro
     base_url: https://api.cohere.com
     api_key: ${COHERE_API_KEY}
-    top_n: 100
     max_tokens_per_doc: 4096          # confirm in section 2 item 8
     query_budget_tokens: 0            # > 0 only if the limit covers query + document (section 2 item 8)
     billing_unit: null                # tokens | search_units, set from section 2 item 8; covers Pro and Fast; run refuses null

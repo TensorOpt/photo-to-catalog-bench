@@ -29,7 +29,6 @@ Probe findings (Python 3.13.18, OpenSSL 3.x, 2026-12-12; ``scratch/``):
 from __future__ import annotations
 
 import base64
-import copy
 import email.utils
 import http.client
 import json
@@ -50,6 +49,7 @@ from urllib.parse import urlsplit
 import numpy as np
 
 from benchmark.common.cache import CacheScope, CallMeta
+from benchmark.common.determinism import thaw
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import CallRecord, Caption, FailedAttempt
 from benchmark.common.protocols import Captioner, Embedder, ImageEmbedder, RerankClient
@@ -1144,7 +1144,7 @@ class _Reply:
 
 
 def _merge_extra_params(body: dict[str, Any], extra: Mapping[str, Any], path: str = "") -> None:
-    """Merge ``extra`` into ``body`` recursively, deep-copying every value.
+    """Merge ``extra`` into ``body`` recursively, thawing every value into fresh plain data.
 
     A key present in both with at least one non-mapping side is a ``ConfigError`` (DESIGN.md §10.3):
     the connector owns it. ``extra`` is never mutated nor aliased by ``body``.
@@ -1152,7 +1152,7 @@ def _merge_extra_params(body: dict[str, Any], extra: Mapping[str, Any], path: st
     for key, value in extra.items():
         where = f"{path}{key}"
         if key not in body:
-            body[key] = copy.deepcopy(value)
+            body[key] = thaw(value)
         elif isinstance(body[key], dict) and isinstance(value, Mapping):
             _merge_extra_params(body[key], value, where + ".")
         else:

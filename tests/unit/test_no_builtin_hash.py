@@ -45,7 +45,9 @@ def _is_hash_use(node: ast.AST, names: set[str]) -> bool:
             and _is_hash_str(node.args[1])
         )
     if isinstance(node, ast.Subscript) and _is_hash_str(node.slice):
-        target = node.value  # builtins.__dict__["hash"] or vars(builtins)["hash"]
+        target = node.value  # builtins["hash"], builtins.__dict__["hash"] or vars(builtins)["hash"]
+        if _is_builtins_module(target, names):
+            return True
         if isinstance(target, ast.Attribute):
             return target.attr == "__dict__" and _is_builtins_module(target.value, names)
         return (
@@ -63,7 +65,7 @@ def builtin_hash_uses(source: str) -> list[int]:
 
     Flagged: any load of the name ``hash`` (calls, aliases, ``key=hash``), the attribute ``hash`` on
     the builtins module under any of its names, ``getattr(<builtins>, "hash")``,
-    ``<builtins>.__dict__["hash"]``, ``vars(<builtins>)["hash"]`` and ``from builtins import hash``.
+    ``<builtins>["hash"]``, ``<builtins>.__dict__["hash"]``, ``vars(<builtins>)["hash"]`` and ``from builtins import hash``.
     The check is deliberately conservative: a parameter or local variable named ``hash`` is flagged
     too (rename it); that costs nothing here and a shadowing check could miss real uses.
     """
@@ -91,6 +93,8 @@ def builtin_hash_uses(source: str) -> list[int]:
         "import builtins\nbuiltins.__dict__['hash']('a')",
         "import builtins as b\nvars(b)['hash']('a')",
         "vars(__builtins__)['hash']",
+        "__builtins__['hash']('a')",
+        "import builtins as b\nb['hash']",
         # Conservative: a parameter or local named ``hash`` is flagged too (see the docstring).
         "def f(hash):\n    return hash",
     ],
