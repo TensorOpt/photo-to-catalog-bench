@@ -9,6 +9,7 @@ from __future__ import annotations
 import inspect
 import math
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -228,8 +229,6 @@ def test_search_unit_billing_with_a_removed_duplicate_is_still_one_unit(cache: D
 def test_search_unit_billing_counts_started_blocks_of_100_documents(cache: DiskCache) -> None:
     world = make_caption_world(cache, mode=CacheMode.READ_WRITE, unit="search_units")
     report = run_caption(world).calls[-1].report
-    from dataclasses import replace
-
     assert_close(rerank_billed(replace(report, n_items_total=101, n_items_cached=1), "search_units"), 2.0)
     assert_close(rerank_billed(replace(report, n_items_total=100, n_items_cached=1), "search_units"), 1.0)
 
@@ -719,3 +718,22 @@ def test_rerank_order_and_search_order_are_recorded_even_when_the_calls_never_ru
     out = image.pipeline.run(image.query)
     assert out.fields["search_order"] == ">".join(expected_order("search_order", "mvr-0013", ["B", "C"]))
     assert image.events == ["embed_image"]
+
+
+def test_the_three_recorded_orders_match_the_seeded_shuffles_over_many_queries(cache: DiskCache) -> None:
+    variants = ["a+r-fast", "a-large"]
+    seen: dict[str, set[str]] = {"pipeline_order": set(), "search_order": set(), "rerank_order": set()}
+    for n in range(16):
+        query_id = f"mvr-{n:04d}"
+        query_pipelines, _ = make_query_pipelines(cache, variants, query_id)
+        record = query_pipelines.run(ImageQuery.from_bytes(query_id, IMAGE_BYTES)).record
+        expected = {
+            "pipeline_order": expected_order("pipeline_order", query_id, ["caption", "image", "a-large"]),
+            "search_order": expected_order("search_order", query_id, ["B", "C"]),
+            "rerank_order": expected_order("rerank_order", query_id, ["pro", "fast"]),
+        }
+        for column, order in expected.items():
+            assert record[column] == ">".join(order), (query_id, column)
+            seen[column].add(record[column])
+    assert seen["search_order"] == {"B>C", "C>B"} and seen["rerank_order"] == {"pro>fast", "fast>pro"}
+    assert len(seen["pipeline_order"]) > 1
