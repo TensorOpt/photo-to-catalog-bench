@@ -1,13 +1,15 @@
-"""The measured live pass of ``bench run`` and its materialisation (DESIGN.md §5.1, §5.3, §5.6, §5.7, §10.4).
+"""The live pass of ``bench run`` (measured, smoke, resumed) and its materialisation (DESIGN.md §5.1, §5.3, §5.6, §5.7, §10.4).
 
-One sequential pass over the query set produces every measurement. :func:`run_measured` checks everything it can
-before the first paid call, creates ``runs/<run_id>/``, writes ``run_config_{ts}.json``, warms up every active
-pipeline, runs the measured queries through :class:`~benchmark.pipelines.QueryPipelines` and appends one line per
-finished query to ``progress.jsonl`` (flushed and fsynced), then calls :func:`materialize`. Until then no CSV
-exists, so a crash never leaves a half-written one.
+One sequential pass over the query set produces every measurement. :func:`plan_run` (or :func:`plan_resume`) checks
+everything it can before the first paid call and returns a :class:`RunPlan`, which the command can price before it
+commits to anything; :func:`execute` creates ``runs/<run_id>/`` (or continues the one being resumed), writes
+``run_config_{ts}.json``, warms up every active pipeline (measured runs only), runs the queries through
+:class:`~benchmark.pipelines.QueryPipelines` and appends one line per finished query to ``progress.jsonl`` (flushed
+and fsynced), then calls :func:`materialize`. Until then no CSV exists, so a crash never leaves a half-written one.
 
-- The cache runs in ``write_only`` for the whole pass, warm-up included (DESIGN.md §5.9): the mode is the constant
-  :data:`MEASURED_CACHE_MODE`, handed to the client factory by the runner; no parameter changes it.
+- The cache mode belongs to the run mode (DESIGN.md §5.9): ``write_only`` for the whole measured pass, warm-up
+  included (:data:`MEASURED_CACHE_MODE`), ``read_write`` for a smoke run (:data:`SMOKE_CACHE_MODE`). The runner hands
+  it to the client factory; no parameter changes it.
 - The runner owns the ground-truth columns of the per-query record (``query_id``, ``group_id``, ``product_id``,
   ``view_id``, ``frame_index``, ``query_bytes``, ``query_width``, ``query_height``) and ``session``; pipelines
   receive an :class:`~benchmark.common.models.ImageQuery` and nothing else (DESIGN.md §4.7).
@@ -79,8 +81,10 @@ from benchmark.index import (
 from benchmark.io_csv import (
     INDEX_META_NAME,
     PHASE_MEASURED,
+    PHASE_SMOKE,
     PHASE_WARMUP,
     ROLE_MEASURED,
+    ROLE_SMOKE,
     ROLE_WARMUP,
     per_query_header,
     queries_name,
@@ -107,6 +111,7 @@ from benchmark.pipelines import (
     TextEmbedClient,
     fast_stage,
     pro_stage,
+    reconstructed_usage,
     variant_vector_key,
 )
 from benchmark.providers.inference import (
@@ -127,10 +132,17 @@ logger = get_logger(__name__)
 
 #: The one cache mode of the measured pass and its warm-up (DESIGN.md §5.9).
 MEASURED_CACHE_MODE = CacheMode.WRITE_ONLY
+#: The cache mode of a smoke run, which may read what an earlier one stored (DESIGN.md §5.9).
+SMOKE_CACHE_MODE = CacheMode.READ_WRITE
 PROGRESS_NAME = "progress.jsonl"
 RUN_MODE_MEASURED = "measured"
-#: The first session of a run; a resume increments it (DESIGN.md §5.7).
+RUN_MODE_SMOKE = "smoke"
+#: The first session of a run; a resume continues with the next number (DESIGN.md §5.7).
 FIRST_SESSION = 0
+#: The error code of a VLM that stopped at ``max_tokens`` without visible text (DESIGN.md §5.6).
+ERROR_EMPTY_OUTPUT = "empty_output"
+#: The prepared query set of a smoke run: always the MVR one (DESIGN.md §9.3).
+SMOKE_QUERY_SET = "mvr"
 #: ``derive_rng`` purpose of the order of the measured queries (DESIGN.md §5.3).
 PURPOSE_QUERY_ORDER = "query_order"
 
@@ -228,7 +240,8 @@ class RunResult:
     """What a finished pass reports to the command: the run directory and the failure limit of DESIGN.md §5.6.
 
     ``failure_rates`` are the shares of measured queries that failed or were refused, per main system;
-    ``exceeded`` lists the main systems above ``run.max_failure_rate``.
+    ``exceeded`` lists the main systems above ``run.max_failure_rate`` (always empty for a smoke run, to which the limit
+    does not apply). ``stopped_by`` is the error code that stopped a smoke run early (``empty_output``), else ``None``.
     """
 
     run_dir: Path
@@ -236,11 +249,12 @@ class RunResult:
     n_queries: int
     failure_rates: Mapping[str, float]
     exceeded: tuple[str, ...]
+    stopped_by: str | None = None
 
     @property
     def exit_code(self) -> int:
-        """1 when a main system is above ``max_failure_rate``, else 0."""
-        return 1 if self.exceeded else 0
+        """1 when a main system is above ``max_failure_rate`` or a smoke run was stopped, else 0."""
+        return 1 if self.exceeded or self.stopped_by is not None else 0
 
 
 def describe_environment() -> dict[str, Any]:
@@ -266,21 +280,36 @@ def describe_environment() -> dict[str, Any]:
 # --- call rows (DESIGN.md §10.4) -----------------------------------------------------------------
 
 
-def call_row(stage_call: StageCall, *, query_id: str, session: int, phase: str, model_id: str) -> dict[str, Any]:
+def call_row(
+    stage_call: StageCall,
+    *,
+    query_id: str,
+    session: int,
+    phase: str,
+    model_id: str,
+    billing_unit: str | None = None,
+    reads_cache: bool = False,
+) -> dict[str, Any]:
     """One ``calls_{ts}.jsonl`` object of a stage call (DESIGN.md §10.4).
 
-    The measured pass never reads the cache, so a call served from it is a ``ValueError``. The request's figures come
-    from the failed request's record when the call failed (an ``empty_output`` failure keeps its completed request's
-    timing and usage), else from the one request the call made. Refused and failed calls store no cache key.
+    A pass that never reads the cache (``reads_cache`` false) gets a ``ValueError`` for a call served from it. A
+    smoke run may be served in full (``local_cache_hit``: no request, so no attempts or timing, and the usage
+    reconstructed from the stored entries, for rerank under ``billing_unit``) or in part (the live request of the
+    items sent, and the keys it computed). The request's figures come from the failed request's record when the call
+    failed (an ``empty_output`` failure keeps its completed request's timing and usage), else from the one request the
+    call made. Refused and failed calls store no cache key.
     """
     report = stage_call.report
-    if report.n_items_cached:
+    if report.n_items_cached and not reads_cache:
         raise ValueError(
             f"the measured pass never reads the cache, but {report.namespace} served {report.n_items_cached} item(s) from it"
         )
     failure = report.failure
+    full_hit = failure is None and not report.calls and report.n_items_total > 0
     if failure is not None:
         record, error_code = failure.record, failure.error_code
+    elif full_hit:
+        record, error_code = None, None
     else:
         if len(report.calls) != 1:
             raise ValueError(f"a call makes one request, the report of {report.namespace} holds {len(report.calls)}")
@@ -288,6 +317,15 @@ def call_row(stage_call: StageCall, *, query_id: str, session: int, phase: str, 
     caption = stage_call.caption
     refused = caption is not None and caption.refused
     is_vlm = stage_call.call == "vlm"
+    if full_hit:
+        usage = reconstructed_usage(report, billing_unit if stage_call.call == "rerank" else None)
+        returned = report.hits[report.keys[0]].model_id_returned
+    else:
+        usage = None if record is None or record.usage is None else dict(record.usage)
+        returned = report.calls[0].model_id_returned if report.calls else None
+    keys = [key for key in report.keys if key not in report.hits]
+    if len(keys) > report.n_items_sent:  # identical inputs of a read_write request share one request item
+        keys = list(dict.fromkeys(keys))
     return {
         "query_id": query_id,
         "session": session,
@@ -296,7 +334,7 @@ def call_row(stage_call: StageCall, *, query_id: str, session: int, phase: str, 
         "system": stage_call.system,
         "call": stage_call.call,
         "model_id": model_id,
-        "model_id_returned": report.calls[0].model_id_returned if report.calls else None,
+        "model_id_returned": returned,
         "attempts": None if record is None else record.attempts,
         "connection_reused": None if record is None else record.connection_reused,
         "stale_reconnects": None if record is None else record.stale_reconnects,
@@ -310,11 +348,11 @@ def call_row(stage_call: StageCall, *, query_id: str, session: int, phase: str, 
         "caption_truncated": (caption is not None and caption.truncated) if is_vlm else None,
         "ms": None if record is None else record.ms,
         "ms_incl_retries": None if record is None else record.ms_incl_retries,
-        "usage": None if record is None or record.usage is None else dict(record.usage),
-        "cache_keys": [] if failure is not None or refused else list(report.keys),
+        "usage": usage,
+        "cache_keys": [] if failure is not None or refused else keys,
         "cache_namespace": report.namespace,
         "cache_status": None if record is None else record.cache_status,
-        "local_cache_hit": False,
+        "local_cache_hit": full_hit,
     }  # fmt: skip
 
 
@@ -369,14 +407,11 @@ class _ProgressLog:
         self._file.close()
 
 
-def read_progress(path: Path) -> list[dict[str, Any]]:
-    """The lines of ``progress.jsonl``; an unparseable final line is dropped with a warning (DESIGN.md §5.7).
-
-    A process that died mid-write leaves a partial last line; a query counts as done only once its line is complete.
-    An unparseable earlier line is a :class:`ProgressLogError`.
-    """
-    raw_lines = path.read_bytes().splitlines()
+def _read_progress(path: Path) -> tuple[list[dict[str, Any]], int]:
+    """The complete lines of ``progress.jsonl`` and the byte length they occupy (the log without a partial last line)."""
+    raw_lines = path.read_bytes().splitlines(keepends=True)
     lines: list[dict[str, Any]] = []
+    size = 0
     for number, raw in enumerate(raw_lines, start=1):
         try:
             line = json.loads(raw)
@@ -388,7 +423,31 @@ def read_progress(path: Path) -> list[dict[str, Any]]:
                 break
             raise ProgressLogError(f"{path} line {number} is not a JSON object ({exc}): the log is damaged") from exc
         lines.append(line)
-    return lines
+        size += len(raw)
+    return lines, size
+
+
+def read_progress(path: Path) -> list[dict[str, Any]]:
+    """The lines of ``progress.jsonl``; an unparseable final line is dropped with a warning (DESIGN.md §5.7).
+
+    A process that died mid-write leaves a partial last line; a query counts as done only once its line is complete.
+    An unparseable earlier line is a :class:`ProgressLogError`.
+    """
+    return _read_progress(path)[0]
+
+
+def _repair_progress(path: Path, size: int) -> None:
+    """Cut ``progress.jsonl`` back to its ``size`` complete bytes and end it with a newline, so a resumed pass appends
+    whole lines (DESIGN.md §5.7)."""
+    with path.open("r+b") as handle:
+        handle.truncate(size)
+        if size:
+            handle.seek(size - 1)
+            if handle.read(1) != b"\n":
+                handle.seek(0, os.SEEK_END)
+                handle.write(b"\n")
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 def _progress_line(
@@ -422,7 +481,7 @@ def _progress_line(
 # --- pre-flight ----------------------------------------------------------------------------------
 
 
-def _check_variants(config: Config, variants: Sequence[str]) -> tuple[str, ...]:
+def check_variants(config: Config, variants: Sequence[str]) -> tuple[str, ...]:
     """The active variants in their fixed order; ``ConfigError`` for one this run cannot run."""
     if len(set(variants)) != len(variants):
         raise ConfigError(f"duplicate variant in {list(variants)}")
@@ -444,23 +503,47 @@ def _preflight(config: Config, query_set: str, variants: Sequence[str], meta: Ma
     require_output_dimension(config)
     if config.models.rerank.billing_unit is None:
         raise ConfigError("models.rerank.billing_unit is null; set it from DESIGN.md §2 item 8 before a run")
-    active = _check_variants(config, variants)
+    active = check_variants(config, variants)
     check_rerank_guard(meta, config)
     return active
 
 
-def _load_queries(
-    config: Config, prepared: Path, query_set: str
-) -> tuple[list[tuple[QueryRow, ImageQuery]], list[tuple[QueryRow, ImageQuery]]]:
-    """The measured queries of ``query_set`` in their seeded order and the warm-up queries (always the MVR ones, in
-    ``query_id`` order), image hashes checked (DESIGN.md §5.3).
+@dataclass(frozen=True)
+class _Mode:
+    """What a run mode fixes: its ``run_mode`` name, the ``phase`` of its lines and calls, the cache mode and whether
+    it reads the cache (DESIGN.md §5.9). The measured pass warms up, checks the proxy and applies the failure limit;
+    a smoke run does none of the three (DESIGN.md §5.3, §5.6)."""
 
-    A run whose ``queries_mvr.csv`` does not hold exactly ``dataset.reserved_groups.warmup`` warm-up queries stops here:
-    the warm-up is never skipped.
+    run_mode: str
+    phase: str
+    cache_mode: CacheMode
+    reads_cache: bool
+
+    @property
+    def is_smoke(self) -> bool:
+        return self.run_mode == RUN_MODE_SMOKE
+
+
+MEASURED = _Mode(RUN_MODE_MEASURED, PHASE_MEASURED, MEASURED_CACHE_MODE, reads_cache=False)
+SMOKE = _Mode(RUN_MODE_SMOKE, PHASE_SMOKE, SMOKE_CACHE_MODE, reads_cache=True)
+_MODES = {mode.run_mode: mode for mode in (MEASURED, SMOKE)}
+
+
+def _select_queries(config: Config, prepared: Path, query_set: str, mode: _Mode) -> tuple[list[QueryRow], list[QueryRow]]:
+    """The queries of ``mode`` in their seeded order and the warm-up queries (always the MVR ones, in ``query_id``
+    order; none for a smoke run), without their images (DESIGN.md §5.3).
+
+    A measured run whose ``queries_mvr.csv`` does not hold exactly ``dataset.reserved_groups.warmup`` warm-up queries
+    stops here: the warm-up is never skipped.
     """
-    measured = read_queries(prepared, query_set, ROLE_MEASURED)
-    if not measured:
-        raise PreparedDataError(f"{queries_name(query_set)} holds no measured queries: run `bench data prepare`")
+    role = ROLE_SMOKE if mode.is_smoke else ROLE_MEASURED
+    rows = read_queries(prepared, query_set, role)
+    if not rows:
+        raise PreparedDataError(f"{queries_name(query_set)} holds no {role} queries: run `bench data prepare`")
+    order = derive_rng(config.seed, PURPOSE_QUERY_ORDER, query_set).permutation(len(rows))
+    ordered = [rows[int(i)] for i in order]
+    if mode.is_smoke:
+        return ordered, []
     warmup = read_queries(prepared, "mvr", ROLE_WARMUP)
     expected = config.dataset.reserved_groups.warmup
     if len(warmup) != expected:
@@ -468,11 +551,7 @@ def _load_queries(
             f"{queries_name('mvr')} holds {len(warmup)} warm-up queries, dataset.reserved_groups.warmup is {expected}: "
             "run `bench data prepare` again"
         )
-    order = derive_rng(config.seed, PURPOSE_QUERY_ORDER, query_set).permutation(len(measured))
-    return (
-        [(measured[int(i)], load_query_image(prepared, measured[int(i)])) for i in order],
-        [(row, load_query_image(prepared, row)) for row in warmup],
-    )
+    return ordered, warmup
 
 
 @dataclass(frozen=True)
@@ -570,28 +649,35 @@ class _Pass:
     def __init__(
         self,
         config: Config,
+        mode: _Mode,
         pipelines: QueryPipelines,
         log: _ProgressLog,
         header: tuple[str, ...],
         now: Callable[[], datetime],
+        session: int,
     ) -> None:
-        self._config, self._pipelines, self._log, self._header, self._now = config, pipelines, log, header, now
-        self._session = FIRST_SESSION
+        self._config, self._mode, self._pipelines, self._log, self._header, self._now = (
+            config, mode, pipelines, log, header, now,
+        )  # fmt: skip
+        self._session = session
 
     def _calls(self, query_id: str, phase: str, stage_calls: Sequence[StageCall]) -> list[dict[str, Any]]:
-        for stage_call in stage_calls:
-            if (status := _proxy_hit(stage_call)) is not None:
-                raise ProxyCacheHitError(
-                    f"query {query_id}: the {stage_call.call} request ({stage_call.report.namespace}) was answered from the "
-                    f"proxy cache (X-Cache: {status}); the proxy is not honouring Cache-Control: no-cache, so the "
-                    "measurements are not live. The query is not logged; fix the proxy and run again"
-                )
+        if not self._mode.is_smoke:  # a smoke run reads the cache and judges no latency (DESIGN.md §5.3)
+            for stage_call in stage_calls:
+                if (status := _proxy_hit(stage_call)) is not None:
+                    raise ProxyCacheHitError(
+                        f"query {query_id}: the {stage_call.call} request ({stage_call.report.namespace}) was answered from "
+                        f"the proxy cache (X-Cache: {status}); the proxy is not honouring Cache-Control: no-cache, so the "
+                        "measurements are not live. The query is not logged; fix the proxy and run again"
+                    )
         return [
             call_row(
-                stage_call, query_id=query_id, session=self._session, phase=phase, model_id=_model_id(self._config, stage_call)
+                stage_call, query_id=query_id, session=self._session, phase=phase,
+                model_id=_model_id(self._config, stage_call), billing_unit=_billing_unit(self._config),
+                reads_cache=self._mode.reads_cache,
             )
             for stage_call in stage_calls
-        ]
+        ]  # fmt: skip
 
     def warm_up(self, row: QueryRow, image: ImageQuery) -> None:
         """Run one warm-up query; only its calls are kept (DESIGN.md §5.3)."""
@@ -601,10 +687,11 @@ class _Pass:
             _progress_line(row, phase=PHASE_WARMUP, session=self._session, completed_at=_stamp(self._now()), calls=calls)
         )
 
-    def measure(self, row: QueryRow, image: ImageQuery) -> None:
-        """Run one measured query and append its full line (DESIGN.md §5.7)."""
+    def measure(self, row: QueryRow, image: ImageQuery) -> list[dict[str, Any]]:
+        """Run one query of the pass, append its full line (DESIGN.md §5.7) and return its call rows."""
         outcome = self._pipelines.run(image)
-        calls = self._calls(row.query_id, PHASE_MEASURED, outcome.calls)
+        phase = self._mode.phase
+        calls = self._calls(row.query_id, phase, outcome.calls)
         record = {**_ground_truth(row), **outcome.record, "session": self._session}
         if set(record) != set(self._header):
             raise ValueError(
@@ -613,102 +700,274 @@ class _Pass:
             )
         self._log.append(
             _progress_line(
-                row, phase=PHASE_MEASURED, session=self._session, completed_at=_stamp(self._now()), calls=calls,
+                row, phase=phase, session=self._session, completed_at=_stamp(self._now()), calls=calls,
                 record=record, rankings=outcome.rankings, vectors=outcome.vectors,
             )
         )  # fmt: skip
+        return calls
 
 
-def run_measured(
+# --- planning ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Resume:
+    """What a resumed pass continues: the run directory, the session it opens and the complete bytes of its log."""
+
+    run_dir: Path
+    session: int
+    progress_size: int
+
+
+@dataclass(frozen=True)
+class RunPlan:
+    """A checked run that has not started: everything :func:`execute` needs, loaded and verified without a paid call.
+
+    ``queries`` are the queries still to run in their seeded order (all of them, or the rest of a resumed run) and
+    ``warmup`` the warm-up queries to run first (none for a smoke run, nor for a resume with nothing left to run).
+    The command prices ``queries`` and ``warmup`` against the budget guard before it executes the plan.
+    """
+
+    config: Config
+    mode: _Mode
+    query_set: str
+    gallery: str
+    variants: tuple[str, ...]
+    queries: tuple[tuple[QueryRow, ImageQuery], ...]
+    warmup: tuple[tuple[QueryRow, ImageQuery], ...]
+    indexes: _Indexes
+    doc_texts: Mapping[str, str]
+    source_checksums: Mapping[str, Any]
+    query_set_sha256: str
+    prompt_sha256: str
+    resume: _Resume | None = None
+
+    @property
+    def run_mode(self) -> str:
+        return self.mode.run_mode
+
+
+def _plan(
     config: Config,
-    *,
+    mode: _Mode,
     query_set: str,
     gallery: str,
-    variants: Sequence[str] = (),
-    make_clients: ClientFactory,
-    now: Callable[[], datetime],
-    environment: Callable[[], Mapping[str, Any]] = describe_environment,
-) -> RunResult:
-    """Run the measured live pass over the measured queries of ``query_set`` against ``gallery``.
+    variants: Sequence[str],
+    *,
+    done: frozenset[str] = frozenset(),
+    resume: _Resume | None = None,
+) -> RunPlan:
+    """Check everything that can be checked before the first paid call (DESIGN.md §9.6) and load the run.
 
-    ``variants`` are the active variant IDs in any order; ``gallery`` is ``full``, ``small-mvr`` or ``small-spin``
-    (the command resolves ``small``). Everything that can be checked is checked before the run directory exists or
-    any client is built: config, prepared data, query images and both indexes (``ConfigError``,
-    ``PreparedDataError`` or ``IndexIntegrityError``). The cache runs in ``write_only`` whatever the caller does.
-
-    Raises :class:`ProxyCacheHitError` when the proxy answers a request from its cache (``progress.jsonl`` and
-    ``run_config_{ts}.json`` stay; nothing is materialised). A query above the failure limit does not stop the pass;
-    the returned :class:`RunResult` says which main systems exceeded ``run.max_failure_rate`` (DESIGN.md §5.6).
+    ``done`` are the queries already logged (a resume); they are left out of the plan, which keeps the seeded order.
+    ``ConfigError``, ``PreparedDataError`` or ``IndexIntegrityError`` when anything is wrong.
     """
     prepared = prepared_path(config.paths.data_dir)
     meta = read_prepare_meta(prepared)
     active = _preflight(config, query_set, variants, meta)
-    measured, warmup = _load_queries(config, prepared, query_set)
+    ordered, warmup = _select_queries(config, prepared, query_set, mode)
+    remaining = [row for row in ordered if row.query_id not in done]
     indexes = _load_indexes(config, prepared, gallery)
-    doc_texts = {product.product_id: product.doc_text for product in read_products(prepared)}
     source_checksums = meta.get("source_checksums")
     if not isinstance(source_checksums, dict):
         raise PreparedDataError("prepare_meta.json has no source_checksums: run `bench data prepare` again")
-    prompt_file = config.models.vlm.prompt_file
+    return RunPlan(
+        config=config,
+        mode=mode,
+        query_set=query_set,
+        gallery=gallery,
+        variants=active,
+        queries=tuple((row, load_query_image(prepared, row)) for row in remaining),
+        warmup=tuple((row, load_query_image(prepared, row)) for row in warmup) if remaining else (),
+        indexes=indexes,
+        doc_texts={product.product_id: product.doc_text for product in read_products(prepared)},
+        source_checksums=source_checksums,
+        query_set_sha256=file_sha256(prepared / queries_name(query_set)),
+        prompt_sha256=hashlib.sha256(config.models.vlm.prompt_file.read_bytes()).hexdigest(),
+        resume=resume,
+    )
 
-    started = now()
+
+def plan_run(
+    config: Config, *, smoke: bool, query_set: str, gallery: str, variants: Sequence[str] = ()
+) -> RunPlan:
+    """Plan a new measured pass over the measured queries of ``query_set`` or a smoke run over the MVR smoke queries.
+
+    ``variants`` are the active variant IDs in any order; ``gallery`` is ``full``, ``small-mvr`` or ``small-spin``
+    (the command resolves ``small``). A smoke run's query set is always ``mvr`` (DESIGN.md §9.3). Everything that can
+    be checked is checked before the run directory exists or any client is built: config, prepared data, query images
+    and both indexes (``ConfigError``, ``PreparedDataError`` or ``IndexIntegrityError``).
+    """
+    if smoke and query_set != SMOKE_QUERY_SET:
+        raise ConfigError(f"a smoke run always uses the {SMOKE_QUERY_SET} smoke queries, not {query_set!r}")
+    return _plan(config, SMOKE if smoke else MEASURED, query_set, gallery, variants)
+
+
+def _differing_sections(config: Config, stored: Mapping[str, Any]) -> list[str]:
+    """The top-level sections of the resolved config that differ from the ``config`` of a ``run_config_{ts}.json``."""
+    current = config.snapshot()
+    return sorted(
+        section
+        for section in {*current, *stored}
+        if canonical_json(current.get(section)) != canonical_json(stored.get(section))
+    )
+
+
+def plan_resume(config: Config, run_id: str) -> RunPlan:
+    """Plan the continuation of run ``run_id`` (DESIGN.md §5.7).
+
+    Aborts with a ``ConfigError`` unless the resolved config (and the prompt), the ``index_meta.json`` hashes and the
+    query-set file hash equal those in the run's ``run_config_{ts}.json``; query set, gallery and variants come from
+    that file. The plan skips the queries already in ``progress.jsonl`` (a partial final line is dropped with a warning
+    and its query runs again), keeps the seeded order, opens the next session and warms up again (measured runs only).
+    Nothing is written until :func:`execute`.
+    """
+    run_dir = config.paths.runs_dir / run_id
+    if not run_dir.is_dir():
+        raise ConfigError(f"there is no run {run_id!r} in {config.paths.runs_dir}")
+    stored = run_config_json(run_dir)
+    if stored["run_mode"] not in _MODES:
+        raise ConfigError(f"run {run_id} is a {stored['run_mode']} run; only measured and smoke runs can be resumed")
+    mode = _MODES[stored["run_mode"]]
+    if differing := _differing_sections(config, stored["config"]):
+        raise ConfigError(f"the config differs from the one run {run_id} started with in: {', '.join(differing)}")
+    prompt_sha256 = hashlib.sha256(config.models.vlm.prompt_file.read_bytes()).hexdigest()
+    if prompt_sha256 != stored["prompt"]["sha256"]:
+        raise ConfigError(f"the prompt file {config.models.vlm.prompt_file} differs from the one run {run_id} started with")
+    prepared = prepared_path(config.paths.data_dir)
+    if file_sha256(prepared / queries_name(stored["query_set"])) != stored["query_set_sha256"]:
+        raise ConfigError(f"{queries_name(stored['query_set'])} differs from the one run {run_id} started with")
+    lines, size = _read_progress(run_dir / PROGRESS_NAME)
+    plan = _plan(
+        config,
+        mode,
+        stored["query_set"],
+        stored["gallery"],
+        stored["variants"],
+        done=frozenset(line["query_id"] for line in lines if line["phase"] != PHASE_WARMUP),
+        resume=_Resume(run_dir, 1 + max((line["session"] for line in lines), default=FIRST_SESSION), size),
+    )
+    if plan.indexes.records != stored["indexes"]:
+        raise ConfigError(f"the indexes differ from the ones run {run_id} started with (index_meta.json hashes)")
+    return plan
+
+
+# --- the pass ------------------------------------------------------------------------------------
+
+
+def _open_run(plan: RunPlan, started: datetime, environment: Callable[[], Mapping[str, Any]]) -> tuple[Path, str, int]:
+    """Create the run directory and its ``run_config_{ts}.json``, or reopen the one being resumed.
+
+    A resumed run is not materialised until its pass ends: ``materialized`` goes back to false, so nothing mistakes
+    the CSVs of an earlier partial materialisation for the finished run.
+    """
+    config, mode = plan.config, plan.mode
+    if plan.resume is not None:
+        _, timestamp = _run_config_path(plan.resume.run_dir)
+        _repair_progress(plan.resume.run_dir / PROGRESS_NAME, plan.resume.progress_size)
+        update_run_config(plan.resume.run_dir, timestamp, {"materialized": False})
+        return plan.resume.run_dir, plan.resume.run_dir.name, plan.resume.session
     run_id = started.astimezone(UTC).strftime(_RUN_ID_FORMAT)
+    run_dir = config.paths.runs_dir / run_id
+    run_dir.mkdir(parents=True)
+    prompt_file = config.models.vlm.prompt_file
+    write_run_config(
+        config,
+        run_id,
+        run_dir,
+        extra={
+            "run_id": run_id,
+            "run_mode": mode.run_mode,
+            "is_smoke": mode.is_smoke,
+            "materialized": False,
+            "query_set": plan.query_set,
+            "gallery": plan.gallery,
+            "variants": list(plan.variants),
+            "resolved_models": {},
+            "prompt": {"file": str(prompt_file), "sha256": plan.prompt_sha256},
+            "embedding_dimension": output_dimension_of(config.models.embed),
+            "rerank_billing_unit": _billing_unit(config),
+            "indexes": plan.indexes.records,
+            "dataset_checksums": plan.source_checksums,
+            "query_set_sha256": plan.query_set_sha256,
+            "faiss_threads": config.search.faiss_threads,
+            "cache": {"file": str(config.paths.cache_file), "mode": mode.cache_mode.value},
+            "replay_of": None,
+            "variability_of": None,
+            "estimate_eligible": None,
+            **environment(),
+        },
+    )  # fmt: skip
+    return run_dir, run_id, FIRST_SESSION
+
+
+def execute(
+    plan: RunPlan,
+    *,
+    make_clients: ClientFactory,
+    now: Callable[[], datetime],
+    environment: Callable[[], Mapping[str, Any]] = describe_environment,
+) -> RunResult:
+    """Run ``plan``: the pass over its queries, then :func:`materialize` (DESIGN.md §5.3, §5.7).
+
+    The client factory is called with the cache mode of the run mode (``write_only`` for the measured pass, whatever
+    the caller does, ``read_write`` for a smoke run). A smoke run stops after the first query with an ``empty_output``
+    failure; the :class:`RunResult` says so and exits non-zero. A measured pass keeps going above the failure limit;
+    the result says which main systems exceeded ``run.max_failure_rate`` (DESIGN.md §5.6).
+
+    Raises :class:`ProxyCacheHitError` when the proxy answers a measured request from its cache (``progress.jsonl``
+    and ``run_config_{ts}.json`` stay; nothing is materialised).
+    """
+    config, mode = plan.config, plan.mode
+    started = now()
     cache = DiskCache(config.paths.cache_file)
+    stopped_by: str | None = None
     try:
-        clients = make_clients(cache, MEASURED_CACHE_MODE)
-        pipelines = _build_pipelines(config, clients, active, indexes, doc_texts)
+        clients = make_clients(cache, mode.cache_mode)
+        pipelines = _build_pipelines(config, clients, plan.variants, plan.indexes, plan.doc_texts)
         apply_faiss_threads(config.search.faiss_threads)  # after every model is loaded (DESIGN.md §5.3)
-        run_dir = config.paths.runs_dir / run_id
-        run_dir.mkdir(parents=True)
-        write_run_config(
-            config,
-            run_id,
-            run_dir,
-            extra={
-                "run_id": run_id,
-                "run_mode": RUN_MODE_MEASURED,
-                "is_smoke": False,
-                "materialized": False,
-                "query_set": query_set,
-                "gallery": gallery,
-                "variants": list(active),
-                "resolved_models": {},
-                "prompt": {"file": str(prompt_file), "sha256": hashlib.sha256(prompt_file.read_bytes()).hexdigest()},
-                "embedding_dimension": output_dimension_of(config.models.embed),
-                "rerank_billing_unit": _billing_unit(config),
-                "indexes": indexes.records,
-                "dataset_checksums": source_checksums,
-                "query_set_sha256": file_sha256(prepared / queries_name(query_set)),
-                "faiss_threads": config.search.faiss_threads,
-                "cache": {"file": str(config.paths.cache_file), "mode": MEASURED_CACHE_MODE.value},
-                "replay_of": None,
-                "variability_of": None,
-                "estimate_eligible": None,
-                **environment(),
-            },
-        )
+        run_dir, run_id, session = _open_run(plan, started, environment)
         assert_faiss_threads(config.search.faiss_threads)  # immediately before the warm-up (DESIGN.md §5.3)
         logger.info(
-            "run %s: %d warm-up and %d measured queries, variants %s", run_id, len(warmup), len(measured), list(active)
-        )
+            "%s run %s, session %d: %d warm-up and %d queries to run, variants %s",
+            mode.run_mode, run_id, session, len(plan.warmup), len(plan.queries), list(plan.variants),
+        )  # fmt: skip
         with _ProgressLog(run_dir / PROGRESS_NAME) as log:
-            current = _Pass(config, pipelines, log, per_query_header(active), now)
-            for row, image in warmup:
+            current = _Pass(config, mode, pipelines, log, per_query_header(plan.variants), now, session)
+            for row, image in plan.warmup:
                 current.warm_up(row, image)
-            for number, (row, image) in enumerate(measured, start=1):
-                current.measure(row, image)
-                if number % _LOG_EVERY == 0 or number == len(measured):
-                    logger.info("run %s: %d of %d measured queries done", run_id, number, len(measured))
+            for number, (row, image) in enumerate(plan.queries, start=1):
+                calls = current.measure(row, image)
+                if mode.is_smoke and any(call["error_code"] == ERROR_EMPTY_OUTPUT for call in calls):
+                    stopped_by = ERROR_EMPTY_OUTPUT
+                    logger.error(
+                        "smoke run %s stopped after query %s: the VLM stopped at max_tokens without visible text "
+                        "(empty_output). Fix the VLM settings (max_tokens, reasoning budget, DESIGN.md §2 item 9) and "
+                        "run the smoke run again",
+                        run_id, row.query_id,
+                    )  # fmt: skip
+                    break
+                if number % _LOG_EVERY == 0 or number == len(plan.queries):
+                    logger.info("run %s: %d of %d queries done", run_id, number, len(plan.queries))
     finally:
         cache.close()
-    return _finish(config, run_dir, run_id)
+    return finish(config, run_dir, stopped_by)
 
 
-def _finish(config: Config, run_dir: Path, run_id: str) -> RunResult:
-    """Materialise the run and apply the failure limit (DESIGN.md §5.6)."""
+def finish(config: Config, run_dir: Path, stopped_by: str | None = None) -> RunResult:
+    """Materialise the run in ``run_dir`` and apply the failure limit, which a smoke run is exempt from (DESIGN.md §5.6).
+
+    The end of a pass, and what ``bench run --materialize`` does for a run that was killed.
+    """
     done = materialize(run_dir)
+    run_id = run_dir.name
+    mode = _MODES[run_config_json(run_dir)["run_mode"]]
     rates = {system: (done.failures[system] / done.n_queries if done.n_queries else 0.0) for system in SYSTEM_IDS}
-    exceeded = tuple(system for system in SYSTEM_IDS if rates[system] > config.run.max_failure_rate)
+    exceeded = (
+        ()
+        if mode.is_smoke
+        else tuple(system for system in SYSTEM_IDS if rates[system] > config.run.max_failure_rate)
+    )
     for system in SYSTEM_IDS:
         logger.info(
             "run %s: %s failed or refused for %d of %d queries (%.1f%%)",
@@ -720,7 +979,7 @@ def _finish(config: Config, run_dir: Path, run_id: str) -> RunResult:
             "but `bench analyze` refuses the run unless --allow-high-failure-rate is given",
             run_id, 100 * config.run.max_failure_rate, ", ".join(exceeded),
         )  # fmt: skip
-    return RunResult(run_dir, run_id, done.n_queries, rates, exceeded)
+    return RunResult(run_dir, run_id, done.n_queries, rates, exceeded, stopped_by)
 
 
 # --- materialisation -----------------------------------------------------------------------------
@@ -847,6 +1106,24 @@ def _diagnostics(
     }
 
 
+def _estimate_eligible(lines: Sequence[Mapping[str, Any]], measured: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a smoke run can feed the budget guard (DESIGN.md §9.6).
+
+    Any call error (``empty_output`` included) makes it ineligible, and so does a run with nothing to average: no
+    query, or every query refused. A refusal alone does not (refused queries are left out of the averages).
+    """
+    if any(call["error_code"] is not None for line in lines for call in line["calls"]):
+        return False
+    return any(line["record"]["a_refused"] is not True for line in measured)
+
+
+def run_config_json(run_dir: Path) -> dict[str, Any]:
+    """The parsed ``run_config_{ts}.json`` of ``run_dir``."""
+    path, _ = _run_config_path(run_dir)
+    loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return loaded
+
+
 def _run_config_path(run_dir: Path) -> tuple[Path, str]:
     paths = sorted(run_dir.glob("run_config_*.json"))
     if len(paths) != 1:
@@ -868,11 +1145,14 @@ def materialize(run_dir: Path) -> Materialization:
     if not progress_path.is_file():
         raise FileNotFoundError(f"{progress_path} does not exist: there is nothing to materialise")
     config_json = json.loads(config_path.read_text(encoding="utf-8"))
+    if config_json["run_mode"] not in _MODES:
+        raise ValueError(f"cannot materialise a {config_json['run_mode']} run; expected one of {tuple(_MODES)}")
+    mode = _MODES[config_json["run_mode"]]
     lines = read_progress(progress_path)
     for line in lines:
-        if line["phase"] not in (PHASE_WARMUP, PHASE_MEASURED):
-            raise ProgressLogError(f"query {line['query_id']}: unknown phase {line['phase']!r}")
-    measured = [line for line in lines if line["phase"] == PHASE_MEASURED]
+        if line["phase"] not in (PHASE_WARMUP, mode.phase):
+            raise ProgressLogError(f"query {line['query_id']}: unknown phase {line['phase']!r} in a {mode.run_mode} run")
+    measured = [line for line in lines if line["phase"] == mode.phase]
     variants = tuple(config_json["variants"])
 
     write_per_query_csv([line["record"] for line in measured], timestamp, run_dir, variants=variants)
@@ -891,7 +1171,10 @@ def materialize(run_dir: Path) -> Materialization:
     write_calls_jsonl([call for line in lines for call in line["calls"]], timestamp, run_dir)
     arrays = _vector_arrays(measured, _vector_keys(variants), config_json["embedding_dimension"])
     write_query_vectors_npz([line["query_id"] for line in measured], arrays, timestamp, run_dir)
-    update_run_config(run_dir, timestamp, {"materialized": True, "diagnostics": _diagnostics(lines, measured, config_json)})
+    updates: dict[str, Any] = {"materialized": True, "diagnostics": _diagnostics(lines, measured, config_json)}
+    if mode.is_smoke:
+        updates["estimate_eligible"] = _estimate_eligible(lines, measured)
+    update_run_config(run_dir, timestamp, updates)
 
     failures = {system: sum(1 for line in measured if _failed(line["record"], system)) for system in SYSTEM_IDS}
     return Materialization(len(measured), failures)

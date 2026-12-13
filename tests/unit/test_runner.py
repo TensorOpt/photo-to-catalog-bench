@@ -19,15 +19,18 @@ import pytest
 
 from benchmark import runner
 from benchmark.common.cache import CacheMode, DiskCache
+from benchmark.common.determinism import derive_rng
 from benchmark.config import ConfigError
 from benchmark.datasets.prepared import PreparedDataError
 from benchmark.index import IndexIntegrityError
 from benchmark.io_csv import CALL_KEYS, per_query_header
 from benchmark.runner import (
     ProxyCacheHitError,
+    execute,
     materialize,
+    plan_resume,
+    plan_run,
     read_progress,
-    run_measured,
 )
 from tests.unit.index_world import build_prepared, product_id
 from tests.unit.pipelines_world import provider_error
@@ -36,30 +39,16 @@ from tests.unit.runner_world import (
     N_PRODUCTS,
     Killed,
     RunWorld,
+    artifact_names,
     build_run_world,
     doc_text,
     query_image,
+    read_csv_rows,
+    read_jsonl,
+    run_config_of,
 )
 
 N_CALLS = 4  # vlm, embed_text, rerank, embed_image of one query without variants
-
-
-def read_jsonl(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-
-
-def read_csv_rows(path: Path) -> list[dict[str, str]]:
-    with path.open(newline="", encoding="utf-8") as handle:
-        return list(csv.DictReader(handle))
-
-
-def run_config_of(run_dir: Path) -> dict[str, Any]:
-    (path,) = run_dir.glob("run_config_*.json")
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def artifact_names(run_dir: Path) -> set[str]:
-    return {path.name.rsplit("_", 1)[0] if path.name != "progress.jsonl" else path.name for path in run_dir.iterdir()}
 
 
 @pytest.fixture
@@ -308,6 +297,16 @@ def test_measured_queries_run_in_the_seeded_order_and_warmup_queries_in_id_order
     assert [row["query_id"] for row in read_csv_rows(next(world.only_run().glob("per_query_*.csv")))] == world.run_order
 
 
+def test_a_spin_run_is_ordered_by_the_seed_of_its_own_query_set(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_measured=12, with_spin=True)
+    spin_ids = sorted(f"spin-{i:016x}" for i in range(12))
+    expected = [spin_ids[int(i)] for i in derive_rng(world.config.seed, "query_order", "spin").permutation(12)]
+    assert expected != [spin_ids[int(i)] for i in derive_rng(world.config.seed, "query_order", "mvr").permutation(12)]
+    world.run(query_set="spin")
+    lines = read_jsonl(world.only_run() / "progress.jsonl")
+    assert [line["query_id"] for line in lines if line["phase"] == "measured"] == expected
+
+
 @pytest.mark.parametrize("configured", [2, 4])
 def test_a_run_without_exactly_the_configured_warmup_queries_stops_before_anything(tmp_path: Path, configured: int) -> None:
     world = build_run_world(tmp_path, n_warmup=3)
@@ -343,8 +342,8 @@ def test_a_progress_line_without_an_expected_vector_is_a_progress_log_error(worl
 
 def test_the_measured_pass_asks_for_write_only_and_has_no_parameter_to_change_it(world: RunWorld) -> None:
     assert runner.MEASURED_CACHE_MODE is CacheMode.WRITE_ONLY
-    parameters = set(inspect.signature(run_measured).parameters)
-    assert not {name for name in parameters if "cache" in name or "mode" in name}
+    for entry in (plan_run, plan_resume, execute):
+        assert not {name for name in inspect.signature(entry).parameters if "cache" in name or "mode" in name}
     world.run()
     assert world.stubs.modes == [CacheMode.WRITE_ONLY]
 

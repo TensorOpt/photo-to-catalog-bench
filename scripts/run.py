@@ -1,0 +1,213 @@
+"""``bench run``: the measured live pass, a smoke run, a resume or a materialisation (DESIGN.md §5.3, §5.7, §9.3, §9.6).
+
+PAID: every mode but ``--materialize`` calls the VLM, the embedding model and the reranker. The owner runs it; agents
+never do (CLAUDE.md, Guardrails).
+
+Modes:
+
+- ``bench run [--query-set mvr|spin] [--gallery full|small|small-mvr|small-spin] [--variant ID]...``: the measured
+  pass (cache ``write_only``, warm-up first). The budget guard comes first: ``prices.yaml`` must price every model,
+  a matching estimate-eligible smoke run (the latest, or ``--estimate-from <smoke_run_id>``) gives the average usage
+  per query, and the command logs the estimated cost of all calls x (measured queries + warm-up queries) and stops
+  unless ``--confirm-cost`` is given.
+- ``--smoke [--gallery full|small|small-mvr] [--variant ID]...``: the 20 MVR smoke queries, cache ``read_write``, no
+  warm-up, no ``--confirm-cost``; it still needs prices. It is the source of estimates.
+- ``--resume <run_id>``: continues an interrupted run from its ``progress.jsonl``; inherits the approval of the run
+  (no ``--confirm-cost``), still checks prices and logs the estimate of what is left before its first call.
+- ``--materialize <run_id>``: rebuilds the CSVs of a killed run from its ``progress.jsonl``; makes no call.
+
+Exit codes: 0 success (or the estimate, when ``--confirm-cost`` is missing), 1 when a main system is above
+``run.max_failure_rate``, a smoke run was stopped by ``empty_output`` or the proxy answered from its cache, 2 for a
+config, price, prepared-data, index or progress-log problem found before a paid call. Logs to ``logs/run_{ts}.log``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+
+from benchmark.budget import estimate_cost, find_smoke_run, require_run_prices
+from benchmark.common.logging_setup import get_logger, setup_logging
+from benchmark.config import (
+    QUERY_SETS,
+    VARIANT_IDS,
+    Config,
+    ConfigError,
+    load_config,
+    load_prices,
+)
+from benchmark.datasets.prepared import GALLERIES, GALLERY_FULL
+from benchmark.index import IndexIntegrityError
+from benchmark.runner import (
+    RUN_MODE_MEASURED,
+    SMOKE_QUERY_SET,
+    ProgressLogError,
+    ProxyCacheHitError,
+    RunPlan,
+    check_variants,
+    execute,
+    finish,
+    make_client_factory,
+    plan_resume,
+    plan_run,
+)
+from scripts._cli import DEFAULT_CONFIG, DEFAULT_PRICES, make_http_client, utc_now
+
+logger = get_logger(__name__)
+
+EXIT_FAILED = 1
+EXIT_REFUSED = 2
+_GALLERY_CHOICES = (GALLERY_FULL, "small", *(g for g in GALLERIES if g != GALLERY_FULL))
+_TIMESTAMP = "%Y%m%dT%H%M%SZ"
+
+
+@dataclass(frozen=True)
+class Request:
+    """A checked command line: what to do and, for a new run, its resolved query set, gallery and variants.
+
+    ``kind`` is ``run``, ``smoke``, ``resume`` or ``materialize``; ``run_id`` is the source run of the last two.
+    """
+
+    kind: str
+    query_set: str | None = None
+    gallery: str | None = None
+    variants: tuple[str, ...] = ()
+    run_id: str | None = None
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--query-set", choices=QUERY_SETS, help="the query set (default: defaults.query_set)")
+    parser.add_argument(
+        "--gallery",
+        choices=_GALLERY_CHOICES,
+        help="the gallery; small is small-mvr or small-spin by the query set (default: defaults.gallery)",
+    )
+    parser.add_argument("--variant", action="append", choices=VARIANT_IDS, default=[], help="add a variant (repeatable)")
+    parser.add_argument("--smoke", action="store_true", help="run the 20 MVR smoke queries (cache read_write, no warm-up)")
+    parser.add_argument("--resume", metavar="RUN_ID", help="continue an interrupted run")
+    parser.add_argument("--materialize", metavar="RUN_ID", help="rebuild the CSVs of a run from its progress.jsonl")
+    parser.add_argument("--estimate-from", metavar="SMOKE_RUN_ID", help="the smoke run to estimate the cost from")
+    parser.add_argument("--confirm-cost", action="store_true", help="run after the estimate (a measured run needs it)")
+    parser.add_argument("--config", default=DEFAULT_CONFIG, help="path of config.yaml")
+    parser.add_argument("--prices", default=DEFAULT_PRICES, help="path of prices.yaml (required: the budget guard needs prices)")
+    return parser
+
+
+def resolve_request(args: argparse.Namespace, config: Config) -> Request:
+    """The invalid combinations of DESIGN.md §9.3 fail here, as a ``ConfigError``, before any work is done."""
+    modes = [name for name, given in (("--smoke", args.smoke), ("--resume", args.resume), ("--materialize", args.materialize)) if given]
+    if len(modes) > 1:
+        raise ConfigError(f"{' and '.join(modes)} cannot be combined: each is its own mode")
+    if args.resume or args.materialize:
+        given = [flag for flag, value in (("--query-set", args.query_set), ("--gallery", args.gallery), ("--variant", args.variant)) if value]
+        if given:
+            raise ConfigError(
+                f"{', '.join(given)} cannot be combined with {modes[0]}: query set, gallery and variants come from the source run"
+            )
+        return Request("resume" if args.resume else "materialize", run_id=args.resume or args.materialize)
+    if args.smoke:
+        if args.query_set not in (None, SMOKE_QUERY_SET):
+            raise ConfigError(f"--smoke always runs the {SMOKE_QUERY_SET} smoke queries, not --query-set {args.query_set}")
+        query_set = SMOKE_QUERY_SET
+    else:
+        query_set = args.query_set or config.defaults.query_set
+    gallery = args.gallery or config.defaults.gallery
+    if args.smoke and gallery == "small-spin":
+        raise ConfigError("--smoke cannot use --gallery small-spin: its queries are the MVR smoke queries")
+    gallery = f"small-{query_set}" if gallery == "small" else gallery
+    if gallery in GALLERIES and gallery != GALLERY_FULL and gallery != f"small-{query_set}":
+        raise ConfigError(f"--gallery {gallery} does not go with the {query_set} query set")
+    variants = check_variants(config, args.variant)
+    return Request("smoke" if args.smoke else "run", query_set, gallery, variants)
+
+
+def _require_api_keys(config: Config, variants: tuple[str, ...]) -> None:
+    """``ConfigError`` for a missing API key, before the cache file or any run directory is created."""
+    secrets = [config.models.embed.api_key, config.models.rerank.api_key, config.models.vlm.api_key]
+    large = config.variants.a_large.vlm
+    if "a-large" in variants and large is not None:
+        secrets.append(large.api_key)
+    for secret in secrets:
+        secret.value()
+
+
+def _clock(first: datetime) -> Callable[[], datetime]:
+    """A clock whose first reading is ``first``, so the run's ID and the log file's timestamp are one."""
+    pending = [first]
+    return lambda: pending.pop() if pending else utc_now()
+
+
+def _prepare(config: Config, request: Request, args: argparse.Namespace) -> RunPlan | None:
+    """Everything before the first paid call: the checked plan, the prices and the estimate (DESIGN.md §9.6).
+
+    ``None`` when the command must stop without running (a measured run without ``--confirm-cost``).
+    """
+    if request.kind == "resume":
+        assert request.run_id is not None
+        plan = plan_resume(config, request.run_id)
+    else:
+        assert request.query_set is not None and request.gallery is not None
+        plan = plan_run(
+            config, smoke=request.kind == "smoke", query_set=request.query_set, gallery=request.gallery, variants=request.variants
+        )
+    require_run_prices(config, load_prices(args.prices), plan.variants)
+    if plan.run_mode != RUN_MODE_MEASURED or not plan.queries:
+        return plan  # a smoke run is the source of estimates and needs none; a finished run has nothing left to price
+    smoke_run = find_smoke_run(config, plan.variants, plan.prompt_sha256, estimate_from=args.estimate_from)
+    estimate = estimate_cost(
+        config, load_prices(args.prices), plan.variants, smoke_run, n_queries=len(plan.queries), n_warmup=len(plan.warmup)
+    )
+    logger.info("%s", estimate.describe())
+    if plan.resume is None and not args.confirm_cost:
+        logger.info("nothing was run: pass --confirm-cost to run for this estimate")
+        return None
+    return plan
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    started = utc_now()
+    try:
+        config = load_config(args.config)
+        request = resolve_request(args, config)
+    except FileNotFoundError as exc:  # raised by the loaders for a missing file; any other one is a bug
+        logger.error("file not found: %s", exc.filename)
+        return EXIT_REFUSED
+    except ConfigError as exc:
+        logger.error("%s", exc)
+        return EXIT_REFUSED
+    setup_logging(log_dir=config.paths.logs_dir, timestamp=started.strftime(_TIMESTAMP), name="run")
+    try:
+        if request.kind == "materialize":
+            assert request.run_id is not None
+            run_dir = config.paths.runs_dir / request.run_id
+            if not run_dir.is_dir():
+                raise ConfigError(f"there is no run {request.run_id!r} in {config.paths.runs_dir}")
+            return finish(config, run_dir).exit_code
+        plan = _prepare(config, request, args)
+        if plan is None:
+            return 0
+        _require_api_keys(config, plan.variants)
+    except FileNotFoundError as exc:
+        logger.error("file not found: %s", exc.filename)
+        return EXIT_REFUSED
+    except (ConfigError, IndexIntegrityError, ProgressLogError) as exc:  # includes PreparedDataError and a missing API key
+        logger.error("%s", exc)
+        return EXIT_REFUSED
+    http = make_http_client(config)
+    try:
+        result = execute(plan, make_clients=make_client_factory(config, http), now=_clock(started))
+    except ProxyCacheHitError as exc:
+        logger.error("%s", exc)
+        return EXIT_FAILED
+    finally:
+        http.close()
+    return result.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

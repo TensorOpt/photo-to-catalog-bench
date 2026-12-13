@@ -1,0 +1,289 @@
+"""``bench run`` end to end with stubbed clients: modes, the budget guard, exit codes and invalid combinations
+(DESIGN.md §9.3, §9.4 `run`, §9.6). No network and no paid call: the client factory and the HTTP client are stubs."""
+
+from __future__ import annotations
+
+import logging
+import tomllib
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from benchmark.common.cache import CacheMode
+from scripts import run
+from tests.unit.index_world import ROOT
+from tests.unit.runner_world import (
+    Killed,
+    RunWorld,
+    build_run_world,
+    read_csv_rows,
+    read_jsonl,
+    run_config_of,
+    write_prices,
+    write_run_prices,
+)
+
+PER_QUERY_TOTAL = 0.075798  # (6 measured + 3 warm-up) x 0.008422, the stub usage at RUN_PRICES
+
+
+class FakeHttp:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class Cli:
+    """A world with its config and prices on disk, and ``run.main`` pointed at its stub models."""
+
+    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch, **world: Any) -> None:
+        self.world: RunWorld = build_run_world(root, **{"n_smoke": 2, **world})
+        self.http = FakeHttp()
+        self.starts = 0
+        write_run_prices(root)
+        monkeypatch.setattr(run, "make_http_client", lambda _config: self.http)
+        monkeypatch.setattr(run, "make_client_factory", lambda _config, _http: self.world.stubs.factory)
+        monkeypatch.setattr(run, "utc_now", self._utc_now)
+
+    def _utc_now(self) -> datetime:
+        self.starts += 1
+        return datetime(2026, 12, 14, 10, 0, 0, tzinfo=UTC) + timedelta(minutes=self.starts)
+
+    def main(self, *args: str) -> int:
+        return run.main(["--config", str(self.world.root / "config.yaml"), "--prices", str(self.world.root / "prices.yaml"), *args])
+
+    @property
+    def calls(self) -> int:
+        return self.world.stubs.captioner.calls
+
+    @property
+    def runs(self) -> list[Path]:
+        return self.world.runs
+
+
+@pytest.fixture(autouse=True)
+def _environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOG_TO_FILE", "0")
+    monkeypatch.setenv("COHERE_API_KEY", "test-key-not-real")
+    monkeypatch.setenv("VLM_API_KEY", "test-key-not-real")
+
+
+@pytest.fixture
+def cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Cli:
+    return Cli(tmp_path, monkeypatch)
+
+
+def test_the_hatch_eval_script_is_listed() -> None:
+    scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["hatch"]["envs"]["eval"]["scripts"]
+    assert scripts["run"] == "python -m scripts.run {args}"
+
+
+# --- invalid combinations fail before any work ---------------------------------------------------
+
+INVALID = [
+    ["--smoke", "--resume", "X"],
+    ["--smoke", "--materialize", "X"],
+    ["--resume", "X", "--materialize", "Y"],
+    ["--resume", "X", "--query-set", "mvr"],
+    ["--resume", "X", "--gallery", "full"],
+    ["--resume", "X", "--variant", "a+r-fast"],
+    ["--materialize", "X", "--query-set", "spin"],
+    ["--materialize", "X", "--gallery", "small"],
+    ["--materialize", "X", "--variant", "a-large"],
+    ["--query-set", "mvr", "--gallery", "small-spin"],
+    ["--query-set", "spin", "--gallery", "small-mvr"],
+    ["--gallery", "small-spin"],  # the default query set is mvr
+    ["--smoke", "--query-set", "spin"],
+    ["--smoke", "--gallery", "small-spin"],
+    ["--variant", "b-dinov2"],  # open-weight variants are not built yet
+    ["--variant", "b-siglip2"],
+    ["--smoke", "--variant", "b-dinov2"],
+]
+
+
+@pytest.mark.parametrize("arguments", INVALID, ids=[" ".join(a) for a in INVALID])
+def test_an_invalid_combination_fails_at_once_before_any_work(cli: Cli, arguments: list[str], caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.ERROR):
+        assert cli.main(*arguments) == 2
+    assert caplog.records and cli.calls == 0 and not cli.runs
+    assert not (cli.world.root / "cache").exists() and cli.starts == 1  # no cache file, no run directory
+
+
+def test_a_large_needs_its_model_in_the_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    cli = Cli(tmp_path, monkeypatch, large=False)
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--variant", "a-large") == 2
+    assert "a-large" in caplog.text and not cli.runs
+
+
+def test_a_missing_config_or_prices_file_is_a_refusal(cli: Cli, tmp_path: Path) -> None:
+    assert run.main(["--config", str(tmp_path / "nope.yaml")]) == 2
+    (cli.world.root / "prices.yaml").unlink()
+    assert cli.main("--smoke") == 2 and not cli.runs and cli.calls == 0
+
+
+# --- the guard -----------------------------------------------------------------------------------
+
+
+def test_prices_are_checked_before_any_paid_call(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    write_prices(cli.world.root)  # the embedding model only
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--smoke") == 2
+    assert "vlm-stub" in caplog.text and cli.calls == 0 and not cli.runs
+
+
+def test_a_missing_api_key_is_a_refusal_before_the_run_directory_exists(cli: Cli, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("VLM_API_KEY")
+    assert cli.main("--smoke") == 2 and not cli.runs and not (cli.world.root / "cache").exists()
+
+
+def test_a_measured_run_without_a_smoke_run_asks_for_one(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--confirm-cost") == 2
+    assert "bench run --smoke" in caplog.text and cli.calls == 0 and not cli.runs
+
+
+def test_a_smoke_run_needs_no_confirm_cost_and_is_the_source_of_estimates(cli: Cli) -> None:
+    assert cli.main("--smoke") == 0
+    (smoke,) = cli.runs
+    assert run_config_of(smoke)["run_mode"] == "smoke" and cli.world.stubs.modes == [CacheMode.READ_WRITE] and cli.http.closed
+
+
+def test_a_measured_run_prints_the_estimate_and_stops_without_confirm_cost(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    cli.main("--smoke")
+    calls = cli.calls
+    with caplog.at_level(logging.INFO):
+        assert cli.main() == 0
+    assert f"{PER_QUERY_TOTAL:.4f} USD" in caplog.text and "--confirm-cost" in caplog.text and "6 queries + 3 warm-up" in caplog.text
+    assert cli.calls == calls and len(cli.runs) == 1  # nothing ran
+
+
+def test_a_measured_run_with_confirm_cost_runs_in_write_only_mode_after_the_estimate(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    cli.main("--smoke")
+    with caplog.at_level(logging.INFO):
+        assert cli.main("--confirm-cost") == 0
+    smoke, measured = cli.runs
+    assert f"{PER_QUERY_TOTAL:.4f} USD" in caplog.text and smoke.name in caplog.text
+    config = run_config_of(measured)
+    assert config["run_mode"] == "measured" and config["cache"]["mode"] == "write_only" and config["materialized"] is True
+    assert cli.world.stubs.modes == [CacheMode.READ_WRITE, CacheMode.WRITE_ONLY]
+    assert len(read_csv_rows(next(measured.glob("per_query_*.csv")))) == 6
+
+
+def test_a_smoke_run_with_a_failure_is_never_chosen_by_the_guard(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    cli.world.stubs.act_on(min(cli.world.smoke), "fail500")
+    assert cli.main("--smoke") == 0
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--confirm-cost") == 2
+    assert "smoke" in caplog.text and len(cli.runs) == 1
+
+
+def test_estimate_from_names_the_smoke_run_to_use(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    cli.main("--smoke")
+    cli.world.config.paths.cache_file.unlink()
+    cli.world.stubs.act_on(min(cli.world.smoke), "fail500")
+    cli.main("--smoke")  # a newer, ineligible one
+    good, _ = cli.runs
+    with caplog.at_level(logging.INFO):
+        assert cli.main("--estimate-from", good.name) == 0
+    assert good.name in caplog.text
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--estimate-from", "20000101T000000Z", "--confirm-cost") == 2
+    assert len(cli.runs) == 2
+
+
+def test_a_smoke_run_in_the_small_gallery_resolves_to_small_mvr(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--smoke", "--gallery", "small") == 2  # the world builds no small index: refused after resolving
+    assert "small-mvr" in caplog.text
+
+
+# --- exit codes ----------------------------------------------------------------------------------
+
+
+def test_a_failure_rate_above_the_limit_exits_non_zero_with_every_artifact(cli: Cli) -> None:
+    cli.main("--smoke")
+    cli.world.stubs.act_on(cli.world.measured[0], "fail_image")
+    assert cli.main("--confirm-cost") == 1
+    assert {"per_query", "result", "calls", "query_vectors"} <= {p.name.rsplit("_", 1)[0] for p in cli.runs[-1].iterdir()}
+
+
+def test_a_smoke_run_stopped_by_empty_output_exits_non_zero(cli: Cli) -> None:
+    cli.world.stubs.act_on(min(cli.world.smoke), "empty_output")
+    cli.world.stubs.act_on(max(cli.world.smoke), "empty_output")
+    assert cli.main("--smoke") == 1
+    (smoke,) = cli.runs
+    assert run_config_of(smoke)["estimate_eligible"] is False and run_config_of(smoke)["materialized"] is True
+
+
+def test_a_proxy_cache_hit_exits_non_zero_and_a_resume_continues_after_the_fix(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    cli.main("--smoke")
+    order = [row.query_id for row, _ in run.plan_run(cli.world.config, smoke=False, query_set="mvr", gallery="full").queries]
+    cli.world.stubs.act_on(order[2], "hit")
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--confirm-cost") == 1
+    assert "proxy cache" in caplog.text and cli.http.closed
+    measured = cli.runs[-1]
+    assert run_config_of(measured)["materialized"] is False
+    cli.world.stubs.plan.clear()
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        assert cli.main("--resume", measured.name) == 0  # no --confirm-cost: the run's approval is inherited
+    assert "4 queries + 3 warm-up" in caplog.text  # the estimate of what is left, warm-up included
+    assert run_config_of(measured)["materialized"] is True and len(read_csv_rows(next(measured.glob("per_query_*.csv")))) == 6
+
+
+def test_a_resume_checks_prices_and_the_config_first(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    cli.main("--smoke")
+    cli.world.stubs.act_on(cli.world.measured[0], "kill")
+    with pytest.raises(Killed):
+        cli.main("--confirm-cost")
+    cli.world.stubs.plan.clear()
+    measured = cli.runs[-1]
+    calls = cli.calls
+    write_prices(cli.world.root)
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--resume", measured.name) == 2
+    assert "vlm-stub" in caplog.text and cli.calls == calls
+    write_run_prices(cli.world.root)
+    config_text = (cli.world.root / "config.yaml").read_text()
+    (cli.world.root / "config.yaml").write_text(config_text.replace("max_failure_rate: 0.02", "max_failure_rate: 0.5"))
+    assert cli.main("--resume", measured.name) == 2 and cli.calls == calls
+
+
+def test_resume_of_a_missing_run_is_a_refusal(cli: Cli) -> None:
+    assert cli.main("--resume", "20000101T000000Z") == 2 and cli.calls == 0
+
+
+def test_materialize_rebuilds_the_files_of_a_killed_run_without_any_call(cli: Cli) -> None:
+    cli.main("--smoke")
+    cli.world.stubs.act_on(cli.world.measured[0], "kill")
+    with pytest.raises(Killed):
+        cli.main("--confirm-cost")
+    cli.world.stubs.plan.clear()
+    killed = cli.runs[-1]
+    calls = cli.calls
+    assert cli.main("--materialize", killed.name) == 0
+    assert cli.calls == calls and run_config_of(killed)["materialized"] is True
+    assert len([c for c in read_jsonl(next(killed.glob("calls_*.jsonl"))) if c["phase"] == "warmup"]) > 0
+    assert cli.main("--materialize", "20000101T000000Z") == 2
+
+
+def test_the_log_file_is_named_after_the_run(cli: Cli, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(run, "setup_logging", lambda **kwargs: seen.append(kwargs))
+    cli.main("--smoke")
+    (smoke,) = cli.runs
+    assert seen == [{"log_dir": cli.world.config.paths.logs_dir, "timestamp": smoke.name, "name": "run"}]
+
+
+def test_the_cli_never_builds_a_client_before_the_guard_has_passed(cli: Cli, monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[Callable[..., Any]] = []
+    monkeypatch.setattr(run, "make_client_factory", lambda *_: built.append(run.make_client_factory) or cli.world.stubs.factory)
+    cli.main("--confirm-cost")  # no smoke run: refused
+    cli.main()  # still none
+    assert built == [] and not cli.http.closed

@@ -45,6 +45,7 @@ cache-verify = "python -m scripts.cache_verify {args}"
 verify-cross-modal = "python -m scripts.verify_cross_modal {args}"
 verify-rerank-pointwise = "python -m scripts.verify_rerank_pointwise {args}"
 index-build = "python -m scripts.index_build {args}"
+run = "python -m scripts.run {args}"
 
 # dev environment: tests, lint, type check (run by CI).
 [tool.hatch.envs.dev]

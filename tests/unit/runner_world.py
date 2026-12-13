@@ -6,6 +6,7 @@ is tested through the same wiring as a real run.
 
 from __future__ import annotations
 
+import csv
 import dataclasses
 import json
 import re
@@ -29,7 +30,14 @@ from benchmark.common.models import Caption, sha512_hex
 from benchmark.config import Config, load_config, load_prices
 from benchmark.index import build_index, plan_build
 from benchmark.io_csv import PREPARE_META_NAME, write_prepare_meta, write_queries_csv
-from benchmark.runner import ClientFactory, ModelClients, RunResult, run_measured
+from benchmark.runner import (
+    ClientFactory,
+    ModelClients,
+    RunResult,
+    execute,
+    plan_resume,
+    plan_run,
+)
 from tests.unit.index_world import (
     ROOT,
     FakeClock,
@@ -59,6 +67,42 @@ ENVIRONMENT: dict[str, Any] = {
     "gpu": None,
     "library_versions": {"python": "3.11", "numpy": "1"},
 }
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def read_csv_rows(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+def run_config_of(run_dir: Path) -> dict[str, Any]:
+    (path,) = run_dir.glob("run_config_*.json")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def artifact_names(run_dir: Path) -> set[str]:
+    return {path.name.rsplit("_", 1)[0] if path.name != "progress.jsonl" else path.name for path in run_dir.iterdir()}
+
+
+RUN_PRICES = """\
+currency: USD
+models:
+  embed-v5.0-pro: {unit: per_1m_tokens, input: 2.0, image_input: 4.0, source: x, looked_up: 2026-12-14}
+  vlm-stub: {unit: per_1m_tokens, input: 3.0, output: 15.0, source: x, looked_up: 2026-12-14}
+  vlm-large-stub: {unit: per_1m_tokens, input: 10.0, output: 50.0, source: x, looked_up: 2026-12-14}
+  rerank-v5.0-pro: {unit: per_1m_tokens, input: 1.0, source: x, looked_up: 2026-12-14}
+  rerank-v5.0-fast: {unit: per_1m_tokens, input: 0.5, source: x, looked_up: 2026-12-14}
+gpu: {type: null, price_per_hour: null, source: null, looked_up: null}
+traffic_scenarios: {queries_per_day: [1000]}
+"""
+
+
+def write_run_prices(root: Path, text: str = RUN_PRICES) -> Path:
+    """``prices.yaml`` pricing every model of the stub run (the usage of one stub query costs 0.008422 per query)."""
+    return write_prices(root, text)
 
 
 class Killed(BaseException):
@@ -131,7 +175,7 @@ def pinned_config(
 class ActionCaptioner(StubCaptioner):
     """A VLM stub whose behaviour depends on the query image: ``plan[image bytes]`` is a set of action names.
 
-    ``fail`` (HTTP 503 after all retries), ``empty_output`` (a stop at ``max_tokens`` without text), ``refuse``
+    ``fail`` and ``fail500`` (HTTP 503 or 500 after all retries), ``empty_output`` (a stop at ``max_tokens`` without text), ``refuse``
     (a refusal result), ``empty`` (an empty caption with a normal stop, flagged refused), ``kill`` (a process kill),
     ``hit`` and ``miss`` (the proxy's ``X-Cache``), ``fresh`` (a new connection), ``retry`` (success on attempt 2).
     The image-embedding stub reads the same plan for ``fail_image``, ``kill``, ``hit``, ``miss`` and ``fresh``.
@@ -147,9 +191,9 @@ class ActionCaptioner(StubCaptioner):
         actions = self.plan.get(image_bytes, set())
         if "kill" in actions:
             raise Killed()
-        if "fail" in actions:
+        if "fail" in actions or "fail500" in actions:
             self.events.append("vlm")
-            raise provider_error("http_503")
+            raise provider_error("http_500" if "fail500" in actions else "http_503")
         if "empty_output" in actions:
             self.events.append("vlm")
             raise provider_error("empty_output", attempts=1)
@@ -275,18 +319,18 @@ class RunWorld:
         variants: tuple[str, ...] = (),
         query_set: str = "mvr",
         gallery: str = "full",
+        smoke: bool = False,
         config: Config | None = None,
         make_clients: ClientFactory | None = None,
     ) -> RunResult:
-        return run_measured(
-            config or self.config,
-            query_set=query_set,
-            gallery=gallery,
-            variants=variants,
-            make_clients=make_clients or self.make_clients,
-            now=self.clock,
-            environment=environment,
-        )
+        plan = plan_run(config or self.config, smoke=smoke, query_set=query_set, gallery=gallery, variants=variants)
+        return execute(plan, make_clients=make_clients or self.make_clients, now=self.clock, environment=environment)
+
+    def resume(
+        self, run_id: str, *, config: Config | None = None, make_clients: ClientFactory | None = None
+    ) -> RunResult:
+        plan = plan_resume(config or self.config, run_id)
+        return execute(plan, make_clients=make_clients or self.make_clients, now=self.clock, environment=environment)
 
     def only_run(self) -> Path:
         (run_dir,) = self.runs
@@ -304,10 +348,12 @@ def build_run_world(
     pin_vlm: bool = True,
     billing_unit: str = "tokens",
     stubs: Stubs | None = None,
+    n_products: int = N_PRODUCTS,
+    texts: Mapping[str, str] | None = None,
 ) -> RunWorld:
     """Prepared data with queries and doc texts the stub reranker reads, full-gallery text and image indexes, config."""
-    texts = {product_id(i): doc_text(i) for i in range(N_PRODUCTS)}
-    prepared = build_prepared(root, n_products=N_PRODUCTS, texts=texts)
+    texts = {product_id(i): doc_text(i) for i in range(n_products)} | dict(texts or {})
+    prepared = build_prepared(root, n_products=n_products, texts=texts)
     meta = json.loads((prepared / PREPARE_META_NAME).read_text())
     write_prepare_meta({**meta, "source_checksums": {"abo-listings.tar": "f" * 64}}, prepared)
     measured, warmup, smoke = query_ids("mvr", n_measured), query_ids("mvw", n_warmup), query_ids("mvs", n_smoke)

@@ -1,0 +1,273 @@
+"""The budget guard of ``bench run`` (DESIGN.md §9.6): prices first, then an estimate from a smoke run.
+
+Nothing here calls a model. :func:`require_run_prices` stops a run whose models have no price. :func:`find_smoke_run`
+picks the smoke run an estimate is read from (the one named with ``--estimate-from``, or the most recent materialised
+one with ``estimate_eligible: true`` that matches the current config) and :func:`estimate_cost` prices the average
+usage per query of that smoke run over the queries the run is about to make, warm-up included.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from benchmark.common.logging_setup import get_logger
+from benchmark.config import (
+    PRICE_UNIT_BILLING,
+    Config,
+    ConfigError,
+    ModelPrice,
+    Prices,
+    require_prices,
+)
+from benchmark.pipelines import A_R_FAST
+from benchmark.runner import RUN_MODE_SMOKE
+
+logger = get_logger(__name__)
+
+_A_LARGE = "a-large"
+#: Tokens per price unit of a ``per_1m_tokens`` model and units per price unit of ``per_1k_search_units``.
+_UNIT_SIZE = {"per_1m_tokens": 1_000_000.0, "per_1k_search_units": 1_000.0}
+#: ``dataset`` settings that shape the query images and the documents, hence the usage per query (DESIGN.md §9.6).
+_USAGE_DATASET_KEYS = ("query_long_side", "jpeg_quality", "doc_char_cap", "doc_byte_cap")
+
+
+def _vlm_ids(config: Config, variants: Sequence[str]) -> list[str]:
+    ids = [config.models.vlm.model_id]
+    if _A_LARGE in variants:
+        large = config.variants.a_large.vlm
+        if large is None:
+            raise ConfigError("variants.a-large.model_id is null but the a-large variant is active")
+        ids.append(large.model_id)
+    return ids
+
+
+def require_run_prices(config: Config, prices: Prices, variants: Sequence[str]) -> None:
+    """``ConfigError`` listing every price a run of ``variants`` needs and ``prices.yaml`` lacks (DESIGN.md §9.6).
+
+    The embedding model (text price, and ``image_input``: B and C embed the query image), the pinned VLM, the
+    reranker, and the API-based variant models: ``a-large``'s VLM and the Fast reranker. The open-weight variants,
+    priced from ``gpu``, cannot run yet (the runner refuses them before this point).
+    """
+    rerank_ids = [config.models.rerank.model_id]
+    if A_R_FAST in variants:
+        rerank_ids.append(config.variants.a_r_fast.rerank_model_id)
+    require_prices(
+        prices,
+        model_ids=[config.models.embed.model_id, *rerank_ids],
+        generative_model_ids=_vlm_ids(config, variants),
+        image_input_for=[config.models.embed.model_id],
+    )
+
+
+# --- the smoke run to estimate from --------------------------------------------------------------
+
+
+def _differences(config: Config, variants: Sequence[str], stored: Mapping[str, Any], prompt_sha256: str) -> list[str]:
+    """What differs between the current config and a smoke run's ``run_config_{ts}.json``, for the usage per query.
+
+    The whole ``models`` block and the blocks of the active variants (an inactive variant may change freely), the
+    active variants themselves, the prompt hash, the query-image preprocessing and the document caps. Query set and
+    gallery are not compared: neither changes the cost of a query (DESIGN.md §9.6).
+    """
+    current = json.loads(json.dumps(config.snapshot()))
+    saved = stored["config"]
+    found = []
+    if current["models"] != saved["models"]:
+        found.append("models")
+    found.extend(f"variants.{v}" for v in variants if current["variants"][v] != saved["variants"][v])
+    if list(stored["variants"]) != list(variants):
+        found.append("active variants")
+    if stored["prompt"]["sha256"] != prompt_sha256:
+        found.append("prompt")
+    found.extend(f"dataset.{k}" for k in _USAGE_DATASET_KEYS if current["dataset"][k] != saved["dataset"][k])
+    return found
+
+
+def _read_run_config(run_dir: Path) -> dict[str, Any] | None:
+    """The ``run_config_{ts}.json`` of ``run_dir``, or ``None`` for a directory that is not a readable run."""
+    paths = sorted(run_dir.glob("run_config_*.json"))
+    if len(paths) != 1:
+        logger.debug("%s holds no single run_config_{ts}.json: not a run", run_dir)
+        return None
+    try:
+        loaded = json.loads(paths[0].read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        logger.warning("%s is not valid JSON (%s): skipped when looking for a smoke run", paths[0], exc)
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
+def _not_usable(stored: Mapping[str, Any]) -> str | None:
+    """Why a run cannot feed an estimate, or ``None`` when it can (a materialised, eligible smoke run)."""
+    if stored.get("run_mode") != RUN_MODE_SMOKE or stored.get("is_smoke") is not True:
+        return "it is not a smoke run"
+    if stored.get("materialized") is not True:
+        return "it is not materialised"
+    if stored.get("estimate_eligible") is not True:
+        return "it is not estimate-eligible (a call failed, or every query was refused)"
+    return None
+
+
+def find_smoke_run(
+    config: Config, variants: Sequence[str], prompt_sha256: str, *, estimate_from: str | None = None
+) -> Path:
+    """The run directory of the smoke run the estimate is read from (DESIGN.md §9.6).
+
+    ``estimate_from`` names it; it must still be materialised, estimate-eligible and match the current config (a
+    smoke run of other models or prompts would misprice the run). Without it, the most recent smoke run that is
+    materialised, ``estimate_eligible: true`` and matching. ``ConfigError`` when none is usable, asking for
+    ``bench run --smoke`` first.
+    """
+    runs_dir = config.paths.runs_dir
+    if estimate_from is not None:
+        run_dir = runs_dir / estimate_from
+        stored = _read_run_config(run_dir) if run_dir.is_dir() else None
+        if stored is None:
+            raise ConfigError(f"--estimate-from {estimate_from}: there is no run with that ID in {runs_dir}")
+        if (reason := _not_usable(stored)) is not None:
+            raise ConfigError(f"--estimate-from {estimate_from} cannot feed an estimate: {reason}")
+        if differing := _differences(config, variants, stored, prompt_sha256):
+            raise ConfigError(
+                f"--estimate-from {estimate_from} does not match the current config in: {', '.join(differing)}; "
+                "run `bench run --smoke` again"
+            )
+        return run_dir
+    for run_dir in sorted((p for p in runs_dir.iterdir() if p.is_dir()), reverse=True) if runs_dir.is_dir() else []:
+        stored = _read_run_config(run_dir)
+        if stored is None or _not_usable(stored) is not None:
+            continue
+        if not _differences(config, variants, stored, prompt_sha256):
+            return run_dir
+    raise ConfigError(
+        f"no materialised smoke run in {runs_dir} matches the current config and the active variants "
+        f"{list(variants)} and is estimate-eligible: run `bench run --smoke` first"
+    )
+
+
+# --- the estimate --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CostEstimate:
+    """The estimated cost of a run: ``per_query`` prices each component's average usage, ``total`` covers
+    ``n_queries`` queries to run plus ``n_warmup`` warm-up queries, each through every active pipeline."""
+
+    smoke_run_id: str
+    currency: str
+    n_queries: int
+    n_warmup: int
+    per_query: Mapping[str, float]
+    per_query_total: float
+    total: float
+
+    def describe(self) -> str:
+        """A multi-line text for the log: the components, the sum per query and the total."""
+        lines = [f"estimated cost, from smoke run {self.smoke_run_id}:"]
+        lines += [f"  {name}: {value:.6f} {self.currency} per query" for name, value in self.per_query.items()]
+        lines.append(
+            f"  all calls: {self.per_query_total:.6f} {self.currency} per query x ({self.n_queries} queries + "
+            f"{self.n_warmup} warm-up) = {self.total:.4f} {self.currency}"
+        )
+        return "\n".join(lines)
+
+
+def _price(prices: Prices, model_id: str) -> ModelPrice:
+    return prices.models[model_id]  # require_run_prices has checked that the entry exists
+
+
+def _token_price(prices: Prices, model_id: str, field: str) -> float:
+    """The price of one token of ``model_id``'s ``field`` (``input``, ``output`` or ``image_input``)."""
+    entry = _price(prices, model_id)
+    if entry.unit != "per_1m_tokens":
+        raise ConfigError(f"prices.yaml: models.{model_id}.unit is {entry.unit!r}, expected per_1m_tokens")
+    price: float | None = getattr(entry, field)
+    if price is None:
+        raise ConfigError(f"prices.yaml has no models.{model_id}.{field}")
+    return price / _UNIT_SIZE[entry.unit]
+
+
+def _rerank_unit_price(config: Config, prices: Prices, model_id: str) -> float:
+    """The price of one billed unit of a reranker, which must be priced in the unit the run's ``billing_unit`` reports."""
+    entry = _price(prices, model_id)
+    billing_unit = config.models.rerank.billing_unit
+    if entry.unit is None or PRICE_UNIT_BILLING[entry.unit] != billing_unit:
+        raise ConfigError(
+            f"prices.yaml: models.{model_id}.unit is {entry.unit!r} but models.rerank.billing_unit is {billing_unit!r}; "
+            "the run's usage would be priced by a factor of 1,000 wrong"
+        )
+    if entry.input is None:
+        raise ConfigError(f"prices.yaml has no models.{model_id}.input")
+    return entry.input / _UNIT_SIZE[entry.unit]
+
+
+def _averages(path: Path, columns: Sequence[str], refused_column: Mapping[str, str]) -> dict[str, float]:
+    """The mean of each of ``columns`` over the rows of a smoke run's ``per_query_{ts}.csv`` that are not refused and
+    have the cell filled. ``refused_column`` names the ``*_refused`` column that excludes a row from a usage column."""
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    averages: dict[str, float] = {}
+    for column in columns:
+        if column not in rows[0]:
+            raise ConfigError(f"{path} has no column {column!r}")
+        values = [float(row[column]) for row in rows if row[column] != "" and row[refused_column[column]] != "true"]
+        if not values:
+            raise ConfigError(f"{path}: no query has a value for {column}, so the usage per query is unknown")
+        averages[column] = sum(values) / len(values)
+    return averages
+
+
+def estimate_cost(
+    config: Config,
+    prices: Prices,
+    variants: Sequence[str],
+    smoke_run: Path,
+    *,
+    n_queries: int,
+    n_warmup: int,
+) -> CostEstimate:
+    """The cost of ``n_queries`` queries plus ``n_warmup`` warm-up queries at the usage of ``smoke_run`` (DESIGN.md §9.6).
+
+    Per query: the VLM (input and output tokens), the caption embedding (text price), the rerank (``r_billed``) and the
+    query-image embedding (``image_input``), plus the same for ``a-large`` and the Fast reranker when active. A refused
+    query is left out of the averages. ``ConfigError`` for a price in a unit that does not match the run's rerank
+    billing unit.
+    """
+    embed_id, vlm_id = config.models.embed.model_id, config.models.vlm.model_id
+    components: dict[str, tuple[str, float]] = {  # name -> (per_query_{ts}.csv column, price of one unit)
+        "vlm input": ("a_vlm_input_tokens", _token_price(prices, vlm_id, "input")),
+        "vlm output": ("a_vlm_output_tokens", _token_price(prices, vlm_id, "output")),
+        "caption embedding": ("a_embed_tokens", _token_price(prices, embed_id, "input")),
+        "rerank": ("r_billed", _rerank_unit_price(config, prices, config.models.rerank.model_id)),
+        "query image embedding": ("q_embed_tokens", _token_price(prices, embed_id, "image_input")),
+    }
+    refused = {column: "a_refused" for column, _ in components.values()}
+    if _A_LARGE in variants:
+        large_id = _vlm_ids(config, variants)[1]
+        for name, column, entry in (
+            ("a-large vlm input", "v_a_large_vlm_input_tokens", _token_price(prices, large_id, "input")),
+            ("a-large vlm output", "v_a_large_vlm_output_tokens", _token_price(prices, large_id, "output")),
+            ("a-large caption embedding", "v_a_large_embed_tokens", _token_price(prices, embed_id, "input")),
+        ):
+            components[name] = (column, entry)
+            refused[column] = "v_a_large_refused"
+    if A_R_FAST in variants:
+        fast_id = config.variants.a_r_fast.rerank_model_id
+        components["a+r-fast rerank"] = ("v_a_r_fast_billed", _rerank_unit_price(config, prices, fast_id))
+        refused["v_a_r_fast_billed"] = "a_refused"
+    averages = _averages(next(smoke_run.glob("per_query_*.csv")), [column for column, _ in components.values()], refused)
+    per_query = {name: averages[column] * unit_price for name, (column, unit_price) in components.items()}
+    per_query_total = sum(per_query.values())
+    return CostEstimate(
+        smoke_run_id=smoke_run.name,
+        currency=prices.currency,
+        n_queries=n_queries,
+        n_warmup=n_warmup,
+        per_query=per_query,
+        per_query_total=per_query_total,
+        total=per_query_total * (n_queries + n_warmup),
+    )

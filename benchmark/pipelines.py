@@ -276,6 +276,28 @@ def rerank_billed(report: CacheReport, billing_unit: str) -> float | None:
     return None if any(share is None for share in shares) else float(sum(s for s in shares if s is not None))
 
 
+def reconstructed_usage(report: CacheReport, billing_unit: str | None = None) -> dict[str, float] | None:
+    """The usage of a call that the local cache served in full: the stored shares of its slots (DESIGN.md §10.4).
+
+    Each slot contributes its stored usage divided by the batch size it was stored with, field by field, so a cached
+    stage is never free in the cost estimate. A rerank call passes its ``billing_unit`` and gets the one billed field
+    as :func:`rerank_billed` rebuilds it (a plain sum of batch shares would count two search units for 100 pairs
+    cached from two earlier calls). ``None`` when any slot has no stored usage.
+    """
+    if billing_unit is not None:
+        billed = rerank_billed(report, billing_unit)
+        return None if billed is None else {_billing_field(billing_unit): billed}
+    total: dict[str, float] = {}
+    for key in report.keys:
+        hit = report.hits[key]
+        if hit.usage is None:
+            return None
+        for name, value in hit.usage.items():
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                total[name] = total.get(name, 0.0) + value / hit.batch_size
+    return total
+
+
 def _query_vector(vectors: Sequence[Sequence[float]]) -> np.ndarray:
     """The one returned vector as a float32 array, L2-normalised client-side (DESIGN.md §4.1)."""
     if len(vectors) != 1:

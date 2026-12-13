@@ -1,0 +1,227 @@
+"""The budget guard: prices first, the smoke run an estimate comes from, and the estimate (DESIGN.md §9.6)."""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from benchmark.budget import estimate_cost, find_smoke_run, require_run_prices
+from benchmark.config import ConfigError, Prices, load_prices
+from tests.unit.runner_world import (
+    RUN_PRICES,
+    RunWorld,
+    Stubs,
+    build_run_world,
+    run_config_of,
+    write_run_prices,
+)
+
+ZERO_ABS_TOL = 1e-9
+#: One stub query without variants: 1200 x 3 + 40 x 15 + 11 x 2 + 80 x 1 + 1030 x 4, per million (RUN_PRICES).
+PER_QUERY = 0.008422
+A_LARGE_PER_QUERY = 0.014022  # 1200 x 10 + 40 x 50 + 11 x 2, per million
+FAST_PER_QUERY = 0.00004  # 80 x 0.5, per million
+
+
+def prompt_of(world: RunWorld, run_dir: Path) -> str:
+    return str(run_config_of(run_dir)["prompt"]["sha256"])
+
+
+def prices(world: RunWorld, text: str = RUN_PRICES) -> Prices:
+    return load_prices(write_run_prices(world.root, text))
+
+
+def rewrite_run_config(run_dir: Path, **changes: object) -> None:
+    (path,) = run_dir.glob("run_config_*.json")
+    path.write_text(json.dumps({**json.loads(path.read_text()), **changes}))
+
+
+# --- prices first --------------------------------------------------------------------------------
+
+
+def test_every_price_a_run_needs_is_required_and_listed(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    require_run_prices(world.config, prices(world), ("a+r-fast", "a-large"))
+    only_embed = prices(world, RUN_PRICES.replace("  vlm-stub:", "  other:").replace("  rerank-v5.0-pro:", "  other2:"))
+    with pytest.raises(ConfigError) as caught:
+        require_run_prices(world.config, only_embed, ())
+    assert "vlm-stub" in str(caught.value) and "rerank-v5.0-pro" in str(caught.value)
+
+
+def test_a_variant_needs_its_own_prices_only_when_it_is_active(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    no_variants = prices(world, "\n".join(line for line in RUN_PRICES.splitlines() if "large" not in line and "fast" not in line) + "\n")
+    require_run_prices(world.config, no_variants, ())
+    with pytest.raises(ConfigError, match="vlm-large-stub"):
+        require_run_prices(world.config, no_variants, ("a-large",))
+    with pytest.raises(ConfigError, match="rerank-v5.0-fast"):
+        require_run_prices(world.config, no_variants, ("a+r-fast",))
+
+
+def test_the_query_image_price_is_required(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    with pytest.raises(ConfigError, match="image_input"):
+        require_run_prices(world.config, prices(world, RUN_PRICES.replace("image_input: 4.0, ", "")), ())
+
+
+def test_a_null_price_stops_the_run_before_any_paid_call(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    with pytest.raises(ConfigError, match="vlm-stub.output"):
+        require_run_prices(world.config, prices(world, RUN_PRICES.replace("output: 15.0", "output: null")), ())
+
+
+# --- the smoke run to estimate from --------------------------------------------------------------
+
+
+def smoke(world: RunWorld, **plan: object) -> Path:
+    world.clock.advance(60)
+    return world.run(smoke=True, **plan).run_dir  # type: ignore[arg-type]
+
+
+def test_the_latest_matching_eligible_smoke_run_is_chosen(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2)
+    older, newer = smoke(world), smoke(world)
+    assert find_smoke_run(world.config, (), prompt_of(world, older)) == newer
+
+
+def test_a_smoke_run_with_a_failed_call_is_never_chosen(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2)
+    good = smoke(world)
+    world.config.paths.cache_file.unlink()  # the first smoke run cached every query; the failure must be live
+    world.stubs.act_on(min(world.smoke), "fail500")
+    broken = smoke(world)
+    assert run_config_of(broken)["estimate_eligible"] is False
+    assert find_smoke_run(world.config, (), prompt_of(world, good)) == good
+    with pytest.raises(ConfigError, match="not estimate-eligible"):
+        find_smoke_run(world.config, (), prompt_of(world, good), estimate_from=broken.name)
+
+
+def test_a_smoke_run_with_every_query_refused_is_never_chosen(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2)
+    for query_id in world.smoke:
+        world.stubs.act_on(query_id, "refuse")
+    refused = smoke(world)
+    with pytest.raises(ConfigError, match="bench run --smoke"):
+        find_smoke_run(world.config, (), prompt_of(world, refused))
+
+
+def test_a_smoke_run_that_is_not_materialised_is_never_chosen(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2)
+    run_dir = smoke(world)
+    rewrite_run_config(run_dir, materialized=False)
+    with pytest.raises(ConfigError, match="smoke"):
+        find_smoke_run(world.config, (), prompt_of(world, run_dir))
+    with pytest.raises(ConfigError, match="not materialised"):
+        find_smoke_run(world.config, (), prompt_of(world, run_dir), estimate_from=run_dir.name)
+
+
+def test_a_measured_run_is_not_a_smoke_run(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    run_dir = world.run().run_dir
+    with pytest.raises(ConfigError, match="not a smoke run"):
+        find_smoke_run(world.config, (), prompt_of(world, run_dir), estimate_from=run_dir.name)
+
+
+def test_a_changed_models_block_prompt_or_preprocessing_no_longer_matches(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2)
+    run_dir = smoke(world)
+    prompt = prompt_of(world, run_dir)
+    config = world.config
+    changed = [
+        replace(config, models=replace(config.models, vlm=replace(config.models.vlm, max_tokens=999))),
+        replace(config, dataset=replace(config.dataset, jpeg_quality=config.dataset.jpeg_quality - 1)),
+        replace(config, dataset=replace(config.dataset, doc_char_cap=config.dataset.doc_char_cap - 1)),
+    ]
+    for other in changed:
+        with pytest.raises(ConfigError, match="no materialised smoke run"):
+            find_smoke_run(other, (), prompt)
+    with pytest.raises(ConfigError, match="no materialised smoke run"):
+        find_smoke_run(config, (), "0" * 64)
+    with pytest.raises(ConfigError, match="prompt"):
+        find_smoke_run(config, (), "0" * 64, estimate_from=run_dir.name)
+    assert find_smoke_run(config, (), prompt) == run_dir
+
+
+def test_the_active_variants_must_be_the_same_and_only_their_blocks_count(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2)
+    plain, with_fast = smoke(world), smoke(world, variants=("a+r-fast",))
+    prompt = prompt_of(world, plain)
+    config = world.config
+    assert find_smoke_run(config, (), prompt) == plain
+    assert find_smoke_run(config, ("a+r-fast",), prompt) == with_fast
+    fast_edited = replace(config, variants=replace(config.variants, a_r_fast=replace(config.variants.a_r_fast, rerank_model_id="other")))
+    assert find_smoke_run(fast_edited, (), prompt) == plain  # an inactive variant may change freely
+    with pytest.raises(ConfigError, match="a\\+r-fast"):
+        find_smoke_run(fast_edited, ("a+r-fast",), prompt, estimate_from=with_fast.name)
+    with pytest.raises(ConfigError, match="active variants"):
+        find_smoke_run(config, ("a+r-fast",), prompt, estimate_from=plain.name)
+
+
+def test_query_set_and_gallery_do_not_matter(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2)
+    run_dir = smoke(world)
+    rewrite_run_config(run_dir, gallery="small-mvr", query_set="spin")  # neither is compared
+    assert find_smoke_run(world.config, (), prompt_of(world, run_dir)) == run_dir
+
+
+def test_a_missing_or_unreadable_run_is_reported_and_stray_directories_are_skipped(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2)
+    good = smoke(world)
+    (world.config.paths.runs_dir / "99990101T000000Z").mkdir()  # newer, but not a run
+    broken = world.config.paths.runs_dir / "99990102T000000Z"
+    broken.mkdir()
+    (broken / "run_config_99990102T000000Z.json").write_text("{not json")
+    assert find_smoke_run(world.config, (), prompt_of(world, good)) == good
+    with pytest.raises(ConfigError, match="no run with that ID"):
+        find_smoke_run(world.config, (), "x", estimate_from="20000101T000000Z")
+
+
+# --- the estimate --------------------------------------------------------------------------------
+
+
+def test_the_estimate_prices_the_average_usage_over_queries_plus_warmup(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2)
+    run_dir = smoke(world)
+    estimate = estimate_cost(world.config, prices(world), (), run_dir, n_queries=6, n_warmup=3)
+    assert math.isclose(estimate.per_query_total, PER_QUERY, abs_tol=ZERO_ABS_TOL)
+    assert math.isclose(estimate.total, PER_QUERY * 9, abs_tol=ZERO_ABS_TOL)
+    assert (estimate.smoke_run_id, estimate.currency, estimate.n_queries, estimate.n_warmup) == (run_dir.name, "USD", 6, 3)
+    assert math.isclose(estimate.per_query["vlm input"], 1200 * 3 / 1e6, abs_tol=ZERO_ABS_TOL)
+    assert "0.0758" in estimate.describe() and run_dir.name in estimate.describe()
+
+
+def test_variants_add_their_own_calls_to_the_estimate(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2)
+    run_dir = smoke(world, variants=("a-large", "a+r-fast"))
+    estimate = estimate_cost(world.config, prices(world), ("a-large", "a+r-fast"), run_dir, n_queries=10, n_warmup=0)
+    assert math.isclose(estimate.per_query_total, PER_QUERY + A_LARGE_PER_QUERY + FAST_PER_QUERY, abs_tol=ZERO_ABS_TOL)
+    assert math.isclose(estimate.per_query["a+r-fast rerank"], FAST_PER_QUERY, abs_tol=ZERO_ABS_TOL)
+
+
+def test_a_refused_query_is_left_out_of_the_usage_averages(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=3)
+    world.stubs.act_on(world.smoke[0], "refuse")  # input tokens spent, no output
+    run_dir = smoke(world)
+    assert run_config_of(run_dir)["estimate_eligible"] is True
+    estimate = estimate_cost(world.config, prices(world), (), run_dir, n_queries=1, n_warmup=0)
+    assert math.isclose(estimate.per_query["vlm output"], 40 * 15 / 1e6, abs_tol=ZERO_ABS_TOL)
+
+
+def test_search_unit_billing_prices_per_thousand_units(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2, billing_unit="search_units", stubs=Stubs(unit="search_units"))
+    run_dir = smoke(world)
+    units = RUN_PRICES.replace("rerank-v5.0-pro: {unit: per_1m_tokens, input: 1.0", "rerank-v5.0-pro: {unit: per_1k_search_units, input: 2.5")
+    estimate = estimate_cost(world.config, prices(world, units), (), run_dir, n_queries=1, n_warmup=0)
+    assert math.isclose(estimate.per_query["rerank"], 1.0 * 2.5 / 1000, abs_tol=ZERO_ABS_TOL)
+
+
+def test_a_rerank_price_in_the_wrong_unit_is_refused(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2)  # token billing
+    run_dir = smoke(world)
+    wrong = RUN_PRICES.replace("rerank-v5.0-pro: {unit: per_1m_tokens", "rerank-v5.0-pro: {unit: per_1k_search_units")
+    with pytest.raises(ConfigError, match="factor of 1,000"):
+        estimate_cost(world.config, prices(world, wrong), (), run_dir, n_queries=1, n_warmup=0)
