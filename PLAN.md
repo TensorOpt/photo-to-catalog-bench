@@ -23,7 +23,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M1.T10 | TO-252 | Frozen config data and the rerank `top_n` removal | M1.T2, M1.T4 | signed off |
 | M1.T11 | TO-253 | Call and cache reports, protocol batch limits, one builder per connector | M1.T4 to M1.T7 | signed off |
 | M2.T1 | TO-226 | Section 2 data checks (items 1 to 6) | M0.T1 | signed off |
-| M2.T2 | TO-227 | `bench data fetch` | M1.T5, M2.T1 | done |
+| M2.T2 | TO-227 | `bench data fetch` | M1.T5, M2.T1 | validated |
 | M2.T3 | TO-228 | `bench data prepare`: gallery, documents, catalog images | M2.T2 | todo |
 | M2.T4 | TO-229 | `bench data prepare`: relevance groups and MVR queries | M2.T3, M1.T8 | todo |
 | M2.T5 | TO-230 | `bench data prepare`: turntable (spin) query set | M2.T4 | todo |
