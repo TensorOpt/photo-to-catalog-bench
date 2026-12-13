@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.23, ready for implementation after the section 2 checks
+Status: design v2.8.24, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.24
+
+- One API request per decorator call: `read_call()` describes only the connector's most recent API request, so the caching decorators send the misses in chunks of at most the connector's batch limit (the connector exposes it), one inner call per chunk, and store each chunk's `CallMeta` with its own entries (`batch_size` = that chunk's items, 5.9, 10.3). `ImageEmbedder` has `embed_image_queries` and `embed_image_documents`, mirroring the text `Embedder` (4.1, 9.2).
 
 ### Changes in v2.8.23
 
@@ -923,7 +927,7 @@ prompts/caption_v1.txt
 benchmark/
   common/
     models.py           # (house) ScoredDoc, RankedResult; plus ImageQuery, Product, CallRecord
-    protocols.py        # (house) Searcher, Reranker, Embedder, RerankClient; plus ImageEmbedder, Captioner
+    protocols.py        # (house) Searcher, Reranker, Embedder, RerankClient; plus ImageEmbedder (embed_image_queries, embed_image_documents), Captioner
     ranking.py          # (house) rerank_local, tie-break rule
     cache.py            # (house) DiskCache, _serve_cached, caching decorators; namespaced schema and modes (5.9)
     logging_setup.py    # (house) unchanged
@@ -1318,7 +1322,7 @@ Extensions:
 - `CachingSearcher` is not needed: FAISS search is local and cheap.
 - The house rerank cache stores one score per (query, document) pair, which assumes a pointwise reranker. Keep it (5.9); section 2 item 8 checks the assumption and defines the fallback. Under the fallback, `CachingRerankClient` must bypass `_serve_cached`'s partial-hit splitting and treat the whole request as one entry.
 - `_serve_cached` must not store failed or refused results (5.9).
-- The decorators take a reader `read_call() -> CallMeta | None` from the inner connector at construction; `CallMeta` (in `cache.py`) holds the raw `usage` and `model_id_returned` of the connector's most recent API call, which the decorator stores in the entry (5.9). Without a reader both are `null`. Each connector (Cohere, VLM) provides this reader.
+- The decorators take a reader `read_call() -> CallMeta | None` from the inner connector at construction; `CallMeta` (in `cache.py`) holds the raw `usage` and `model_id_returned` of the connector's most recent API call, which the decorator stores in the entry (5.9). Without a reader both are `null`. Each connector (Cohere, VLM) provides this reader. Because the reader describes only the most recent API request, a decorator sends the misses in chunks of at most the connector's batch limit (exposed by the connector), one inner call per chunk, and stores each chunk's `CallMeta` with that chunk's entries.
 
 **HTTP** (`_post_json`). Extend it to return a `CallRecord`: number of attempts, the list of failed attempts (`failed_attempts`, schema in 10.4), milliseconds of the successful attempt (timed around sending the request and reading the response only), milliseconds including retries and backoff, and the raw usage block. The house version returns only the parsed JSON and logs retries. Also:
 
