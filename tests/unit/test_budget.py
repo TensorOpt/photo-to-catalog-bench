@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import math
 from dataclasses import replace
@@ -227,12 +228,10 @@ def test_a_rerank_price_in_the_wrong_unit_is_refused(tmp_path: Path) -> None:
         estimate_cost(world.config, prices(world, wrong), (), run_dir, n_queries=1, n_warmup=0)
 
 
-def fake_smoke_run(root: Path, rows: list[dict[str, str]]) -> Path:
-    import csv
-
+def fake_smoke_run(root: Path, rows: list[dict[str, str]], extra: tuple[str, ...] = ()) -> Path:
     run_dir = root / "fake-smoke"
     run_dir.mkdir()
-    columns = ["a_vlm_input_tokens", "a_vlm_output_tokens", "a_embed_tokens", "r_billed", "q_embed_tokens", "a_refused"]
+    columns = ["a_vlm_input_tokens", "a_vlm_output_tokens", "a_embed_tokens", "r_billed", "q_embed_tokens", "a_refused", *extra]
     with (run_dir / "per_query_x.csv").open("w", newline="") as handle:
         writer = csv.DictWriter(handle, columns)
         writer.writeheader()
@@ -256,5 +255,20 @@ def test_a_smoke_run_without_rows_or_file_is_a_config_error(tmp_path: Path) -> N
     with pytest.raises(ConfigError, match="no queries"):
         estimate_cost(world.config, prices(world), (), empty, n_queries=1, n_warmup=0)
     (empty / "per_query_x.csv").unlink()
-    with pytest.raises(ConfigError, match="does not exist"):
+    with pytest.raises(ConfigError, match="no per_query"):
         estimate_cost(world.config, prices(world), (), empty, n_queries=1, n_warmup=0)
+
+
+def test_an_a_large_average_follows_its_own_refusal_not_a_refusal_of_a(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    extra = ("v_a_large_vlm_input_tokens", "v_a_large_vlm_output_tokens", "v_a_large_embed_tokens", "v_a_large_refused")
+    ok = {
+        "a_vlm_input_tokens": "1000", "a_vlm_output_tokens": "10", "a_embed_tokens": "5", "r_billed": "50",
+        "q_embed_tokens": "1000", "a_refused": "false", "v_a_large_vlm_input_tokens": "1000",
+        "v_a_large_vlm_output_tokens": "10", "v_a_large_embed_tokens": "5", "v_a_large_refused": "false",
+    }  # fmt: skip
+    a_refused = {**ok, "a_refused": "true", "a_vlm_output_tokens": "0", "v_a_large_vlm_output_tokens": "30"}
+    run_dir = fake_smoke_run(tmp_path, [ok, a_refused], extra)
+    estimate = estimate_cost(world.config, prices(world), ("a-large",), run_dir, n_queries=1, n_warmup=0)
+    assert math.isclose(estimate.per_query["a-large vlm output"], 20 * 50 / 1e6, abs_tol=ZERO_ABS_TOL)  # both rows
+    assert math.isclose(estimate.per_query["vlm output"], 10 * 15 / 1e6, abs_tol=ZERO_ABS_TOL)  # A's refusal: one row

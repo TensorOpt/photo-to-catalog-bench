@@ -383,10 +383,12 @@ def test_materialising_a_smoke_run_again_gives_the_same_files(tmp_path: Path) ->
 
 def test_a_smoke_run_killed_part_way_and_materialised_is_not_eligible_and_a_complete_resume_is(tmp_path: Path) -> None:
     world = build_run_world(tmp_path, n_smoke=4)
-    world.stubs.act_on(sorted(world.smoke)[2], "kill")
+    order = [row.query_id for row, _ in plan_run(world.config, smoke=True, query_set="mvr", gallery="full").queries]
+    world.stubs.act_on(order[2], "kill")  # two clean queries are logged first: only the count can make it ineligible
     with pytest.raises(Killed):
         world.run(smoke=True)
     run_dir = world.only_run()
+    assert [line["query_id"] for line in progress_of(run_dir)] == order[:2]
     materialize(run_dir)
     assert run_config_of(run_dir)["estimate_eligible"] is False
     world.stubs.plan.clear()

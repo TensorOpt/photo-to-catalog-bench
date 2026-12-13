@@ -39,8 +39,7 @@ def _vlm_ids(config: Config, variants: Sequence[str]) -> list[str]:
     ids = [config.models.vlm.model_id]
     if A_LARGE in variants:
         large = config.variants.a_large.vlm
-        if large is None:
-            raise ConfigError("variants.a-large.model_id is null but the a-large variant is active")
+        assert large is not None, "check_variants refuses a-large without a model before any run"
         ids.append(large.model_id)
     return ids
 
@@ -204,21 +203,16 @@ def _rerank_unit_price(config: Config, prices: Prices, model_id: str) -> float:
     return entry.input / _UNIT_SIZE[entry.unit]
 
 
-def _per_query_name(run_dir: Path) -> str:
-    """The file name of a run's ``per_query_{ts}.csv`` (a name that does not exist when the run has none)."""
-    names = sorted(path.name for path in run_dir.glob("per_query_*.csv"))
-    return names[0] if names else "per_query_missing.csv"
-
-
-def _averages(path: Path, columns: Sequence[str], refused_column: Mapping[str, str | None]) -> dict[str, float]:
+def _averages(run_dir: Path, columns: Sequence[str], refused_column: Mapping[str, str | None]) -> dict[str, float]:
     """The mean of each of ``columns`` over the rows of a smoke run's ``per_query_{ts}.csv`` with the cell filled.
     ``refused_column`` names the ``*_refused`` column that leaves a refused query out of a caption-pipeline column;
     ``None`` (the image pipeline) uses every query (DESIGN.md §9.6)."""
-    try:
-        with path.open(newline="", encoding="utf-8") as handle:
-            rows = list(csv.DictReader(handle))
-    except FileNotFoundError:
-        raise ConfigError(f"{path} does not exist: the smoke run has no per_query file") from None
+    paths = sorted(run_dir.glob("per_query_*.csv"))
+    if not paths:
+        raise ConfigError(f"{run_dir} has no per_query_{{ts}}.csv: the smoke run is not materialised")
+    path = paths[0]
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
     if not rows:
         raise ConfigError(f"{path} holds no queries, so the usage per query is unknown")
     averages: dict[str, float] = {}
@@ -271,7 +265,7 @@ def estimate_cost(
         fast_id = config.variants.a_r_fast.rerank_model_id
         components["a+r-fast rerank"] = ("v_a_r_fast_billed", _rerank_unit_price(config, prices, fast_id))
         refused["v_a_r_fast_billed"] = "a_refused"
-    averages = _averages(smoke_run / _per_query_name(smoke_run), [column for column, _ in components.values()], refused)
+    averages = _averages(smoke_run, [column for column, _ in components.values()], refused)
     per_query = {name: averages[column] * unit_price for name, (column, unit_price) in components.items()}
     per_query_total = sum(per_query.values())
     return CostEstimate(
