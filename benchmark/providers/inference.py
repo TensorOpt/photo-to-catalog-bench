@@ -573,6 +573,7 @@ class HttpClient:
         timeout_s: float,
         headers: Mapping[str, str] | None = None,
         provider: str = "download",
+        range_start: int | None = None,
     ) -> None:
         """Stream ``url`` to ``<dest>.part`` and rename it to ``dest`` once it has ``expected_size`` bytes.
 
@@ -582,7 +583,14 @@ class HttpClient:
         retried (connection evicted, resumed with ``Range``) under the retry policy of DESIGN.md
         §5.6 (429, 5xx, connection errors, timeouts); other 4xx fail at once. Raises
         :class:`ProviderError`; the ``.part`` file stays for the next run to resume.
+
+        With ``range_start`` the file is the ``expected_size`` bytes of the object that begin at that
+        offset (a member of an archive, DESIGN.md §3.1): every request carries
+        ``Range: bytes=<range_start + part size>-<range_start + expected_size - 1>``, and a ``200``
+        (the server ignored the range and would send the whole object) is an ``invalid_response``.
         """
+        if range_start is not None and (range_start < 0 or expected_size <= 0):
+            raise ValueError(f"a ranged download needs range_start >= 0 and expected_size > 0, got {range_start}, {expected_size}")
         target, path = self._split(url)
         part = dest.with_name(dest.name + ".part")
         max_attempts = self._config.max_retries + 1
@@ -597,7 +605,9 @@ class HttpClient:
                 return
             attempt += 1
             request_headers = dict(headers or {})
-            if offset > 0:
+            if range_start is not None:
+                request_headers["Range"] = f"bytes={range_start + offset}-{range_start + expected_size - 1}"
+            elif offset > 0:
                 request_headers["Range"] = f"bytes={offset}-"
             exchange = _Exchange(self._perf)
             status: int | None = None
@@ -632,7 +642,9 @@ class HttpClient:
                 status = None
             if streaming is not None:
                 try:
-                    error_code, detail = self._stream_to_part(streaming, part, offset, status, expected_size)
+                    error_code, detail = self._stream_to_part(
+                        streaming, part, offset, status, expected_size, range_start=range_start
+                    )
                 except BaseException:
                     # A local file error propagates unchanged; the body is unread, so the
                     # connection cannot serve another request.
@@ -660,16 +672,104 @@ class HttpClient:
             logger.warning("%s %s (attempt %d/%d); retrying in %.1fs", provider, error_code, attempt, max_attempts, delay)
             self._sleep(delay)
 
+    def get_bytes(
+        self,
+        url: str,
+        *,
+        timeout_s: float,
+        headers: Mapping[str, str] | None = None,
+        byte_range: tuple[int, int] | None = None,
+        provider: str = "download",
+    ) -> bytes:
+        """GET a small body into memory: a listing page, a tar header, a metadata file.
+
+        Retry policy of DESIGN.md §5.6: a body cut short, a timeout, a connection error, 429 and 5xx are
+        retried with backoff; other 4xx fail at once. With ``byte_range=(first, last)`` (inclusive) the
+        request carries ``Range: bytes=first-last`` and the answer must be a ``206`` whose
+        ``Content-Range`` starts at ``first`` and whose body has exactly ``last - first + 1`` bytes; a
+        ``200`` (range ignored) or anything else is an ``invalid_response``, not retried. Raises
+        :class:`ProviderError`. Use :meth:`download` for anything large: this buffers the whole body.
+        """
+        target, path = self._split(url)
+        request_headers = dict(headers or {})
+        expected_status = 200
+        if byte_range is not None:
+            first, last = byte_range
+            request_headers["Range"] = f"bytes={first}-{last}"
+            expected_status = 206
+        max_attempts = self._config.max_retries + 1
+        for attempt in range(1, max_attempts + 1):
+            exchange = _Exchange(self._perf)
+            status: int | None = None
+            error_code = ""
+            detail = ""
+            retry_after: str | None = None
+            try:
+                response = self._send(exchange, target, "GET", path, request_headers, None, timeout_s)
+                status = response.status
+                if status == expected_status:
+                    body = response.read()  # IncompleteRead (an HTTPException) when the body is cut short
+                    self._finish(target, response)
+                    problem = self._range_problem(response, byte_range, len(body))
+                    if problem is None:
+                        return body
+                    error_code, detail = "invalid_response", problem
+                else:
+                    raw = response.read(_MAX_ERROR_BODY + 1)
+                    detail = raw[:_MAX_ERROR_BODY].decode("utf-8", errors="replace")
+                    if len(raw) > _MAX_ERROR_BODY:
+                        self._evict(target)
+                    else:
+                        self._finish(target, response)
+                    retry_after = response.getheader("Retry-After")
+                    error_code = "invalid_response" if status in (200, 206) else f"http_{status}"
+            except (OSError, http.client.HTTPException) as exc:
+                self._evict(target)
+                error_code, detail = _error_code_of(exc), str(exc) or type(exc).__name__
+                status = None  # no complete response
+            retryable = error_code != "invalid_response" and self._retryable(error_code, status)
+            delay = None
+            if retryable and attempt < max_attempts:
+                delay = self._backoff_or_stop(retry_after, attempt - 1, timeout_s)
+            if delay is None:
+                raise ProviderError(provider, status, url, detail, error_code=error_code)
+            logger.warning("%s %s (attempt %d/%d); retrying in %.1fs", provider, error_code, attempt, max_attempts, delay)
+            self._sleep(delay)
+        raise AssertionError("unreachable: the loop returns or raises on its last attempt")
+
+    @staticmethod
+    def _range_problem(response: http.client.HTTPResponse, byte_range: tuple[int, int] | None, length: int) -> str | None:
+        """Why a ``206`` answer is not the requested range, or ``None`` when it is."""
+        if byte_range is None:
+            return None
+        first, last = byte_range
+        content_range = response.getheader("Content-Range") or ""
+        if not content_range.startswith(f"bytes {first}-{last}/"):
+            return f"206 with Content-Range {content_range!r} for bytes {first}-{last}"
+        if length != last - first + 1:
+            return f"{length} bytes received for bytes {first}-{last}"
+        return None
+
     @staticmethod
     def _stream_to_part(
-        response: http.client.HTTPResponse, part: Path, offset: int, status: int | None, expected_size: int
+        response: http.client.HTTPResponse,
+        part: Path,
+        offset: int,
+        status: int | None,
+        expected_size: int,
+        *,
+        range_start: int | None = None,
     ) -> tuple[str, str]:
         """Write the response body to ``part``; return ``("", "")`` on success, else an error code
-        (``short_stream`` when the stream ended before ``expected_size``) and a detail text."""
+        (``short_stream`` when the stream ended before ``expected_size``) and a detail text.
+        ``range_start`` is the object offset of the file's first byte (a ranged download)."""
+        if range_start is not None and status != 206:
+            return "invalid_response", f"HTTP {status} to a range request: the server ignored the range"
         if status == 206:
+            first = (range_start or 0) + offset
             content_range = response.getheader("Content-Range") or ""
-            if not content_range.startswith(f"bytes {offset}-"):
-                return "invalid_response", f"206 with Content-Range {content_range!r} for offset {offset}"
+            if not content_range.startswith(f"bytes {first}-"):
+                return "invalid_response", f"206 with Content-Range {content_range!r} for offset {first}"
             mode = "ab"
         else:
             mode = "wb"

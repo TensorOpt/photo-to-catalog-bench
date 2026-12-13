@@ -99,6 +99,7 @@ Requires Python 3.11 or later and hatch (`pipx install hatch`, or `pip install -
 - Lint: `hatch run dev:lint .`
 - Type check: `hatch run dev:typecheck`
 - Pipeline: each logical command of `DESIGN.md` section 9.3 (`bench data fetch`, `bench data prepare`, `bench verify ...`, `bench index build`, `bench run`, `bench replay`, `bench analyze`, `bench report`, `bench cache ...`) is a module under `scripts/`, run as `hatch run eval:<script> [args]`. Run order is in section 9.5.
+- Data fetch (`DESIGN.md` section 3.1): `hatch run eval:data-fetch [--config config.yaml] [--allow-large-fetch]`. It downloads several GB from the public bucket into `data/raw/` and needs the owner's go-ahead (see Guardrails); it refuses the `full` gallery at `original` without `--allow-large-fetch`.
 - Cache commands (`DESIGN.md` section 5.9): `hatch run eval:cache-stats`, `hatch run eval:cache-purge --namespace <ns>` (deletes paid-for entries; see Guardrails) and `hatch run eval:cache-verify [--sample N]`. Each takes `--config` (default `config.yaml`) and reads `paths.cache_file`.
 
 API keys come from the environment: `COHERE_API_KEY` (embedding and rerank) and `VLM_API_KEY` (the pinned VLM).
