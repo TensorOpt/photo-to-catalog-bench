@@ -30,11 +30,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
-        setup_logging(log_dir=config.paths.logs_dir, name="data_fetch")
-        run_fetch(config, allow_large_fetch=args.allow_large_fetch)
-    except FileNotFoundError as exc:  # raised by load_config for a missing config.yaml
+    except FileNotFoundError as exc:  # raised by load_config for a missing config.yaml; any other one is a bug
         logger.error("config file not found: %s", exc.filename)
         return 2
+    except ConfigError as exc:
+        logger.error("%s", exc)
+        return 2
+    try:
+        setup_logging(log_dir=config.paths.logs_dir, name="data_fetch")
+        run_fetch(config, allow_large_fetch=args.allow_large_fetch)
     except ConfigError as exc:
         logger.error("%s", exc)
         return 2

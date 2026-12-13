@@ -7,7 +7,7 @@ Fetch writes only below ``data/raw/``, and every bucket key sits at the same rel
 1. the metadata archives (``abo-listings.tar``, ``abo-images-small.tar``), ``abo-mvr.csv.xz``,
    ``images/metadata/images.csv.gz`` (always, whether or not an extracted archive also holds it) and
    (unless the spin set is off) ``spins/metadata/spins.csv.gz`` are downloaded whole and the archives
-   extracted (``<archive>.extracted`` marks a finished extraction);
+   extracted, never over one of those standalone files (``<archive>.extracted`` marks a finished extraction);
 2. :func:`benchmark.datasets.abo.select_candidates_for_fetch` chooses the individual objects;
 3. their listings (per two-character folder for originals, per sequence for spin frames) give the sizes;
 4. renders are read out of ``archives/abo-benchmark-material.tar`` by ``Range`` through the member index
@@ -48,6 +48,7 @@ from benchmark.datasets.layout import (
     IMAGES_METADATA_KEY,
     KIND_ORIGINAL,
     KIND_RENDER,
+    KIND_SPIN_FRAME,
     KINDS,
     LISTINGS_CACHE_DIR,
     MANIFEST_NAME,
@@ -55,6 +56,7 @@ from benchmark.datasets.layout import (
     MVR_KEY,
     RENDER_ARCHIVE_KEY,
     SPINS_METADATA_KEY,
+    STANDALONE_METADATA_KEYS,
     STATUS_ABSENT,
     STATUS_OK,
     raw_path,
@@ -176,12 +178,14 @@ def _safe_destination(name: str, raw_dir: Path, archive: Path) -> Path:
     return raw_dir.joinpath(*pure.parts)
 
 
-def extract_archive(archive: Path, raw_dir: Path) -> None:
+def extract_archive(archive: Path, raw_dir: Path, *, skip: frozenset[str] = frozenset()) -> None:
     """Extract ``archive`` into ``raw_dir`` and write ``<archive>.extracted`` holding the archive's size.
 
     Skipped when the marker names the archive's current size; a missing marker (an interrupted
     extraction) or another size extracts everything again. Only regular files and directories are
-    accepted; an absolute or ``..`` path or any other member type is a :class:`FetchError`.
+    accepted; an absolute or ``..`` path or any other member type is a :class:`FetchError`. A regular
+    file whose path is in ``skip`` is left out (a file downloaded on its own wins over the same path in an
+    archive, DESIGN.md §3.1).
     """
     marker = archive.with_name(archive.name + ".extracted")
     size = archive.stat().st_size
@@ -193,6 +197,8 @@ def extract_archive(archive: Path, raw_dir: Path) -> None:
             destination = _safe_destination(member.name, raw_dir, archive)
             if member.isdir():
                 destination.mkdir(parents=True, exist_ok=True)
+            elif member.isreg() and member.name in skip:
+                logger.info("not extracting %s from %s: the standalone file wins", member.name, archive)
             elif member.isreg():
                 source = tar.extractfile(member)
                 assert source is not None  # a regular file always has data
@@ -304,9 +310,14 @@ def _exact(objects: Iterable[S3Object], key: str) -> S3Object:
 
 def _listing_prefix(obj: SelectedObject) -> str:
     """The prefix whose listing holds this object's size: its folder (a spin sequence) or its
-    two-character folder under ``images/original/``."""
+    two-character folder under ``images/original/``. Renders are sized by the member index, not listed;
+    ``ValueError`` for them and for any other kind."""
     parts = obj.key.split("/")
-    return "/".join(parts[:3] if obj.kind == KIND_ORIGINAL else parts[:-1]) + "/"
+    if obj.kind == KIND_ORIGINAL:
+        return "/".join(parts[:3]) + "/"
+    if obj.kind == KIND_SPIN_FRAME:
+        return "/".join(parts[:-1]) + "/"
+    raise ValueError(f"no bucket listing holds the size of a {obj.kind!r} object ({obj.key})")
 
 
 def _default_factory(config: Config) -> Callable[[int], HttpClient]:
@@ -366,7 +377,7 @@ def _fetch_metadata(config: Config, clients: _Clients, raw: Path, listings_dir: 
     if any(isinstance(result, ProviderError) for result in sizes):
         raise FetchError("could not download the archives and metadata; run fetch again to resume")
     for archive in METADATA_ARCHIVES:
-        extract_archive(raw / archive, raw)
+        extract_archive(raw / archive, raw, skip=STANDALONE_METADATA_KEYS)
 
 
 def _fetch_selection(

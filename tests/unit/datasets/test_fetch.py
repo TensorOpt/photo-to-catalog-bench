@@ -11,8 +11,10 @@ import gzip
 import io
 import json
 import logging
+import re
 import tarfile
 import threading
+import time
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -22,11 +24,12 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import pytest
 
 from benchmark.config import Config, ConfigError
-from benchmark.datasets.abo import select_candidates_for_fetch
+from benchmark.datasets.abo import SelectedObject, select_candidates_for_fetch
 from benchmark.datasets.fetch import (
     MANIFEST_COLUMNS,
     FetchError,
     S3Object,
+    _listing_prefix,
     extract_archive,
     list_objects,
     listing_filename,
@@ -36,11 +39,21 @@ from benchmark.datasets.fetch import (
     run_fetch,
     write_manifest,
 )
-from benchmark.datasets.layout import SPINS_METADATA_KEY
+from benchmark.datasets.layout import (
+    IMAGES_METADATA_KEY,
+    SMALL_IMAGES_ARCHIVE_KEY,
+    SPINS_METADATA_KEY,
+)
 from benchmark.providers.inference import HttpClient
 from tests.unit.datasets.bucket import bucket_handler
 from tests.unit.datasets.test_abo import make_config
-from tests.unit.datasets.world import World, make_tar, spin_id, spin_path
+from tests.unit.datasets.world import (
+    World,
+    make_tar,
+    spin_id,
+    spin_path,
+    zero_padded_rel_path,
+)
 from tests.unit.test_http_client import Harness, Reply, Req, StubServer
 
 LISTING_KEYS = 2_500
@@ -499,3 +512,97 @@ def test_a_spin_id_the_metadata_does_not_list_is_a_fetch_error_not_a_traceback(h
     server = harness.server(bucket_handler(files))
     with pytest.raises(FetchError, match=r"spin_id .* spins\.csv\.gz does not list"):
         run_fetch(fetch_config(tmp_path, server), allow_large_fetch=False, client_factory=lambda _n: harness.client())
+
+
+# --- render names are the CSV's own spelling (DESIGN.md section 3.1) -------------------------------
+
+
+def test_a_zero_padded_render_name_is_found_in_the_member_index_and_fetched(harness: Harness, tmp_path: Path) -> None:
+    padded = World.build(zero_padded_rel_path)  # abo-mvr.csv and the archive both write env "00", view "01", ...
+    server = harness.server(bucket_handler(padded.files))
+    config = fetch_config(tmp_path, server)
+    run_fetch(config, allow_large_fetch=False, client_factory=lambda _n: harness.client())
+    raw = tmp_path / "data" / "raw"
+    renders = {r["product_id"]: r for r in manifest_rows(raw) if r["kind"] == "render"}
+    assert renders["A16@amazon.com"]["status"] == "absent"  # the archive lacks M16, as before
+    chosen = select_candidates_for_fetch(raw, config).renders
+    assert {o.product_id for o in chosen if renders[o.product_id]["status"] == "ok"} == {"A1@amazon.com", "A3@amazon.com", "A5@amazon.com"}
+    with tarfile.open(fileobj=io.BytesIO(padded.files[RENDER_ARCHIVE])) as tar:
+        for obj in chosen:
+            if renders[obj.product_id]["status"] != "ok":
+                continue
+            assert re.fullmatch(r"abo-benchmark-material/M\d+/render/\d\d/render_\d\d\.jpg", obj.key)
+            assert re.fullmatch(r"renders/M\d+/\d\d/render_\d\d\.jpg", obj.dest)
+            member = tar.extractfile(obj.key)
+            assert member is not None and (raw / obj.dest).read_bytes() == member.read()
+            assert renders[obj.product_id]["key"] == obj.key
+            assert (renders[obj.product_id]["env_map"], renders[obj.product_id]["view_id"]) == (str(obj.env_map), str(obj.view_id))
+
+
+# --- standalone metadata wins over archive members (DESIGN.md section 3.1) -------------------------
+
+
+def test_an_archive_member_never_replaces_a_standalone_metadata_file(harness: Harness, world: World, tmp_path: Path) -> None:
+    files = dict(world.files)
+    with tarfile.open(fileobj=io.BytesIO(world.files[SMALL_IMAGES_ARCHIVE_KEY])) as tar:
+        members = [(m.name, tar.extractfile(m).read()) for m in tar.getmembers() if m.isfile()]  # type: ignore[union-attr]
+    other = gzip.compress(b"image_id,height,width,path\nnot,the,standalone,file\n", mtime=0)
+    assert other != world.files[IMAGES_METADATA_KEY]
+    files[SMALL_IMAGES_ARCHIVE_KEY] = make_tar([*members, (IMAGES_METADATA_KEY, other)])
+    server = harness.server(bucket_handler(files))
+    config = fetch_config(tmp_path, server)
+    run_fetch(config, allow_large_fetch=False, client_factory=lambda _n: harness.client())
+    raw = tmp_path / "data" / "raw"
+    assert (raw / IMAGES_METADATA_KEY).read_bytes() == world.files[IMAGES_METADATA_KEY]  # the standalone bytes
+    assert (raw / "archives" / "abo-images-small.tar.extracted").is_file()
+    assert all((raw / key).read_bytes() == blob for key, blob in world.extracted.items())  # the rest was extracted
+    n_requests = len(server.requests)
+    run_fetch(config, allow_large_fetch=False, client_factory=lambda _n: harness.client())
+    assert len(server.requests) == n_requests  # nothing is downloaded again
+    assert (raw / IMAGES_METADATA_KEY).read_bytes() == world.files[IMAGES_METADATA_KEY]
+
+
+def test_extract_archive_skips_the_members_it_is_told_to(tmp_path: Path) -> None:
+    archive = tmp_path / "a.tar"
+    archive.write_bytes(make_tar([("keep/me.txt", b"archive"), ("other.txt", b"o")]))
+    raw = tmp_path / "raw"
+    (raw / "keep").mkdir(parents=True)
+    (raw / "keep" / "me.txt").write_bytes(b"standalone")
+    extract_archive(archive, raw, skip=frozenset({"keep/me.txt"}))
+    assert (raw / "keep" / "me.txt").read_bytes() == b"standalone" and (raw / "other.txt").read_bytes() == b"o"
+
+
+def test_the_listing_prefix_branches_on_every_kind_and_raises_on_any_other() -> None:
+    original = SelectedObject("original", "images/original/ab/abc.jpg", "images/original/ab/abc.jpg", "P", "abc")
+    frame = SelectedObject("spin_frame", "spins/original/5b/5b000000/5b000000_01.jpg", "x", "P", frame_index=1)
+    assert _listing_prefix(original) == "images/original/ab/"
+    assert _listing_prefix(frame) == "spins/original/5b/5b000000/"
+    for kind in ("render", "texture"):  # renders are read from the archive, never listed; the rest is unknown
+        with pytest.raises(ValueError, match=kind):
+            _listing_prefix(SelectedObject(kind, "a/b/c/d", "d", "P"))
+
+
+# --- a failing walk segment ends the fetch promptly ------------------------------------------------
+
+
+def test_a_failing_walk_segment_ends_the_fetch_in_seconds_not_after_the_other_segments(harness: Harness, world: World, tmp_path: Path) -> None:
+    archive_size = len(world.files[RENDER_ARCHIVE])
+    last_segment = archive_size // 4 // 512 * 512 * 3  # where the fourth of four workers starts
+    delay_s = 0.4
+
+    def interceptor(req: Req) -> Reply | None:
+        match = re.fullmatch(r"bytes=(\d+)-\d*", req.headers.get("range", ""))
+        if not req.path.endswith("abo-benchmark-material.tar") or match is None:
+            return None
+        if int(match.group(1)) >= last_segment:
+            return Reply(status=503, body=b"")  # the fourth segment fails at once
+        time.sleep(delay_s)  # every header read of the others is slow: they would need many seconds
+        return None
+
+    server = harness.server(bucket_handler(world.files, interceptor=interceptor))
+    config = fetch_config(tmp_path, server, workers=4)
+    started = time.monotonic()
+    with pytest.raises(FetchError, match="member index"):
+        run_fetch(config, allow_large_fetch=False, client_factory=lambda _n: harness.client(max_retries=0), walk_window=archive_size)
+    elapsed = time.monotonic() - started
+    assert elapsed < 4 * delay_s, f"the fetch took {elapsed:.1f} s: the other segments were not stopped"

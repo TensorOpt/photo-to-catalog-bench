@@ -44,12 +44,17 @@ from tests.unit.datasets.world import (
     World,
     image_path,
     jpeg_bytes,
+    render_rel_path,
     spin_id,
     spin_path,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PREFERENCE = ("en_US",)
+
+
+def ref(group: str, model: str, env: int, view: int) -> RenderRef:
+    return RenderRef(group, model, env, view, render_rel_path(model, env, view))
 
 
 def make_config(tmp_path: Path, *, max_queries: int = 3, oversample: float = 1.5, small: str = "small", full: str = "small") -> Config:
@@ -140,15 +145,34 @@ def test_read_mvr_groups_images_validation_and_renders(raw: Path) -> None:
     assert mvr.image_group == {image: group for image, (group, _split) in IMAGE_GROUPS.items()}
     assert mvr.validation_groups == frozenset({"G2"})  # val-query and val-target rows
     assert mvr.test_groups == frozenset({"G3"})  # test-query and test-target rows; the other groups are train
-    assert mvr.renders[("G1", "M1")] == (RenderRef("G1", "M1", 0, 1), RenderRef("G1", "M1", 0, 2), RenderRef("G1", "M1", 1, 3))
+    assert mvr.renders[("G1", "M1")] == (ref("G1", "M1", 0, 1), ref("G1", "M1", 0, 2), ref("G1", "M1", 1, 3))
     # the path root (train/ or test/) does not follow the split label and plays no part
-    assert mvr.renders[("G3", "M5")] == (RenderRef("G3", "M5", 0, 8), RenderRef("G3", "M5", 2, 7))
+    assert mvr.renders[("G3", "M5")] == (ref("G3", "M5", 0, 8), ref("G3", "M5", 2, 7))
 
 
 def test_render_ref_names_the_archive_member_and_the_raw_path() -> None:
-    ref = RenderRef("G1", "M1", 1, 3)
-    assert ref.member_name == "abo-benchmark-material/M1/render/1/render_3.jpg"
-    assert ref.dest == "renders/M1/1/render_3.jpg"
+    render = ref("G1", "M1", 1, 3)
+    assert render.member_name == "abo-benchmark-material/M1/render/1/render_3.jpg"
+    assert render.dest == "renders/M1/1/render_3.jpg"
+
+
+def test_a_zero_padded_render_path_keeps_its_spelling_and_its_integers_only_sort(tmp_path: Path) -> None:
+    import lzma
+
+    rows = ["split_set,class_id,group_id,image_id,image_type,path,meta"]
+    for path in ("train/M1/render/00/render_10.jpg", "train/M1/render/00/render_05.jpg", "test/M1/render/01/render_02.jpg"):
+        rows.append(f"train,1,G1,x,render,{path},m")
+    rows.append("train,1,G1,x,render,train/M1/render/00/render_5.jpg,m")  # a second spelling of view 5: the smaller string wins
+    mvr_path = tmp_path / "abo-mvr.csv.xz"
+    mvr_path.write_bytes(lzma.compress(("\n".join(rows) + "\n").encode()))
+    refs = read_mvr(mvr_path).renders[("G1", "M1")]
+    assert [(r.env_map, r.view_id) for r in refs] == [(0, 5), (0, 10), (1, 2)]  # sorted by the integers
+    assert [r.member_name for r in refs] == [
+        "abo-benchmark-material/M1/render/00/render_05.jpg",
+        "abo-benchmark-material/M1/render/00/render_10.jpg",
+        "abo-benchmark-material/M1/render/01/render_02.jpg",
+    ]  # as written; the root (train/ or test/) is dropped
+    assert refs[0].dest == "renders/M1/00/render_05.jpg"
 
 
 def test_read_mvr_rejects_an_unknown_split_label(tmp_path: Path) -> None:
@@ -251,7 +275,7 @@ def test_a_listing_spanning_two_mvr_groups_is_not_assignable() -> None:
 
 
 def test_pick_render_is_seeded_from_the_product_and_independent_of_input_order() -> None:
-    renders = [RenderRef("G", "M", env, view) for env in (0, 1, 2) for view in (3, 10, 20)]
+    renders = [ref("G", "M", env, view) for env in (0, 1, 2) for view in (3, 10, 20)]
     shuffled = renders[:]
     random.Random(1).shuffle(shuffled)
     for product in ("P1@d", "P2@d", "P3@d"):
@@ -263,7 +287,7 @@ def test_pick_render_is_seeded_from_the_product_and_independent_of_input_order()
 
 
 def test_pick_render_sorts_numerically_not_as_text() -> None:
-    renders = [RenderRef("G", "M", 0, 9), RenderRef("G", "M", 0, 10)]
+    renders = [ref("G", "M", 0, 9), ref("G", "M", 0, 10)]
     picks = {pick_render(seed, "P", renders).view_id for seed in range(30)}
     assert picks == {9, 10}
     only = pick_render(1, "P", [renders[1]])
@@ -279,7 +303,7 @@ def test_spin_group_order_is_a_seeded_permutation_independent_of_input_order() -
 
 
 def test_listing_renders_are_those_of_the_single_group_of_the_listings_own_images() -> None:
-    refs_g1, refs_g2 = (RenderRef("G1", "M", 0, 1),), (RenderRef("G2", "M", 0, 2),)
+    refs_g1, refs_g2 = (ref("G1", "M", 0, 1),), (ref("G2", "M", 0, 2),)
     mvr = MvrData(
         {"a": "G1", "b": "G2"}, frozenset(), frozenset(), {("G1", "M"): refs_g1, ("G2", "M"): refs_g2, ("G1", "N"): refs_g1}
     )
@@ -341,7 +365,7 @@ def test_renders_are_picked_only_for_candidate_listings_with_a_group_and_a_model
     # A16's image is fine and its model has a render row (the archive lacks it, which is fetch's business)
     assert products == {"A1@amazon.com", "A3@amazon.com", "A5@amazon.com", "A16@amazon.com"}
     first = next(o for o in selection.renders if o.product_id == "A1@amazon.com")
-    expected = pick_render(config.seed, "A1@amazon.com", [RenderRef("G1", "M1", e, v) for e, v in ((0, 1), (0, 2), (1, 3))])
+    expected = pick_render(config.seed, "A1@amazon.com", [ref("G1", "M1", e, v) for e, v in ((0, 1), (0, 2), (1, 3))])
     assert (first.env_map, first.view_id) == (expected.env_map, expected.view_id)
     assert first.key == f"abo-benchmark-material/M1/render/{expected.env_map}/render_{expected.view_id}.jpg"
     assert first.dest == f"renders/M1/{expected.env_map}/render_{expected.view_id}.jpg"

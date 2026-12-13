@@ -22,6 +22,7 @@ import io
 import json
 import lzma
 import tarfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,11 +39,22 @@ from benchmark.datasets.layout import (
     SMALL_IMAGES_ARCHIVE_KEY,
     SPINS_METADATA_KEY,
     original_key,
-    render_member_name,
     spin_frame_key,
 )
 
 SPIN_FRAMES = 72
+
+#: ``render_rel(model, env, view)``: how ``abo-mvr.csv`` spells the path of a render below its ``train/`` or ``test/`` root.
+RenderRel = Callable[[str, int, int], str]
+
+
+def render_rel_path(model: str, env: int, view: int) -> str:
+    return f"{model}/render/{env}/render_{view}.jpg"
+
+
+def zero_padded_rel_path(model: str, env: int, view: int) -> str:
+    """The same render with zero-padded numbers, as the real file may write them."""
+    return f"{model}/render/{env:02d}/render_{view:02d}.jpg"
 
 
 def jpeg_bytes(width: int = 64, height: int = 48, shade: int = 128) -> bytes:
@@ -155,13 +167,13 @@ SMALL_IMAGE_IDS = tuple(sorted({i for listing in LISTINGS for i in listing.image
 INVALID_SMALL = {"i_c1": jpeg_bytes(16, 16), "i_g1": b"not a jpeg"}
 
 
-def mvr_csv() -> bytes:
+def mvr_csv(render_rel: RenderRel = render_rel_path) -> bytes:
     lines = ["split_set,class_id,group_id,image_id,image_type,path,meta"]
     for image_id, (group, split) in sorted(IMAGE_GROUPS.items()):
         lines.append(f"{split},0,{group},{image_id},image,{image_path(image_id)},X:main")
     for group, split, model, env, view in RENDER_ROWS:
         root = "test" if env == 2 else "train"  # the root does not follow the split label
-        path = f"{root}/{model}/render/{env}/render_{view}.jpg"
+        path = f"{root}/{render_rel(model, env, view)}"
         lines.append(f"{split},1,{group},{model}:env{env}-view{view},render,{path},azimuth:1+elevation:0")
     return lzma.compress(("\n".join(lines) + "\n").encode())
 
@@ -187,7 +199,7 @@ def listings_gz(listings: tuple[WorldListing, ...] = LISTINGS, n_files: int = 2)
     return files
 
 
-def render_members() -> list[tuple[str, bytes | None]]:
+def render_members(render_rel: RenderRel = render_rel_path) -> list[tuple[str, bytes | None]]:
     """The render archive: license, junk kinds around the renders; M16's render is not in it."""
     members: list[tuple[str, bytes | None]] = [
         ("LICENSE-CC-BY-4.0.txt", b"license text"),
@@ -202,7 +214,7 @@ def render_members() -> list[tuple[str, bytes | None]]:
         ]
         for group, _split, row_model, env, view in RENDER_ROWS:
             if row_model == model:
-                members.append((render_member_name(model, env, view), render_bytes(model, env, view)))
+                members.append((f"{RENDER_MEMBER_ROOT}/{render_rel(model, env, view)}", render_bytes(model, env, view)))
         members.append((f"{RENDER_MEMBER_ROOT}/{model}/normal/normal_0.png", b"n" * 1300))
     return members
 
@@ -221,15 +233,15 @@ class World:
     extracted: dict[str, bytes] = field(default_factory=dict)  # what the two metadata archives hold
 
     @staticmethod
-    def build() -> World:
+    def build(render_rel: RenderRel = render_rel_path) -> World:
         world = World()
         files = world.files
         listing_files = listings_gz()
         small = {f"{SMALL_IMAGE_ROOT}/{image_path(i)}": INVALID_SMALL.get(i, jpeg_bytes()) for i in SMALL_IMAGE_IDS}
         files[LISTINGS_ARCHIVE_KEY] = make_tar([(k, v) for k, v in sorted(listing_files.items())])
         files[SMALL_IMAGES_ARCHIVE_KEY] = make_tar([(k, v) for k, v in sorted(small.items())])
-        files[RENDER_ARCHIVE_KEY] = make_tar(render_members())
-        files[MVR_KEY] = mvr_csv()
+        files[RENDER_ARCHIVE_KEY] = make_tar(render_members(render_rel))
+        files[MVR_KEY] = mvr_csv(render_rel)
         files[IMAGES_METADATA_KEY] = images_csv()
         files[SPINS_METADATA_KEY] = spins_csv()
         for i in SMALL_IMAGE_IDS:

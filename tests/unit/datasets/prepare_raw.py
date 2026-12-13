@@ -40,6 +40,7 @@ from benchmark.datasets.layout import (
     render_member_name,
     spin_frame_key,
 )
+from tests.unit.datasets.world import render_rel_path
 
 ORIENTATION = 274
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -204,9 +205,10 @@ class Raw:
                 "kind": KIND_ORIGINAL, "key": key, "image_id": image_id, "listed_size": size, "status": status,
             }  # fmt: skip
         for (model, env, view), data in self.renders.items():
-            key = render_member_name(model, env, view)
+            rel = render_rel_path(model, env, view)
+            key = render_member_name(rel)
             if data is not None:
-                path = raw / render_dest(model, env, view)
+                path = raw / render_dest(rel)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
             manifest[key] = dict.fromkeys(MANIFEST_COLUMNS, "") | {

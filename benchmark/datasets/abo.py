@@ -58,7 +58,7 @@ SPIN_PRODUCT_ORDER_PURPOSE = "spin_product_order"
 SPIN_FRAME_ORDER_PURPOSE = "spin_frame_order"
 #: Frames of a spin sequence are 5 degrees apart per azimuth index (DESIGN.md §3.4).
 DEGREES_PER_AZIMUTH_STEP = 5
-_RENDER_PATH = re.compile(r"(?:train|test)/(?P<model>[^/]+)/render/(?P<env>\d+)/render_(?P<view>\d+)\.jpg")
+_RENDER_PATH = re.compile(r"(?:train|test)/(?P<rel>(?P<model>[^/]+)/render/(?P<env>\d+)/render_(?P<view>\d+)\.jpg)")
 _BARE_ENGLISH = "en"
 _TRAILING_PERIODS = re.compile(r"[.\s]+$")
 #: Reasons a listing is not in the gallery (``exclusions.csv``, DESIGN.md §3.2, §3.7), in the order they are tested.
@@ -97,18 +97,21 @@ class RenderRef:
 
     group_id: str
     model_id: str
-    env_map: int
-    view_id: int
+    env_map: int  # for sorting and the seeded pick only
+    view_id: int  # for sorting and the seeded pick only
+    #: The path in ``abo-mvr.csv`` below its ``train/`` or ``test/`` root, as written there: the member name and
+    #: the destination come from this string, never from the integers (DESIGN.md §3.1).
+    rel_path: str
 
     @property
     def member_name(self) -> str:
         """The member of ``archives/abo-benchmark-material.tar`` (DESIGN.md §3.1)."""
-        return render_member_name(self.model_id, self.env_map, self.view_id)
+        return render_member_name(self.rel_path)
 
     @property
     def dest(self) -> str:
         """Where the render goes below ``data/raw/``."""
-        return render_dest(self.model_id, self.env_map, self.view_id)
+        return render_dest(self.rel_path)
 
 
 @dataclass(frozen=True)
@@ -278,7 +281,7 @@ def read_mvr(path: Path) -> MvrData:
     image_group: dict[str, str] = {}
     validation: set[str] = set()
     test: set[str] = set()
-    renders: dict[tuple[str, str], set[tuple[int, int]]] = {}
+    renders: dict[tuple[str, str], dict[tuple[int, int], str]] = {}  # (env, view) -> the path as written
     with lzma.open(path, "rt", encoding="utf-8", newline="") as handle:
         for row in csv.DictReader(handle):
             split, group, kind = row["split_set"], row["group_id"], row["image_type"]
@@ -295,7 +298,9 @@ def read_mvr(path: Path) -> MvrData:
                 match = _RENDER_PATH.fullmatch(row["path"])
                 if match is None:
                     raise AboDataError(f"unexpected render path {row['path']!r} in {path.name}")
-                renders.setdefault((group, match["model"]), set()).add((int(match["env"]), int(match["view"])))
+                views = renders.setdefault((group, match["model"]), {})
+                numbers = (int(match["env"]), int(match["view"]))
+                views[numbers] = min(views.get(numbers, match["rel"]), match["rel"])  # two spellings of one view: row order must not matter
             else:
                 raise AboDataError(f"unknown image_type {kind!r} in {path.name}")
     return MvrData(
@@ -303,7 +308,7 @@ def read_mvr(path: Path) -> MvrData:
         validation_groups=frozenset(validation),
         test_groups=frozenset(test),
         renders={
-            (group, model): tuple(RenderRef(group, model, env, view) for env, view in sorted(views))
+            (group, model): tuple(RenderRef(group, model, env, view, views[env, view]) for env, view in sorted(views))
             for (group, model), views in renders.items()
         },
     )

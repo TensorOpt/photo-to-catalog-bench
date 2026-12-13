@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
+from benchmark import io_csv
 from benchmark.config import Config, ReservedGroups
 from benchmark.datasets import prepare
 from benchmark.datasets.abo import mvr_listing_order, select_candidates_for_fetch
@@ -336,8 +337,41 @@ def test_prepare_meta_is_deleted_before_anything_is_written_and_written_last(tmp
     monkeypatch.setattr(prepare, "_write_image", spying)
     run_prepare(config)
     assert seen and not any(seen) and meta.exists()
-    newest = max((p for p in prepared_dir(config).rglob("*") if p.is_file()), key=lambda p: p.stat().st_mtime_ns)
-    assert newest == meta
+
+
+def test_prepare_meta_is_the_last_file_written_by_write_order_not_by_mtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = make_config(tmp_path)
+    run(build(tmp_path, train=3), config)  # a first run, so the second has stale files to replace
+    written: list[str] = []
+    original = io_csv.write_bytes_atomic
+
+    def spying(output_dir: str | Path, filename: str, data: bytes) -> Path:
+        written.append(filename)
+        return original(output_dir, filename, data)
+
+    # prepare's image writer imports the name, the CSV and JSON writers of io_csv look it up: patch both
+    monkeypatch.setattr(prepare, "write_bytes_atomic", spying)
+    monkeypatch.setattr(io_csv, "write_bytes_atomic", spying)
+    run_prepare(config)
+    assert len(written) > 5 and any(name.endswith(".jpg") for name in written)
+    assert written[-1] == "prepare_meta.json" and written.count("prepare_meta.json") == 1
+
+
+@pytest.mark.parametrize("failure", ["missing raw input", "too few groups"])
+def test_a_stale_prepare_meta_is_removed_when_prepare_fails_on_an_early_path(tmp_path: Path, failure: str) -> None:
+    config = make_config(tmp_path)
+    run(build(tmp_path, train=3), config)
+    meta = prepared_dir(config) / "prepare_meta.json"
+    assert meta.exists()  # from the first, successful run
+    if failure == "missing raw input":
+        (tmp_path / "data" / "raw" / "benchmarks" / "abo-mvr.csv.xz").unlink()
+        expected = "abo-mvr.csv.xz"
+    else:
+        config = make_config(tmp_path, min_usable_groups=10)  # three usable groups are too few
+        expected = "min_usable_groups"
+    with pytest.raises(PrepareError, match=expected):
+        run_prepare(config)
+    assert not meta.exists()
 
 
 # --- query images ------------------------------------------------------------------------------

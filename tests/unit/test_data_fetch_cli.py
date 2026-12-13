@@ -48,6 +48,25 @@ def test_main_reports_an_unreadable_config(tmp_path: Path) -> None:
     assert data_fetch.main(["--config", str(tmp_path / "missing.yaml")]) == 2
 
 
+def test_main_says_config_file_not_found_only_for_the_config_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    missing = tmp_path / "missing.yaml"
+    with caplog.at_level("ERROR"):
+        assert data_fetch.main(["--config", str(missing)]) == 2
+    assert f"config file not found: {missing}" in caplog.text
+    caplog.clear()
+
+    def failing_logging(**_kwargs: Any) -> None:
+        raise FileNotFoundError(2, "No such file or directory", "logs/elsewhere")
+
+    monkeypatch.setattr(data_fetch, "setup_logging", failing_logging)
+    monkeypatch.setattr(data_fetch, "run_fetch", lambda config, *, allow_large_fetch: None)
+    with caplog.at_level("ERROR"), pytest.raises(FileNotFoundError, match="elsewhere"):
+        data_fetch.main(["--config", str(ROOT / "config.yaml")])  # not a missing config: it is not reported as one
+    assert "config file not found" not in caplog.text
+
+
 def test_main_logs_to_data_fetch_in_the_configured_logs_dir(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict[str, Any]] = []
     monkeypatch.setattr(data_fetch, "setup_logging", lambda **kwargs: calls.append(kwargs))

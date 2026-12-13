@@ -31,6 +31,9 @@ RENDER_ARCHIVE_KEY = "archives/abo-benchmark-material.tar"
 MVR_KEY = "benchmarks/abo-mvr.csv.xz"
 IMAGES_METADATA_KEY = "images/metadata/images.csv.gz"
 SPINS_METADATA_KEY = "spins/metadata/spins.csv.gz"
+#: Metadata fetch downloads whole as separate objects; an archive member with one of these paths never replaces it
+#: (DESIGN.md §3.1).
+STANDALONE_METADATA_KEYS = frozenset({MVR_KEY, IMAGES_METADATA_KEY, SPINS_METADATA_KEY})
 #: Where the listings archive extracts to (``listings_*.json.gz``).
 LISTINGS_DIR = "listings/metadata"
 
@@ -64,11 +67,16 @@ def spin_frame_key(path: str) -> str:
     return f"{SPIN_FRAME_ROOT}/{path}"
 
 
-def render_member_name(model_id: str, env_map: int, view_id: int) -> str:
-    """The member of the render archive that holds a render."""
-    return f"{RENDER_MEMBER_ROOT}/{model_id}/render/{env_map}/render_{view_id}.jpg"
+def render_member_name(rel_path: str) -> str:
+    """The member of the render archive that holds a render, from the render's ``abo-mvr.csv`` path below its
+    ``train/`` or ``test/`` root (``<3dmodel_id>/render/<env>/render_<n>.jpg``), spelled as the file spells it
+    (zero-padded numbers stay as written; DESIGN.md §3.1)."""
+    return f"{RENDER_MEMBER_ROOT}/{rel_path}"
 
 
-def render_dest(model_id: str, env_map: int, view_id: int) -> str:
-    """Where a fetched render goes below ``data/raw/``."""
-    return f"{RENDER_ROOT}/{model_id}/{env_map}/render_{view_id}.jpg"
+def render_dest(rel_path: str) -> str:
+    """Where a fetched render goes below ``data/raw/``: ``renders/<3dmodel_id>/<env>/render_<n>.jpg``, the numbers
+    as written in ``rel_path`` (see :func:`render_member_name`)."""
+    model_id, render_dir, env, file_name = rel_path.split("/")
+    assert render_dir == "render", rel_path  # the path was matched against the MVR render pattern
+    return f"{RENDER_ROOT}/{model_id}/{env}/{file_name}"

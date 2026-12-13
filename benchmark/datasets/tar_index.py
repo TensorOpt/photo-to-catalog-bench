@@ -27,8 +27,9 @@ import itertools
 import json
 import os
 import shutil
+import threading
 from collections.abc import Callable, Iterator
-from concurrent.futures import Executor, ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, Executor, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,6 +52,10 @@ _CHECKSUM_START, _CHECKSUM_END, _TYPEFLAG = 148, 156, 156
 
 class TarIndexError(RuntimeError):
     """The archive does not look the way DESIGN.md §3.1 says; never merged silently."""
+
+
+class _WalkStopped(Exception):
+    """A worker saw the stop event: another segment failed and its error is the one to report."""
 
 
 @dataclass(frozen=True)
@@ -165,14 +170,22 @@ def _load_progress(path: Path) -> _Progress:
 
 
 def walk_segment(
-    read_range: ReadRange, progress: Path, *, start: int, bound: int, archive_size: int, is_last: bool
+    read_range: ReadRange,
+    progress: Path,
+    *,
+    start: int,
+    bound: int,
+    archive_size: int,
+    is_last: bool,
+    stop: threading.Event | None = None,
 ) -> int:
     """Walk the headers from ``start`` to the first header at or past ``bound``; return that offset.
 
     Appends one JSON line per regular-file member (``name``, ``data_offset``, ``size``) to ``progress``,
     after a ``start`` line and before a closing ``end`` line; a progress file with an ``end`` line
     returns at once, one without resumes after its last member. The last segment ends at the two zero
-    blocks of the end-of-archive marker or at ``archive_size``.
+    blocks of the end-of-archive marker or at ``archive_size``. ``stop`` is checked before every header read;
+    when it is set the walk raises :class:`_WalkStopped` (the progress so far stays, so a later run resumes).
     """
     state = _load_progress(progress)
     if state.end is not None:
@@ -183,6 +196,8 @@ def walk_segment(
             out.flush()
         offset = start if state.next_offset is None else state.next_offset
         while offset < (archive_size if is_last else bound):
+            if stop is not None and stop.is_set():
+                raise _WalkStopped
             block = read_range(offset, offset + BLOCK - 1)
             if len(block) != BLOCK:
                 raise TarIndexError(f"short header read at offset {offset}: {len(block)} bytes")
@@ -225,15 +240,18 @@ def _walk_worker(
     archive_size: int,
     progress: Path,
     window: int,
+    stop: threading.Event,
 ) -> int:
     """One worker: resynchronise (segment 0 starts at 0) and walk its segment; return the exit offset."""
     read_range = make_reader()
     start = _segment_start(progress)
     if start is None:
+        if stop.is_set():
+            raise _WalkStopped
         start = 0 if segment == 0 else resync(read_range, bounds[segment], archive_size, window=window)
     return walk_segment(
         read_range, progress, start=start, bound=bounds[segment + 1], archive_size=archive_size,
-        is_last=segment == len(bounds) - 2,
+        is_last=segment == len(bounds) - 2, stop=stop,
     )  # fmt: skip
 
 
@@ -291,11 +309,20 @@ def build_member_index(
     bounds = segment_bounds(archive_size, n_workers)
     progress = [_progress_path(progress_dir, index_path, archive_size, n_workers, k) for k in range(n_workers)]
     pool = executor or ThreadPoolExecutor(max_workers=n_workers)
+    stop = threading.Event()
     try:
         futures = [
-            pool.submit(_walk_worker, make_reader, k, bounds, archive_size, progress[k], window) for k in range(n_workers)
+            pool.submit(_walk_worker, make_reader, k, bounds, archive_size, progress[k], window, stop) for k in range(n_workers)
         ]
-        ends = [future.result() for future in futures]  # the first failure propagates
+        try:
+            wait(futures, return_when=FIRST_EXCEPTION)
+        finally:  # the first failure (or an interrupt) stops the other workers between two header reads
+            stop.set()
+            wait(futures)
+        errors = [error for future in futures if (error := future.exception()) is not None and not isinstance(error, _WalkStopped)]
+        if errors:
+            raise errors[0]
+        ends = [future.result() for future in futures]
     finally:
         if executor is None:
             pool.shutdown()
@@ -304,7 +331,11 @@ def build_member_index(
         if ends[k] != starts[k + 1]:
             raise TarIndexError(
                 f"segment {k} ends at header offset {ends[k]} but segment {k + 1} resynchronised at "
-                f"{starts[k + 1]}: they do not meet (a false header inside file data?)"
+                f"{starts[k + 1]}: they do not meet (a false header inside file data, or stale progress). Delete "
+                f"the progress files {progress[k].name} and {progress[k + 1].name} in {progress_dir} to walk those "
+                "segments again; if they still do not meet, the resynchronisation point is a false header for this "
+                "worker count, so change http.fetch_workers. Keep http.fetch_workers unchanged to resume an "
+                "interrupted walk: the progress files are named after it"
             )
     # Streamed line by line (the index is never held whole), so it is not a whole-bytes write for
     # ``io_csv.write_bytes_atomic``; like the resumable downloads it keeps its own ``.part`` then rename

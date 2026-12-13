@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import json
 import tarfile
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -182,6 +184,48 @@ def test_a_false_header_inside_file_data_is_an_error(tmp_path: Path) -> None:
             lambda: reader_of(blob), len(blob), n_workers=2, progress_dir=tmp_path, index_path=tmp_path / "m.jsonl",
             window=len(blob),
         )  # fmt: skip
+    assert not (tmp_path / "m.jsonl").exists()
+
+
+def test_a_mismatch_names_the_progress_files_to_delete_and_the_setting_to_keep(tmp_path: Path) -> None:
+    forged = make_tar([(f"{RENDER_MEMBER_ROOT}/forged/render_1.jpg", b"y" * 100)])[:BLOCK]
+    decoy = (forged + b"\0" * BLOCK) * 40
+    blob = make_tar([(f"{RENDER_MEMBER_ROOT}/a.bin", b"a" * 2000), (f"{RENDER_MEMBER_ROOT}/decoy.bin", decoy),
+                     (f"{RENDER_MEMBER_ROOT}/z.bin", b"z" * 2000)])  # fmt: skip
+    with pytest.raises(TarIndexError, match="do not meet") as caught:
+        build_member_index(
+            lambda: reader_of(blob), len(blob), n_workers=2, progress_dir=tmp_path, index_path=tmp_path / "m.jsonl",
+            window=len(blob),
+        )  # fmt: skip
+    progress = sorted(path.name for path in tmp_path.glob("*.walk-*.jsonl"))
+    assert len(progress) == 2 and all(name in str(caught.value) for name in progress)
+    assert "delete" in str(caught.value).lower() and "fetch_workers" in str(caught.value)
+
+
+def test_a_failing_segment_stops_the_other_workers_between_header_reads(tmp_path: Path) -> None:
+    blob = make_tar([(f"{RENDER_MEMBER_ROOT}/m{n}.bin", b"x" * 600) for n in range(300)])
+    bounds = segment_bounds(len(blob), 3)
+    reads = {"slow": 0}
+    lock = threading.Lock()
+
+    def make_reader():  # type: ignore[no-untyped-def]
+        def read_range(first: int, last: int) -> bytes:
+            if first >= bounds[2]:
+                raise RuntimeError("boom")  # segment 2 fails on its first read
+            time.sleep(0.03)  # segments 0 and 1 need over 100 header reads each: about 4 s
+            with lock:
+                reads["slow"] += 1
+            return blob[first : last + 1]
+
+        return read_range
+
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="boom"):
+        build_member_index(make_reader, len(blob), n_workers=3, progress_dir=tmp_path, index_path=tmp_path / "m.jsonl", window=len(blob))
+    assert time.monotonic() - started < 1.5
+    settled = reads["slow"]
+    time.sleep(0.2)
+    assert reads["slow"] == settled  # no worker is still walking after the error surfaced
     assert not (tmp_path / "m.jsonl").exists()
 
 
