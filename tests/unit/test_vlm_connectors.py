@@ -373,10 +373,16 @@ def test_anthropic_extra_params_nest_beside_the_connector_keys(prompt_file: Path
     assert http.sent[0].payload["thinking"] == {"type": "disabled"}
 
 
-def test_image_detail_goes_in_only_through_extra_params(prompt_file: Path) -> None:
+def test_image_detail_is_never_sent(prompt_file: Path) -> None:
     plain, http_plain = make("openai", prompt_file)
     plain.caption(IMAGE)
-    assert "detail" not in str(http_plain.sent[0].payload)
+    assert "detail" not in json.dumps(http_plain.sent[0].payload)
+
+
+def test_extra_params_cannot_reach_into_the_message_list(prompt_file: Path) -> None:
+    # extra_params merges only into objects; a list the connector sets is a conflict.
+    with pytest.raises(ConfigError, match="messages"):
+        make("openai", prompt_file, extra_params={"messages": [{"content": [{"image_url": {"detail": "low"}}]}]})
 
 
 @pytest.mark.parametrize(
@@ -484,7 +490,8 @@ def test_a_gemini_prompt_level_block_without_candidates_is_a_refusal(prompt_file
     assert caption.refused
     assert caption.text == ""
     assert not caption.truncated
-    assert caption.stop_reason is not None and "PROHIBITED_CONTENT" in caption.stop_reason
+    assert caption.stop_reason == "PROHIBITED_CONTENT"
+    assert caption.refusal_source == "promptFeedback.blockReason"
     assert caption.input_tokens == 280
     assert caption.output_tokens is None
 
@@ -504,6 +511,7 @@ def test_provider_refusal_signals_set_refused(provider: str, stop: str, prompt_f
     assert caption.refused
     assert not caption.truncated
     assert caption.stop_reason == stop
+    assert caption.refusal_source is None  # the stop reason itself is the signal
 
 
 @pytest.mark.parametrize(("provider", "stop"), REFUSAL_STOPS)
@@ -516,7 +524,8 @@ def test_openai_message_refusal_field_is_a_refusal(prompt_file: Path) -> None:
     captioner, _ = make("openai", prompt_file, openai_reply(None, refusal="I can't help with that."))
     caption = captioner.caption(IMAGE)
     assert caption.refused
-    assert caption.stop_reason is not None and "refusal" in caption.stop_reason
+    assert caption.stop_reason == "stop"
+    assert caption.refusal_source == "message.refusal"
 
 
 def test_openai_refusal_field_is_truthiness_checked(prompt_file: Path) -> None:
@@ -543,6 +552,7 @@ def test_a_token_limit_stop_with_text_is_truncated_and_not_refused(provider: str
     assert not caption.refused
     assert caption.text == "A red chair with"
     assert caption.stop_reason == LENGTH_STOP[provider]
+    assert caption.refusal_source is None
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
@@ -780,6 +790,12 @@ def test_a_hit_is_served_without_a_call(provider: str, prompt_file: Path, cache:
     assert len(http.sent) == 1
     assert (again.text, again.truncated, again.refused) == (first.text, first.truncated, first.refused)
     assert again.record is None  # served locally: no call, no timing
+    assert (again.input_tokens, again.output_tokens, again.image_tokens) == (
+        first.input_tokens,
+        first.output_tokens,
+        first.image_tokens,
+    )
+    assert first.input_tokens is not None
     assert isinstance(cached, Captioner)
     assert cached.id == MODEL_ID
 
@@ -799,7 +815,14 @@ def test_the_entry_holds_usage_model_id_and_the_caption(prompt_file: Path, cache
     assert stats.entries == 1
     ((namespace, key),) = cache.all_keys()
     entry = cache.get_many(namespace, [key])[key]
-    assert entry["response"]["text"] == CAPTION
+    assert entry["response"] == {
+        "text": CAPTION,
+        "truncated": False,
+        "stop_reason": "stop",
+        "input_tokens": 1200,
+        "output_tokens": 40,
+        "image_tokens": 1100,
+    }
     assert entry["model_id_returned"] == "gpt-returned-2026"
     assert entry["batch"]["batch_size"] == 1
     assert entry["batch"]["usage"]["completion_tokens"] == 40
@@ -952,3 +975,17 @@ def test_caption_dataclass_is_frozen() -> None:
     caption = Caption("x", False, False, "stop")
     with pytest.raises(AttributeError):
         caption.text = "y"  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("candidate", [
+    {"content": None, "finishReason": "SAFETY"},
+    {"content": {"role": "model", "parts": None}, "finishReason": "SAFETY"},
+])
+def test_gemini_null_content_or_parts_read_as_empty_defaults(candidate: dict[str, Any], prompt_file: Path) -> None:
+    safety, _ = make("gemini", prompt_file, gemini_reply(candidate=candidate))
+    assert safety.caption(IMAGE).refused
+    limit = {**candidate, "finishReason": "MAX_TOKENS"}
+    capped, _ = make("gemini", prompt_file, gemini_reply(candidate=limit))
+    with pytest.raises(ProviderError) as info:
+        capped.caption(IMAGE)
+    assert info.value.error_code == "empty_output"

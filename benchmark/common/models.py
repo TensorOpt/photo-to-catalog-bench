@@ -97,7 +97,9 @@ class Caption:
     provider refusal or safety signal); ``text`` then holds whatever text came back, possibly
     empty, and is never sent to embedding. ``truncated`` is a stop at the token limit with
     visible text (``a_caption_truncated``). ``stop_reason`` is the raw provider reason for
-    ``calls_{ts}.jsonl``. The token fields come from the usage object and follow DESIGN.md §5.2
+    ``calls_{ts}.jsonl`` (the provider's value only, never composed). ``refusal_source`` names where a
+    refusal came from when it is not the stop reason itself (``message.refusal``,
+    ``promptFeedback.blockReason``), else ``None``. The token fields come from the usage object and follow DESIGN.md §5.2
     (``None`` when the provider reports none). ``record`` is the HTTP-level result of the call,
     ``None`` when the caption was served from the cache.
     """
@@ -110,3 +112,4 @@ class Caption:
     output_tokens: int | None = None
     image_tokens: int | None = None
     record: CallRecord | None = None
+    refusal_source: str | None = None

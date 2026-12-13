@@ -1073,6 +1073,9 @@ _ANTHROPIC_PATH = "/v1/messages"
 _GEMINI_PATH = "/v1beta/models/{model_id}:generateContent"
 #: ``anthropic-version`` header (DESIGN.md §10.3).
 _ANTHROPIC_VERSION = "2023-06-01"
+#: Where a refusal came from when the stop reason is not the signal (``Caption.refusal_source``).
+_OPENAI_REFUSAL_SOURCE = "message.refusal"
+_GEMINI_BLOCK_SOURCE = "promptFeedback.blockReason"
 #: unconfirmed until DESIGN.md §2 item 9: prepared images are JPEG (DESIGN.md §3.6) and every
 #: provider accepts it as base64 input.
 _VLM_IMAGE_MEDIA_TYPE = "image/jpeg"
@@ -1137,6 +1140,7 @@ class _Reply:
     text: str
     stop_reason: str
     stop: _Stop
+    refusal_source: str | None = None
 
 
 def _merge_extra_params(body: dict[str, Any], extra: Mapping[str, Any], path: str = "") -> None:
@@ -1278,6 +1282,7 @@ class _VlmConnector(Captioner):
             output_tokens=output_tokens,
             image_tokens=image_tokens,
             record=response.record,
+            refusal_source=reply.refusal_source,
         )
 
     def _invalid(self, response: JsonResponse, message: str) -> ProviderError:
@@ -1348,10 +1353,9 @@ class OpenAiCaptioner(_VlmConnector):
             text = ""
         if not isinstance(text, str):
             raise self._invalid(response, "choices[0].message.content is not a string")
-        reason = str(finish)
         if message.get("refusal"):  # some compatible servers send "" instead of null
-            stop, reason = _Stop.REFUSAL, f"{finish} (message.refusal)"
-        return _Reply(text, reason, stop)
+            return _Reply(text, str(finish), _Stop.REFUSAL, _OPENAI_REFUSAL_SOURCE)
+        return _Reply(text, str(finish), stop)
 
     def _tokens(self, usage: Mapping[str, Any] | None) -> tuple[int | None, int | None, int | None]:
         details = _walk(usage, _OPENAI_IMAGE_TOKENS[:-1]) if usage is not None else None
@@ -1466,15 +1470,15 @@ class GeminiCaptioner(_VlmConnector):
         feedback = response.body.get("promptFeedback")
         block = feedback.get("blockReason") if isinstance(feedback, Mapping) else None
         if block:
-            return _Reply("", f"promptFeedback.blockReason={block}", _Stop.REFUSAL)
+            return _Reply("", str(block), _Stop.REFUSAL, _GEMINI_BLOCK_SOURCE)
         candidates = response.body.get("candidates")
         candidate = candidates[0] if isinstance(candidates, list) and candidates else None
         if not isinstance(candidate, Mapping):
             raise self._invalid(response, "response has no candidates[0] and no promptFeedback.blockReason")
         reason = candidate.get("finishReason")
         stop = self._stop(response, reason)
-        content = candidate.get("content", {})
-        parts = content.get("parts", []) if isinstance(content, Mapping) else None
+        content = candidate.get("content") or {}  # missing or null: empty default
+        parts = (content.get("parts") or []) if isinstance(content, Mapping) else None
         if not isinstance(parts, list):
             raise self._invalid(response, "candidates[0].content.parts is not a list")
         texts: list[str] = []

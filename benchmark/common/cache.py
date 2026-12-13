@@ -629,8 +629,9 @@ class CachingCaptioner(Captioner):
     every repeat keeps its own entry; without it the key has no ``repeat_index`` at all.
 
     Only a successful caption is stored (a truncated one is valid). A refused caption is returned
-    and never stored; a failure raises out of the inner call and stores nothing. A caption served
-    from the cache has no ``record`` (no call was made) and no token counts.
+    and never stored; a failure raises out of the inner call and stores nothing. The entry holds the text,
+    ``truncated``, the raw stop reason and the three token counts, and a hit returns them; it has
+    no ``record`` (no call was made).
     """
 
     def __init__(
@@ -663,7 +664,16 @@ class CachingCaptioner(Captioner):
             if caption.refused:
                 raise _NotStored
             return Computed(
-                [{"text": caption.text, "truncated": caption.truncated, "stop_reason": caption.stop_reason}],
+                [
+                    {
+                        "text": caption.text,
+                        "truncated": caption.truncated,
+                        "stop_reason": caption.stop_reason,
+                        "input_tokens": caption.input_tokens,
+                        "output_tokens": caption.output_tokens,
+                        "image_tokens": caption.image_tokens,
+                    }
+                ],
                 self._read_call() if self._read_call else None,
                 item_usage=True,
             )
@@ -677,7 +687,13 @@ class CachingCaptioner(Captioner):
         if live:  # a miss: return the live caption with its record and tokens
             return live[0]
         return Caption(
-            text=stored["text"], truncated=stored["truncated"], refused=False, stop_reason=stored["stop_reason"]
+            text=stored["text"],
+            truncated=stored["truncated"],
+            refused=False,
+            stop_reason=stored["stop_reason"],
+            input_tokens=stored["input_tokens"],
+            output_tokens=stored["output_tokens"],
+            image_tokens=stored["image_tokens"],
         )
 
 
