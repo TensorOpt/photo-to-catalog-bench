@@ -108,8 +108,8 @@ def _under(module: str, prefix: str) -> bool:
     return module == prefix or module.startswith(prefix + ".")
 
 
-def _module_name(path: Path) -> str:
-    parts = list(path.relative_to(_ROOT).with_suffix("").parts)
+def _module_name(path: Path, root: Path) -> str:
+    parts = list(path.relative_to(root).with_suffix("").parts)
     if parts[-1] == "__init__":
         parts.pop()
     return ".".join(parts)
@@ -131,8 +131,9 @@ def _imports_of(source: str) -> set[str]:
 
 def read_import_map(root: Path) -> dict[str, set[str]]:
     """Map every module under ``benchmark`` and ``scripts`` to the repository modules it imports."""
+    root = root.resolve()
     return {
-        _module_name(path): _imports_of(path.read_text(encoding="utf-8"))
+        _module_name(path, root): _imports_of(path.read_text(encoding="utf-8"))
         for directory in ("benchmark", "scripts")
         for path in sorted((root / directory).rglob("*.py"))
     }
@@ -271,3 +272,23 @@ def test_runtime_import_does_not_load_providers(module: str) -> None:
         check=True,
     )
     assert proc.stdout.split() == []
+
+
+def test_read_import_map_uses_the_given_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The root passed in decides the module names, and a relative root works."""
+    (tmp_path / "benchmark" / "evaluation").mkdir(parents=True)
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "benchmark" / "__init__.py").write_text("")
+    (tmp_path / "benchmark" / "evaluation" / "__init__.py").write_text("")
+    (tmp_path / "benchmark" / "evaluation" / "x.py").write_text("from benchmark.providers import inference\n")
+    (tmp_path / "scripts" / "go.py").write_text("import benchmark.search\n")
+    monkeypatch.chdir(tmp_path)
+    for root in (tmp_path, Path(".")):
+        import_map = read_import_map(root)
+        assert import_map["benchmark.evaluation.x"] == {
+            "benchmark.providers",
+            "benchmark.providers.inference",
+        }
+        assert import_map["scripts.go"] == {"benchmark.search"}
+        assert "benchmark.evaluation" in import_map
+        assert layering_violations(import_map) != []

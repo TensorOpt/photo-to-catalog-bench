@@ -30,7 +30,7 @@ A vs C isolates the captioning step: same model, same index, and the only differ
 
 [Amazon Berkeley Objects (ABO)](https://amazon-berkeley-objects.s3.amazonaws.com/index.html): product listings with English metadata form the catalog, and catalog images form the image index. Queries are the background renders of the ABO multi-view retrieval (MVR) benchmark, one per relevance group, standing in for customer photos; frames from 360° turntable sequences form an optional second query set. Relevance is membership in the same MVR group. Selection, filtering and preprocessing rules are in `DESIGN.md` section 3.
 
-The license is not settled by the sources: the AWS Open Data registry lists CC BY-NC 4.0 and the dataset page mentions CC BY 4.0 (`DESIGN.md` section 2, item 1). By the owner's decision the data is used under the CC BY-NC 4.0 terms, so it is treated as non-commercial.
+The sources disagree on the license: every file in the dataset bucket (license file, READMEs, `index.html`) says CC BY 4.0, while the AWS Open Data registry says CC BY-NC 4.0 (`docs/data-notes.md` item 1). By the owner's decision (`DESIGN.md` v2.8.21) the data is used under the CC BY-NC 4.0 terms, so it is treated as non-commercial.
 
 ## Development
 

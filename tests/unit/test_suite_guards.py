@@ -2,10 +2,16 @@
 
 import os
 import socket
+import urllib.request
 
 import pytest
 
-from tests.conftest import PROVIDER_KEY_VARS, NetworkAccessBlockedError, _is_loopback
+from tests.conftest import (
+    PROVIDER_KEY_VARS,
+    NetworkAccessBlockedError,
+    _is_loopback,
+    scrub_environment,
+)
 
 
 @pytest.mark.parametrize("name", PROVIDER_KEY_VARS)
@@ -67,3 +73,27 @@ def test_ipv6_loopback_connect_works_when_available() -> None:
 )
 def test_loopback_classification(host: str, expected: bool) -> None:
     assert _is_loopback(host) is expected
+
+
+@pytest.mark.parametrize(
+    "name", ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY"]
+)
+def test_proxy_variables_are_removed(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(name, "http://127.0.0.1:9")
+    scrub_environment(monkeypatch)
+    assert name not in os.environ
+
+
+def test_loopback_proxy_cannot_tunnel_to_a_non_loopback_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loopback proxy from the environment would turn a CONNECT into a loopback connection."""
+    with socket.socket() as fake_proxy:
+        fake_proxy.bind(("127.0.0.1", 0))
+        fake_proxy.listen(1)
+        proxy_url = f"http://127.0.0.1:{fake_proxy.getsockname()[1]}"
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url)
+        monkeypatch.setenv("https_proxy", proxy_url)
+        scrub_environment(monkeypatch)
+        assert "HTTPS_PROXY" not in os.environ
+        assert "https_proxy" not in os.environ
+        with pytest.raises(NetworkAccessBlockedError):
+            urllib.request.urlopen("https://93.184.216.34/", timeout=1)
