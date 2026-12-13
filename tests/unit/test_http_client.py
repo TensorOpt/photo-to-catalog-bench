@@ -35,6 +35,7 @@ from benchmark.providers.inference import (
     ProviderError,
     RateLimiter,
     _retry_delay,
+    is_proxy_cache_hit,
 )
 
 # --- constants -------------------------------------------------------------------------------
@@ -1153,8 +1154,6 @@ def test_download_reuses_the_connection_across_files(plain: Harness, tmp_path: P
     assert os.listdir(tmp_path) and all((tmp_path / n).read_bytes() == BLOB for n in "abc")
 
 
-
-
 @pytest.mark.parametrize(
     ("header", "is_hit"),
     [
@@ -1165,6 +1164,4 @@ def test_download_reuses_the_connection_across_files(plain: Harness, tmp_path: P
     ],
 )  # fmt: skip
 def test_is_proxy_cache_hit(header: str | None, is_hit: bool) -> None:
-    from benchmark.providers.inference import is_proxy_cache_hit
-
     assert is_proxy_cache_hit(header) is is_hit

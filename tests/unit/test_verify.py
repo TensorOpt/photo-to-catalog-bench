@@ -580,3 +580,30 @@ def test_a_proxy_cache_hit_on_a_cross_modal_request_aborts_the_check(world: Path
     with_cache_status(http, lambda payload, _n: "RefreshHit" if kind in ("image" if "images" in payload else "text") else None)
     with pytest.raises(verify.ProxyCacheHitError, match=f"{kind} embedding.*RefreshHit"):
         verify.run_cross_modal(embedder, config.models.embed, SEED, cross_picks(world), CHECKED_AT)
+
+
+def reorder_sensitive_server() -> Any:
+    """Scores depend on the position of a document only in a full-size request whose order differs from the first
+    request of its query (the original order): the permutation request alone is shifted."""
+    plain = fake_rerank_server()
+    originals: dict[str, list[str]] = {}
+
+    def responder(payload: Any) -> Any:
+        body = plain(payload)
+        docs = list(payload["documents"])
+        original = originals.setdefault(payload["query"], docs)
+        if len(docs) == len(original) and docs != original:
+            for result in body["results"]:
+                result["relevance_score"] += 0.01 * result["index"]
+        return body
+
+    return responder
+
+
+def test_pointwise_fails_when_only_the_permutation_request_differs(world: Path, config: Config) -> None:
+    report, _, _ = run_rerank(config, reorder_sensitive_server(), world=world)
+    (entry,) = report["models"]
+    assert math.isclose(entry["noise_floor_max_diff"], 0.0, abs_tol=ABS_TOL)
+    assert math.isclose(entry["subset_max_diff"], 0.0, abs_tol=ABS_TOL)
+    assert entry["permutation_max_diff"] > entry["tolerance"]
+    assert entry["pointwise_passed"] is False
