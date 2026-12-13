@@ -1532,8 +1532,8 @@ Empty objects and lists above stand for the same structure as their first siblin
 ```json
 {"seed": 20261212, "pillow_version": "...",
  "source_checksums": {"abo-listings.tar": "<sha256>", "abo-images-small.tar": "<sha256>",
-                      "abo-mvr.csv.xz": "<sha256>", "images.csv.gz": "<sha256>", "fetch_manifest.csv": "<sha256>", "<spin metadata key, if the spin set is on>": "<sha256>",
-                      "fetch_manifest.csv": "<sha256>"},
+                      "abo-mvr.csv.xz": "<sha256>", "images.csv.gz": "<sha256>", "fetch_manifest.csv": "<sha256>",
+                      "<spin metadata key, if the spin set is on>": "<sha256>"},
  "settings": {"doc_char_cap": 2000, "doc_byte_cap": 4096, "min_image_side": 32, "query_long_side": 768,
               "original_long_side": 512, "catalog_images": {"full": "small", "small": "small"}},
  "counts": {"gallery_products": 0, "catalog_images": 0, "re_encoded_small_images": 0, "original_fallbacks": 0,
