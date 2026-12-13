@@ -21,7 +21,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M1.T8 | TO-225 | Sample size power check | M1.T2 | signed off |
 | M1.T9 | TO-251 | M1 audit fixes: docs and test guards | M1.T1 to M1.T8 | signed off |
 | M1.T10 | TO-252 | Frozen config data and the rerank `top_n` removal | M1.T2, M1.T4 | signed off |
-| M1.T11 | TO-253 | Call and cache reports, protocol batch limits, one builder per connector | M1.T4 to M1.T7 | done |
+| M1.T11 | TO-253 | Call and cache reports, protocol batch limits, one builder per connector | M1.T4 to M1.T7 | validated |
 | M2.T1 | TO-226 | Section 2 data checks (items 1 to 6) | M0.T1 | signed off |
 | M2.T2 | TO-227 | `bench data fetch` | M1.T5, M2.T1 | todo |
 | M2.T3 | TO-228 | `bench data prepare`: gallery, documents, catalog images | M2.T2 | todo |
@@ -256,7 +256,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - Each connector builds its request body and its cache-scope parameters from one function.
 - One home each for the image SHA-512, the output-dimension refusal, the rerank billing units, `_invalid`, the `CallMeta` builder and the retryable error codes.
 
-**Acceptance criteria.** A successful embed, image embed, rerank and caption expose a `CallRecord` (attempts, ms, connection reuse) through the report; 10 texts with 4 cached report `n_items_cached = 4`, `n_items_sent = 6` and one `CallMeta` per chunk; a full hit reports the stored usage and model ID and no `CallMeta`; a rerank of 100 documents with 30 cached reports `n_items_cached = 30`; adding a parameter to a request body changes the cache key; suite, lint and type check pass.
+**Acceptance criteria.** A successful embed, image embed, rerank and caption expose a `CallRecord` (attempts, ms, connection reuse) through the report; 10 texts with 4 cached report `n_items_cached = 4`, `n_items_sent = 6` and one `CallMeta` per chunk; a full hit reports the stored usage and model ID and no `CallMeta`; a rerank of 100 documents with 30 cached reports `n_items_cached = 30`; adding a parameter to a request body changes the cache key; a call that fails on a later chunk reports the `CallMeta` of the completed chunks (their entries stay stored) and the failure with its error code and `CallRecord` (v2.8.28); suite, lint and type check pass.
 
 ---
 
