@@ -168,7 +168,7 @@ def test_a_spin_id_shared_by_two_mvr_groups_never_gives_a_query_and_its_group_ke
     raw.spin_unfetched.add(sid(1))  # fetch downloads no frame of it, so prepare must not look for one
     run(raw, config)
     assert [(r["group_id"], r["product_id"]) for r in spin_queries(config)] == [("GA", "GA-1@amazon.com")]
-    assert ("group", "GB", "no_query_listing") in exclusions_of(config)
+    assert ("group", "GB", "no_spin_query") in exclusions_of(config)
 
 
 # --- the cap, the walk and the fetched slice ---------------------------------------------------
@@ -329,7 +329,7 @@ def test_the_group_is_dropped_only_when_every_frame_of_its_only_product_is_rejec
     assert {e for e in excluded if e[0] == "spin_frame"} == {
         ("spin_frame", f"S0@amazon.com:{f.frame_index}", "phash_match") for f in frames
     }
-    assert ("group", single("S0"), "no_query_listing") in excluded
+    assert ("group", single("S0"), "no_spin_query") in excluded
 
 
 def test_one_clean_frame_keeps_the_group(tmp_path: Path) -> None:
@@ -498,7 +498,7 @@ def test_max_queries_zero_writes_no_spin_files_and_lists_no_small_spin(tmp_path:
     prepared = prepared_dir(config)
     assert not (prepared / "queries_spin.csv").exists() and not (prepared / "queries" / "spin").exists()
     assert all("small-spin" not in p["small_galleries"] for p in read_products(config))  # warm-up groups included
-    assert "spin" not in meta and "spins.csv.gz" not in meta["source_checksums"]
+    assert meta["spin"] is None and "spins.csv.gz" not in meta["source_checksums"]
     assert (prepared / "queries_mvr.csv").is_file()
     assert json.loads((prepared / "prepare_meta.json").read_text(encoding="utf-8")) == json.loads(json.dumps(meta))
 
@@ -578,3 +578,17 @@ def test_query_rows_have_the_documented_columns_and_are_sorted_by_query_id(tmp_p
     ]  # fmt: skip
     assert [r["query_id"] for r in rows] == sorted(r["query_id"] for r in rows)
     assert {r["query_id"] for r in rows} == {f"spin-{single(f'S{n}')}" for n in range(5)}
+
+
+def test_a_group_dropped_from_both_sets_has_two_exclusion_rows_and_counts_twice(tmp_path: Path) -> None:
+    config = spin_config(tmp_path, 3)
+    raw = Raw(tmp_path / "data" / "raw")
+    add_group(raw, "G1", "train")
+    give_spin(raw, "G1-0", sid(1), leaky=tuple(f.frame_index for f in window_frames(sid(1))))
+    for key in list(raw.renders):
+        raw.renders[key] = None  # no render: dropped from the MVR set
+    meta = run(raw, config)
+    assert {e for e in exclusions_of(config) if e[0] == "group"} == {
+        ("group", "G1", "no_query_listing"), ("group", "G1", "no_spin_query"),
+    }  # fmt: skip
+    assert meta["counts"]["excluded"]["group"] == 2

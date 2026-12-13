@@ -94,6 +94,9 @@ REASON_INVALID = "invalid"
 REASON_ABSENT = "absent"
 #: Reason of a ``group`` row of ``exclusions.csv``: no listing of the group gave a usable render (DESIGN.md §3.3).
 REASON_NO_QUERY_LISTING = "no_query_listing"
+#: Reason of a ``group`` row for a group dropped from the spin set (DESIGN.md §3.4, §3.7); distinct from the MVR
+#: set's, so a group dropped from both sets is counted once per set.
+REASON_NO_SPIN_QUERY = "no_spin_query"
 #: Reason of a ``spin_frame`` row for a frame the leakage check rejected (DESIGN.md §3.4): the label is ours, the
 #: design names none.
 REASON_PHASH_MATCH = "phash_match"
@@ -484,7 +487,7 @@ def build_spin_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, conf
             if found is not None:
                 break
         if found is None:
-            exclusions.add(Exclusion("group", group, REASON_NO_QUERY_LISTING))
+            exclusions.add(Exclusion("group", group, REASON_NO_SPIN_QUERY))
         else:
             picked[group] = found
     exhausted = len(picked) < spin.max_queries
@@ -732,6 +735,7 @@ def run_prepare(config: Config) -> Mapping[str, Any]:
         "max_doc_text_bytes": gallery.max_doc_text_bytes,
         "power_check": power_check,
     }
+    meta["spin"] = None  # the set is off
     if spin is not None:
         meta["spin"] = {"queries": len(spin.queries), "fetched_slice_exhausted": spin.fetched_slice_exhausted, "yaw_method": YAW_METHOD}
     write_products_jsonl(
