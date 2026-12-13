@@ -25,7 +25,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M2.T1 | TO-226 | Section 2 data checks (items 1 to 6) | M0.T1 | signed off |
 | M2.T2 | TO-227 | `bench data fetch` | M1.T5, M2.T1 | signed off |
 | M2.T3 | TO-228 | `bench data prepare`: gallery, documents, catalog images | M2.T2 | signed off |
-| M2.T4 | TO-229 | `bench data prepare`: relevance groups and MVR queries | M2.T3, M1.T8 | done |
+| M2.T4 | TO-229 | `bench data prepare`: relevance groups and MVR queries | M2.T3, M1.T8 | validated |
 | M2.T5 | TO-230 | `bench data prepare`: turntable (spin) query set | M2.T4 | todo |
 | M3.T1 | TO-231 | `bench verify cross-modal` and `bench verify rerank-pointwise` | M1.T6, M2.T4 | todo |
 | M3.T2 | TO-232 | Section 2 API checks (items 7 to 10) | M3.T1 | todo |
@@ -315,7 +315,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 
 **Tasks.**
 - Groups: MVR groups, `turntable-<spin_id>` merges, joins into MVR groups, singletons, the two-MVR-group rule; merge counts.
-- Validation-split predicate; 40 reserved groups drawn after filtering; stop below 40 usable validation groups or 300 usable groups.
+- Validation-split predicate; 40 reserved groups drawn after filtering; stop below 40 usable validation groups or 300 measured groups (usable minus the 40 reserved, §3.3).
 - One query per group from the seeded listing order, render validity and `absent` handling, query image materialisation (Lanczos to 768 px, baseline JPEG 90, no metadata), SHA-512.
 - `groups.csv`, `queries_mvr.csv`, `queries/mvr/*.jpg`, `small_galleries` in `products.jsonl`, the remaining `prepare_meta.json` fields including the power check.
 - `catalog_512` and `resolution = original` rows for the `small` galleries when `defaults.catalog_images.small` is `original` (§3.2, §3.6): remove the interim `PrepareError` in `run_prepare` that refuses `small` at `original` while `full` is not, now that `small_galleries` is known.
