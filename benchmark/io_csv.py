@@ -220,13 +220,14 @@ _OPEN_WEIGHT_SUFFIXES: tuple[str, ...] = (
 )
 
 
-def _variant_prefix(variant_id: str) -> str:
+def variant_prefix(variant_id: str) -> str:
+    """Column prefix of a variant (DESIGN.md §5.2): ``a-large`` gives ``v_a_large_``, ``a+r-fast`` ``v_a_r_fast_``."""
     return "v_" + variant_id.replace("-", "_").replace("+", "_") + "_"
 
 
 def _variant_columns(variant_id: str) -> tuple[str, ...]:
     """Columns of one variant (DESIGN.md §5.2), in the order of the section."""
-    prefix = _variant_prefix(variant_id)
+    prefix = variant_prefix(variant_id)
     if variant_id == "a-large":
         return tuple(prefix + c[len("a_") :] for c in _PER_QUERY_CAPTION if c.startswith("a_"))
     if variant_id == "a+r-fast":

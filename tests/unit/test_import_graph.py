@@ -94,6 +94,15 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.search",
         "benchmark.datasets.prepared",
     ),
+    # The query pipelines (DESIGN.md §9.2): clients arrive as protocols; only the usage-field names are read from
+    # the providers, and nothing above them (the runner, the index build, evaluation, report) is reachable.
+    "benchmark.pipelines": (
+        "benchmark.common",
+        "benchmark.config",
+        "benchmark.io_csv",
+        "benchmark.providers.inference",
+        "benchmark.search",
+    ),
     "benchmark.providers": ("benchmark.common", "benchmark.config", "benchmark.providers"),
     "benchmark.evaluation": (
         "benchmark.common",
@@ -219,6 +228,7 @@ _CLEAN_MAP: dict[str, set[str]] = {
     "benchmark.io_csv": {"benchmark.config"},
     "benchmark.search": {"benchmark.common.models"},
     "benchmark.index": {"benchmark.providers.inference", "benchmark.search", "benchmark.datasets.prepared"},
+    "benchmark.pipelines": {"benchmark.providers.inference", "benchmark.search", "benchmark.io_csv"},
     "benchmark.providers.inference": {"benchmark.config", "benchmark.common.models"},
     "benchmark.evaluation.metrics": {"benchmark.config"},
     "benchmark.evaluation.stats": {"benchmark.config", "benchmark.io_csv"},
@@ -252,6 +262,9 @@ def test_checker_accepts_a_clean_map() -> None:
         ("benchmark.index", "benchmark.datasets.prepare"),
         ("benchmark.index", "benchmark.evaluation.stats"),
         ("benchmark.providers.inference", "benchmark.index"),
+        ("benchmark.pipelines", "benchmark.index"),
+        ("benchmark.pipelines", "benchmark.evaluation.stats"),
+        ("benchmark.search", "benchmark.pipelines"),
     ],
 )
 def test_checker_flags_a_planted_direct_violation(module: str, planted_import: str) -> None:
