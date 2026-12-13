@@ -14,8 +14,8 @@ dependencies = [
   "scipy>=1.13",   # scipy.stats.wilcoxon(method="asymptotic") (DESIGN.md §6.3)
   "pyyaml>=6",     # config.yaml and prices.yaml (DESIGN.md §9.7)
   "faiss-cpu",     # exact IndexFlatIP search (DESIGN.md §4.1)
-  "pillow",        # image validity, preprocessing (DESIGN.md §3.6)
-  "imagehash",     # pHash leakage check for the spin set (DESIGN.md §3.4)
+  "pillow==13.0.0",  # image validity, preprocessing (DESIGN.md §3.6); pinned: prepare's byte-identical outputs and the golden digests depend on it
+  "imagehash==4.3.2",  # pHash leakage check for the spin set (DESIGN.md §3.4); pinned: prepare's byte-identical outputs and the golden digests depend on it
   "matplotlib",    # report plots (DESIGN.md §7.3)
   "jinja2",        # document template and report HTML (DESIGN.md §3.2, §7)
 ]
