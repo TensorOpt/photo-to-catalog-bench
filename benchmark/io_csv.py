@@ -310,8 +310,11 @@ def _cell(value: Any) -> str:
 # --- atomic writing ---------------------------------------------------------------------------
 
 
-def _write_atomic(output_dir: str | Path, filename: str, text: str) -> Path:
-    """Write ``text`` (UTF-8) to ``output_dir/filename`` via a temporary name and ``os.replace``."""
+def write_bytes_atomic(output_dir: str | Path, filename: str, data: bytes) -> Path:
+    """Write ``data`` to ``output_dir/filename`` via a temporary name, fsync and ``os.replace``.
+
+    The one atomic writer of the repository; prepared images use it too (DESIGN.md §3.7).
+    """
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / filename
@@ -320,7 +323,7 @@ def _write_atomic(output_dir: str | Path, filename: str, text: str) -> Path:
     try:
         with os.fdopen(handle, "wb") as temp_file:
             os.fchmod(temp_file.fileno(), _ARTIFACT_MODE)
-            temp_file.write(text.encode("utf-8"))
+            temp_file.write(data)
             temp_file.flush()
             os.fsync(temp_file.fileno())
         os.replace(temp_name, path)
@@ -328,6 +331,12 @@ def _write_atomic(output_dir: str | Path, filename: str, text: str) -> Path:
     finally:
         if not replaced:
             Path(temp_name).unlink(missing_ok=True)
+    return path
+
+
+def _write_atomic(output_dir: str | Path, filename: str, text: str) -> Path:
+    """Write ``text`` (UTF-8) to ``output_dir/filename`` via :func:`write_bytes_atomic`."""
+    path = write_bytes_atomic(output_dir, filename, text.encode("utf-8"))
     logger.info("wrote %s", path)
     return path
 

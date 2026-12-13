@@ -166,28 +166,31 @@ def clean_text(text: str) -> str:
     return _TRAILING_PERIODS.sub("", normalised)
 
 
+def clean_values(values: Iterable[str]) -> tuple[str, ...]:
+    """The values cleaned with :func:`clean_text`, in order, without empty values and duplicates."""
+    return tuple(dict.fromkeys(cleaned for cleaned in map(clean_text, values) if cleaned))
+
+
 def english_values(entries: Sequence[Mapping[str, str]], preference: Sequence[str]) -> tuple[str | None, tuple[str, ...]]:
     """The winning English tag of a tagged field and its values (DESIGN.md §3.2).
 
     ``entries`` are the ``{"language_tag", "value"}`` objects of the field. The values are those under
-    the winning tag, in source order, exact duplicates dropped; ``(None, ())`` when the field has no
-    English tag.
+    the winning tag in source order, each cleaned with :func:`clean_text`, with empty values and duplicates
+    of the cleaned values dropped (the one place for every multi-valued field); ``(None, ())`` when the
+    field has no English tag.
     """
     tag = english_tag((entry["language_tag"] for entry in entries), preference)
     if tag is None:
         return None, ()
-    return tag, tuple(dict.fromkeys(entry["value"] for entry in entries if entry["language_tag"] == tag))
+    return tag, clean_values(entry["value"] for entry in entries if entry["language_tag"] == tag)
 
 
 # --- metadata readers ------------------------------------------------------------------------
 
 
 def _english_item_name(values: Sequence[Mapping[str, str]], preference: Sequence[str]) -> str | None:
-    tag = english_tag((value["language_tag"] for value in values), preference)
-    if tag is None:
-        return None
-    name = next(value["value"] for value in values if value["language_tag"] == tag)
-    return clean_text(name) or None
+    _tag, names = english_values(values, preference)
+    return names[0] if names else None
 
 
 def _listing_from(row: Mapping[str, object], preference: Sequence[str]) -> Listing:

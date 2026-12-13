@@ -43,9 +43,9 @@ from benchmark.datasets.images import (
     link_or_copy,
     normalise_to_rgb,
     resize_long_side,
-    write_bytes_atomic,
 )
 from benchmark.io_csv import (
+    write_bytes_atomic,
     write_catalog_images_csv,
     write_exclusions_csv,
     write_prepare_meta,
@@ -192,6 +192,10 @@ def _describe(prepared_dir: Path, relative: str, size: tuple[int, int]) -> _File
     return _File(relative, size[0], size[1], len(data), hashlib.sha512(data).hexdigest())
 
 
+def _write_image(path: Path, data: bytes) -> None:
+    write_bytes_atomic(path.parent, path.name, data)
+
+
 def _prepare_small(gallery: Gallery, image_id: str, prepared_dir: Path, quality: int) -> tuple[_File, bool]:
     """Hard-link a ``small`` image or re-encode it; the second value is true when it was re-encoded."""
     source = gallery.images.file_of(image_id)
@@ -202,7 +206,7 @@ def _prepare_small(gallery: Gallery, image_id: str, prepared_dir: Path, quality:
             link_or_copy(source, prepared_dir / relative)
             return _describe(prepared_dir, relative, image.size), False
         normalised = normalise_to_rgb(image)
-    write_bytes_atomic(prepared_dir / relative, encode_jpeg(normalised, quality))
+    _write_image(prepared_dir / relative, encode_jpeg(normalised, quality))
     return _describe(prepared_dir, relative, normalised.size), True
 
 
@@ -212,7 +216,7 @@ def _prepare_original(source: Path, image_id: str, prepared_dir: Path, config: C
     with Image.open(source) as image:
         image.load()
         resized = resize_long_side(normalise_to_rgb(image), config.dataset.original_long_side)
-    write_bytes_atomic(prepared_dir / relative, encode_jpeg(resized, config.dataset.jpeg_quality))
+    _write_image(prepared_dir / relative, encode_jpeg(resized, config.dataset.jpeg_quality))
     return _describe(prepared_dir, relative, resized.size)
 
 
@@ -267,6 +271,8 @@ def prepare_catalog_images(gallery: Gallery, raw_dir: Path, prepared_dir: Path, 
             if status not in ("ok", "absent"):
                 raise PrepareError(f"fetch_manifest.csv: unknown status {status!r} for {key}")
             source = raw_dir / key
+            if status == "ok" and not source.is_file():
+                raise PrepareError(f"fetch_manifest.csv lists {key} as ok but {source} is missing: run bench data fetch again")
             if status == "ok" and image_is_valid(source, config.dataset.min_image_side):
                 original[image_id] = _prepare_original(source, image_id, prepared_dir, config)
             else:

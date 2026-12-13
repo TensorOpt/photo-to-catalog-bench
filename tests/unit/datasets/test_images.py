@@ -15,7 +15,6 @@ from benchmark.datasets.images import (
     link_or_copy,
     normalise_to_rgb,
     resize_long_side,
-    write_bytes_atomic,
 )
 
 ORIENTATION = 274
@@ -150,9 +149,32 @@ def test_link_or_copy_raises_other_errors(tmp_path: Path, monkeypatch: pytest.Mo
         link_or_copy(source, tmp_path / "b.jpg")
 
 
-def test_write_bytes_atomic_replaces_and_leaves_no_temporary(tmp_path: Path) -> None:
-    destination = tmp_path / "sub" / "a.jpg"
-    write_bytes_atomic(destination, b"one")
-    write_bytes_atomic(destination, b"two")
-    assert destination.read_bytes() == b"two"
-    assert [path.name for path in destination.parent.iterdir()] == ["a.jpg"]
+def jpeg_markers(data: bytes) -> list[int]:
+    """The marker codes of a JPEG's segments before the scan data."""
+    markers, offset = [], 2
+    assert data[:2] == b"\xff\xd8"
+    while offset < len(data):
+        assert data[offset] == 0xFF
+        marker = data[offset + 1]
+        markers.append(marker)
+        if marker == 0xDA:  # start of scan: the rest is image data
+            break
+        offset += 2 + int.from_bytes(data[offset + 2 : offset + 4], "big")
+    return markers
+
+
+def test_encoded_jpeg_carries_no_comment_exif_or_icc_profile() -> None:
+    exif = Image.Exif()
+    exif[ORIENTATION] = 1
+    exif[270] = "secret description"
+    source = io.BytesIO()
+    Image.new("RGB", (64, 48), (1, 2, 3)).save(
+        source, format="JPEG", exif=exif, icc_profile=b"X" * 600, comment=b"secret comment"
+    )
+    original = source.getvalue()
+    assert {0xE1, 0xE2, 0xFE} <= set(jpeg_markers(original))  # the source does carry all three
+    image = resize_long_side(normalise_to_rgb(reopen(original)), 32)
+    data = encode_jpeg(image, 90)
+    assert not {0xE1, 0xE2, 0xFE} & set(jpeg_markers(data))
+    assert b"secret" not in data and b"Exif" not in data and b"ICC_PROFILE" not in data
+    assert not set(range(0xE0, 0xF0)) - {0xE0} & set(jpeg_markers(data))  # only JFIF (APP0) may remain

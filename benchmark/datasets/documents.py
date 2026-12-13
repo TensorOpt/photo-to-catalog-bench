@@ -14,7 +14,7 @@ from pathlib import Path
 
 import jinja2
 
-from benchmark.datasets.abo import Listing, clean_text, english_values
+from benchmark.datasets.abo import Listing, clean_values, english_values
 
 
 @dataclass(frozen=True)
@@ -45,10 +45,6 @@ def _entries(listing: Listing, field: str) -> list[Mapping[str, str]]:
     return value
 
 
-def _cleaned(values: Sequence[str]) -> tuple[str, ...]:
-    return tuple(cleaned for cleaned in (clean_text(value) for value in values) if cleaned)
-
-
 def _joined(values: Sequence[str]) -> str | None:
     return ", ".join(values) or None
 
@@ -64,10 +60,10 @@ def document_fields(listing: Listing, preference: Sequence[str]) -> DocumentFiel
         tag, values = english_values(_entries(listing, field), preference)
         if tag is not None:
             tags[field] = tag
-        return _cleaned(values)
+        return values
 
     def untagged(field: str) -> tuple[str, ...]:
-        return _cleaned([entry["value"] for entry in _entries(listing, field)])
+        return clean_values(entry["value"] for entry in _entries(listing, field))
 
     tags["item_name"] = english_values(_entries(listing, "item_name"), preference)[0] or ""
     brand, color, material = tagged("brand"), tagged("color"), tagged("material")

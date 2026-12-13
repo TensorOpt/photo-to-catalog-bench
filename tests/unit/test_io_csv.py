@@ -543,3 +543,11 @@ def test_prepare_meta_has_sorted_keys_and_a_final_newline(tmp_path: Path) -> Non
     assert text.endswith("}\n") and text.index('"a"') < text.index('"seed"') and text.index('"b"') < text.index('"z"')
     with pytest.raises(ValueError):
         io_csv.write_prepare_meta({"x": math.nan}, tmp_path)
+
+
+def test_write_bytes_atomic_replaces_and_leaves_no_temporary(tmp_path: Path) -> None:
+    destination = io_csv.write_bytes_atomic(tmp_path / "sub", "a.jpg", b"one")
+    io_csv.write_bytes_atomic(tmp_path / "sub", "a.jpg", b"two")
+    assert destination.read_bytes() == b"two"
+    assert [path.name for path in destination.parent.iterdir()] == ["a.jpg"]
+    assert destination.stat().st_mode & 0o777 == 0o666 & ~io_csv._read_umask()

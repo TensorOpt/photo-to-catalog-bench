@@ -11,7 +11,6 @@ import errno
 import io
 import os
 import shutil
-import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -20,17 +19,6 @@ from PIL import Image, ImageOps
 EXIF_ORIENTATION = 274
 _ALPHA_MODES = frozenset({"RGBA", "LA", "PA", "RGBa", "La"})
 _WHITE = (255, 255, 255)
-
-
-def _read_umask() -> int:
-    """The process umask; the stdlib only reads it by setting it, so this runs once at import."""
-    current = os.umask(0)
-    os.umask(current)
-    return current
-
-
-#: ``mkstemp`` creates files with mode 0600; written images get what a plain ``open()`` would give.
-_FILE_MODE = 0o666 & ~_read_umask()
 
 
 def normalise_to_rgb(image: Image.Image) -> Image.Image:
@@ -63,7 +51,9 @@ def encode_jpeg(image: Image.Image, quality: int) -> bytes:
     if image.mode != "RGB":
         raise ValueError(f"encode_jpeg takes an RGB image, not {image.mode}")
     buffer = io.BytesIO()
-    image.save(buffer, format="JPEG", quality=quality, progressive=False, optimize=False)
+    # ``comment=b""``: Pillow would otherwise copy the source's COM comment from ``image.info``; EXIF and ICC
+    # are only written when passed, so the output carries no metadata (DESIGN.md §3.6).
+    image.save(buffer, format="JPEG", quality=quality, progressive=False, optimize=False, comment=b"")
     return buffer.getvalue()
 
 
@@ -95,15 +85,3 @@ def link_or_copy(source: Path, destination: Path) -> None:
     finally:
         temporary.unlink(missing_ok=True)
 
-
-def write_bytes_atomic(destination: Path, data: bytes) -> None:
-    """Write ``data`` to ``destination`` through a temporary name in the same directory."""
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp_name = tempfile.mkstemp(dir=destination.parent, prefix=f".{destination.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(handle, "wb") as temp_file:
-            os.fchmod(temp_file.fileno(), _FILE_MODE)
-            temp_file.write(data)
-        os.replace(temp_name, destination)
-    finally:
-        Path(temp_name).unlink(missing_ok=True)

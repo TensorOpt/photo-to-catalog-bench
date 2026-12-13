@@ -251,3 +251,11 @@ def test_cut_is_a_prefix_of_the_input_and_idempotent() -> None:
     once = cap_text(text, 2000, 4096)
     assert text.startswith(once.text)
     assert cap_text(once.text, 2000, 4096) == CappedText(once.text, False)
+
+
+def test_duplicates_are_dropped_after_cleaning() -> None:
+    assert english_values(tagged(("en_US", "Oak frame."), ("en_US", "Oak frame"), ("en_US", " . ")), PREFERENCE) == (
+        "en_US", ("Oak frame",),
+    )  # fmt: skip
+    assert fields_of(bullet_point=tagged(("en_US", "Oak frame."), ("en_US", "Oak  frame"))).bullets == ("Oak frame",)
+    assert fields_of(product_type=[{"value": "CHAIR."}, {"value": "CHAIR"}]).product_type == "CHAIR"

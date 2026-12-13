@@ -452,3 +452,27 @@ def test_fetch_and_prepare_agree_on_an_item_name_that_is_empty_after_cleaning(tm
     assert ("product", "A9@amazon.com", "no_english_item_name") in {
         (r["entity"], r["id"], r["reason"]) for r in read_csv(prepared_dir(config) / "exclusions.csv")
     }
+
+
+def test_product_reasons_are_tested_in_order_one_per_listing(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    raw = standard_raw(tmp_path)
+    raw.listings += [
+        listing_row("B1", tagged(("de_DE", "Stuhl")), ["i10", "i11"]),  # not English, and its images span two groups
+        listing_row("B3", tagged(("en_US", "Chair")), ["i2", "i3"]),  # two groups, and no valid image either
+    ]
+    raw.image_groups["i2"] = ("G1", "train")
+    raw.image_groups["i3"] = ("G2", "train")
+    run(raw, config)
+    rows = [(r["id"], r["reason"]) for r in read_csv(prepared_dir(config) / "exclusions.csv") if r["entity"] == "product"]
+    assert [reason for pid, reason in rows if pid == "B1@amazon.com"] == ["no_english_item_name"]
+    assert [reason for pid, reason in rows if pid == "B3@amazon.com"] == ["two_mvr_groups"]
+
+
+def test_a_fetched_original_missing_from_raw_is_an_error(tmp_path: Path) -> None:
+    config = make_config(tmp_path, full="original")
+    raw = originals_raw(tmp_path)
+    raw.write()
+    (raw.root / "images" / "original" / small_path("i12")).unlink()
+    with pytest.raises(PrepareError, match="images/original/.*i12"):
+        run_prepare(config)
