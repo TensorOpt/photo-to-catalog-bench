@@ -14,11 +14,7 @@ from typing import Any
 
 from benchmark.common.models import ImageQuery, Product, sha512_hex
 from benchmark.config import QUERY_SETS, ConfigError
-from benchmark.io_csv import PREPARE_META_NAME
-
-#: The ``role`` column of the query CSVs (DESIGN.md §3.7).
-QUERY_ROLES = ("measured", "warmup", "smoke")
-PRODUCTS_NAME = "products.jsonl"
+from benchmark.io_csv import PREPARE_META_NAME, PRODUCTS_NAME, QUERY_ROLES, queries_name
 
 
 class PreparedDataError(ConfigError):
@@ -61,7 +57,18 @@ def read_products(prepared_dir: Path) -> list[Product]:
     except FileNotFoundError:
         raise PreparedDataError(f"{path} does not exist: run `bench data prepare` first") from None
     names = [field.name for field in fields(Product)]
-    return [Product(**{name: json.loads(line)[name] for name in names}) for line in lines if line]
+    products: list[Product] = []
+    for number, line in enumerate(lines, start=1):
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+            products.append(Product(**{name: record[name] for name in names}))
+        except (json.JSONDecodeError, TypeError, KeyError) as exc:
+            raise PreparedDataError(
+                f"{path} line {number} is not a product row ({type(exc).__name__}: {exc}): run `bench data prepare` again"
+            ) from exc
+    return products
 
 
 def read_queries(prepared_dir: Path, query_set: str, role: str) -> list[QueryRow]:
@@ -70,7 +77,7 @@ def read_queries(prepared_dir: Path, query_set: str, role: str) -> list[QueryRow
         raise ValueError(f"unknown query set {query_set!r}, expected one of {list(QUERY_SETS)}")
     if role not in QUERY_ROLES:
         raise ValueError(f"unknown query role {role!r}, expected one of {list(QUERY_ROLES)}")
-    path = prepared_dir / f"queries_{query_set}.csv"
+    path = prepared_dir / queries_name(query_set)
     try:
         handle = path.open(newline="", encoding="utf-8")
     except FileNotFoundError:

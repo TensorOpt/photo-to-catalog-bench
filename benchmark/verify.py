@@ -22,6 +22,7 @@ from benchmark.common.determinism import derive_rng
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import ImageQuery, Product
 from benchmark.config import (
+    PRICE_UNIT_BILLING,
     RERANK_BILLED_FIELD,
     Config,
     ConfigError,
@@ -31,7 +32,14 @@ from benchmark.config import (
 )
 from benchmark.datasets.prepared import QueryRow
 from benchmark.io_csv import write_bytes_atomic
-from benchmark.providers.inference import INPUT_TYPES, CohereEmbedder, CohereReranker
+from benchmark.providers.inference import (
+    IMAGE_TOKEN_FIELD,
+    INPUT_TYPES,
+    TEXT_TOKEN_FIELD,
+    CohereEmbedder,
+    CohereReranker,
+    is_proxy_cache_hit,
+)
 
 logger = get_logger(__name__)
 
@@ -55,16 +63,17 @@ NOISE_FLOOR_FACTOR = 3.0
 CROSS_MODAL_FILE = "cross_modal"
 RERANK_POINTWISE_FILE = "rerank_pointwise"
 
-#: The price units of ``prices.yaml`` and the ``billing_unit`` each corresponds to (DESIGN.md §9.7).
-_PRICE_UNIT_BILLING = {"per_1m_tokens": "tokens", "per_1k_search_units": "search_units"}
 _PER_MILLION = 1_000_000.0
 _PER_THOUSAND = 1_000.0
-_TEXT_TOKENS = "input_tokens"
-_IMAGE_TOKENS = "image_tokens"
 
 
 class VerifyError(RuntimeError):
     """An API answer that the check cannot compare (for example image and text vectors of different lengths)."""
+
+
+class ProxyCacheHitError(VerifyError):
+    """The model proxy answered a verify request from its cache (``X-Cache``, DESIGN.md §5.3): the command fails
+    and writes no report."""
 
 
 @dataclass(frozen=True)
@@ -210,12 +219,25 @@ def check_rerank_guard(meta: Mapping[str, Any], config: Config) -> None:
 # --- the checks ---------------------------------------------------------------------------------------------
 
 
-def _last_usage(connector: CohereEmbedder | CohereReranker) -> Mapping[str, Any]:
-    """``meta.billed_units`` of the connector's most recent request, from its ``CallRecord``."""
+def _after_request(connector: CohereEmbedder | CohereReranker, model_id: str, kind: str) -> Mapping[str, Any] | None:
+    """``meta.billed_units`` of the connector's most recent request (``None`` if it reported none), from its
+    ``CallRecord``; ``ProxyCacheHitError`` when the proxy answered that request from its cache."""
     call = connector.read_call()
-    if call is None or call.usage is None:
-        raise VerifyError("the last request reported no meta.billed_units")
+    if call is None:
+        raise VerifyError(f"{model_id}: no record of the {kind} request")
+    if is_proxy_cache_hit(call.record.cache_status):
+        raise ProxyCacheHitError(
+            f"{model_id}: the {kind} request was answered from the proxy cache (X-Cache: {call.record.cache_status}); "
+            "a cached response is not a measurement"
+        )
     return call.usage
+
+
+def _billed_tokens(usage: Mapping[str, Any] | None, field_name: str) -> int:
+    """The token count under ``field_name``; the embed connector has already refused a response without it."""
+    if usage is None:
+        raise VerifyError(f"the embed request reported no meta.billed_units.{field_name}")
+    return int(usage[field_name])
 
 
 def _checked_at(moment: datetime) -> str:
@@ -229,7 +251,7 @@ def _embed_texts_counted(embedder: CohereEmbedder, texts: Sequence[str]) -> tupl
     limit = embedder.text_batch_limit
     for start in range(0, len(texts), limit):
         vectors.extend(embedder.embed_documents(texts[start : start + limit]))
-        tokens += int(_last_usage(embedder)[_TEXT_TOKENS])
+        tokens += _billed_tokens(_after_request(embedder, embedder.id, "text embedding"), TEXT_TOKEN_FIELD)
     return np.asarray(vectors, dtype=np.float64), tokens
 
 
@@ -247,7 +269,7 @@ def run_cross_modal(
     vector_length: int | None = None
     for pick in picks:
         (image_vector,) = embedder.embed_image_queries([pick.query.image_bytes])  # one image per call (DESIGN.md §9.6)
-        image_tokens += int(_last_usage(embedder)[_IMAGE_TOKENS])
+        image_tokens += _billed_tokens(_after_request(embedder, embedder.id, "image embedding"), IMAGE_TOKEN_FIELD)
         documents = [pick.own, *pick.others]
         text_vectors, tokens = _embed_texts_counted(embedder, [product.doc_text for product in documents])
         text_tokens += tokens
@@ -290,17 +312,18 @@ def run_cross_modal(
 class _Scorer:
     """One rerank model's requests: scores plus the sum of everything the requests billed."""
 
-    def __init__(self, reranker: CohereReranker) -> None:
+    def __init__(self, reranker: CohereReranker, model_id: str) -> None:
         self._reranker = reranker
+        self._model_id = model_id
         self.n_calls = 0
         self.billed: dict[str, float] = {}
         self.last_usage: Mapping[str, Any] | None = None
 
-    def scores(self, query: str, documents: Sequence[str]) -> np.ndarray:
+    def scores(self, kind: str, query: str, documents: Sequence[str]) -> np.ndarray:
         scores = self._reranker.rerank_scores(query, documents)
         self.n_calls += 1
-        self.last_usage = _last_usage(self._reranker)
-        for name, value in self.last_usage.items():
+        self.last_usage = _after_request(self._reranker, self._model_id, f"{kind} rerank")
+        for name, value in (self.last_usage or {}).items():
             if isinstance(value, int | float) and not isinstance(value, bool):
                 self.billed[name] = self.billed.get(name, 0.0) + float(value)
         return np.asarray(scores, dtype=np.float64)
@@ -324,14 +347,14 @@ def run_rerank_pointwise(
     entries: list[dict[str, Any]] = []
     usages: dict[str, ModelUsage] = {}
     for model_id, reranker in rerankers.items():
-        scorer = _Scorer(reranker)
+        scorer = _Scorer(reranker, model_id)
         noise_floor = permutation_diff = subset_diff = 0.0
         for pick in picks:
             documents = list(pick.documents)
-            base = scorer.scores(pick.query, documents)
-            repeat = scorer.scores(pick.query, documents)
-            permuted = scorer.scores(pick.query, [documents[index] for index in pick.permutation])
-            subset = scorer.scores(pick.query, [documents[index] for index in pick.subset])
+            base = scorer.scores("base", pick.query, documents)
+            repeat = scorer.scores("repeat", pick.query, documents)
+            permuted = scorer.scores("permutation", pick.query, [documents[index] for index in pick.permutation])
+            subset = scorer.scores("subset", pick.query, [documents[index] for index in pick.subset])
             noise_floor = max(noise_floor, _max_abs_diff(base, repeat))
             permutation_diff = max(permutation_diff, _max_abs_diff(base[list(pick.permutation)], permuted))
             subset_diff = max(subset_diff, _max_abs_diff(base[list(pick.subset)], subset))
@@ -368,9 +391,9 @@ def embed_cost(prices: Prices | None, model_id: str, usage: EmbedUsage) -> float
 def rerank_cost(prices: Prices | None, model_id: str, usage: ModelUsage) -> float | None:
     """USD of ``usage``, or ``None`` when ``prices`` is unset or lacks a price the usage needs."""
     entry = prices.models.get(model_id) if prices is not None else None
-    if entry is None or entry.input is None or entry.unit not in _PRICE_UNIT_BILLING:
+    if entry is None or entry.input is None or entry.unit is None:
         return None
-    billed = usage.billed.get(RERANK_BILLED_FIELD[_PRICE_UNIT_BILLING[entry.unit]])
+    billed = usage.billed.get(RERANK_BILLED_FIELD[PRICE_UNIT_BILLING[entry.unit]])  # the parser admits only these units
     if billed is None:
         return None
     divisor = _PER_MILLION if entry.unit == "per_1m_tokens" else _PER_THOUSAND

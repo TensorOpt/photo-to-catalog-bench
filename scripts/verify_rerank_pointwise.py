@@ -17,6 +17,7 @@ from datetime import datetime
 from benchmark.config import Config, Prices
 from benchmark.datasets.layout import prepared_path
 from benchmark.datasets.prepared import read_prepare_meta, read_products, read_queries
+from benchmark.io_csv import ROLE_MEASURED
 from benchmark.providers.inference import CohereReranker
 from benchmark.verify import (
     RERANK_POINTWISE_FILE,
@@ -37,7 +38,7 @@ from scripts._verify_cli import (
 def check(args: argparse.Namespace, config: Config, prices: Prices | None, checked_at: datetime) -> int:
     prepared = prepared_path(config.paths.data_dir)
     check_rerank_guard(read_prepare_meta(prepared), config)
-    picks = select_rerank(config.seed, read_products(prepared), read_queries(prepared, "mvr", "measured"))
+    picks = select_rerank(config.seed, read_products(prepared), read_queries(prepared, "mvr", ROLE_MEASURED))
     model_ids = list(dict.fromkeys([config.models.rerank.model_id, *args.model]))
     http = make_http_client(config)
     try:

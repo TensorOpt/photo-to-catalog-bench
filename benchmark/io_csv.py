@@ -511,6 +511,19 @@ def _redact_secrets(node: Any, *, secret: bool = False) -> Any:
 # --- prepared data (DESIGN.md §3.7) ------------------------------------------------------------
 
 
+#: File names of prepared files that later commands read (DESIGN.md §3.7); the one home of writers and readers.
+PRODUCTS_NAME = "products.jsonl"
+
+#: Roles of a query (DESIGN.md §3.3, §3.7).
+ROLE_MEASURED, ROLE_WARMUP, ROLE_SMOKE = "measured", "warmup", "smoke"
+QUERY_ROLES = (ROLE_MEASURED, ROLE_WARMUP, ROLE_SMOKE)
+
+
+def queries_name(query_set: str) -> str:
+    """File name of the query CSV of ``query_set`` (DESIGN.md §3.7)."""
+    return f"queries_{query_set}.csv"
+
+
 def write_products_jsonl(products: Iterable[Product], output_dir: str | Path) -> Path:
     """Write ``products.jsonl``: one canonical JSON line per gallery product, sorted by ``product_id``.
 
@@ -521,7 +534,7 @@ def write_products_jsonl(products: Iterable[Product], output_dir: str | Path) ->
         (product.product_id, canonical_json({f.name: thaw(getattr(product, f.name)) for f in fields(Product)}) + "\n")
         for product in products
     )
-    return _write_atomic(output_dir, "products.jsonl", "".join(text for _, text in lines))
+    return _write_atomic(output_dir, PRODUCTS_NAME, "".join(text for _, text in lines))
 
 
 def write_catalog_images_csv(rows: Iterable[Mapping[str, Any]], output_dir: str | Path) -> Path:
@@ -547,7 +560,7 @@ def write_queries_csv(rows: Iterable[Mapping[str, Any]], query_set: str, output_
     if query_set not in QUERY_SETS:
         raise ValueError(f"unknown query set {query_set!r}, expected one of {list(QUERY_SETS)}")
     ordered = sorted(rows, key=lambda row: row["query_id"])
-    return _write_table(QUERIES_HEADER, ordered, f"queries_{query_set}.csv", output_dir)
+    return _write_table(QUERIES_HEADER, ordered, queries_name(query_set), output_dir)
 
 
 #: File name of the record that marks a finished prepare (DESIGN.md §3.7).

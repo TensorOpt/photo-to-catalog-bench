@@ -109,6 +109,8 @@ class FakeHttp(HttpClient):
         super().__init__(HTTP_CONFIG, rng=derive_rng(1, "fake-http"))
         self.responder = responder
         self.sent: list[Sent] = []
+        #: ``X-Cache`` value of the n-th request (1-based) given its payload; ``None``: no header.
+        self.cache_status: Callable[[Mapping[str, Any], int], str | None] = lambda _payload, _n: None
 
     def post_json(
         self,
@@ -135,7 +137,7 @@ class FakeHttp(HttpClient):
             connection_reused=True,
             stale_reconnects=0,
             error_code=None,
-            cache_status=None,
+            cache_status=self.cache_status(payload, len(self.sent)),
         )
         return JsonResponse(body, record)
 

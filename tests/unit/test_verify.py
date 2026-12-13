@@ -500,3 +500,83 @@ def test_the_module_uses_no_disk_cache() -> None:
 
 def test_product_id_helper_matches_the_fixture(world: Path) -> None:
     assert read_products(world)[0].product_id == product_id(0)
+
+
+# --- review additions ------------------------------------------------------------------------------------
+
+
+def test_the_other_documents_may_come_from_the_query_group(world: Path) -> None:
+    products = {p.product_id: p for p in read_products(world)}
+    sibling_in_documents = 0
+    for pick in rerank_picks(world):
+        siblings = [p for p in products.values() if p.group_id == products[pick.product_id].group_id and p.product_id != pick.product_id]
+        assert siblings  # two products per group in the fixture
+        sibling_in_documents += any(sibling.doc_text in pick.documents for sibling in siblings)
+    assert sibling_in_documents >= 1  # pinned by the seed: the query's group is not excluded
+
+
+def test_pointwise_fails_when_scores_depend_on_the_position_in_the_request(world: Path, config: Config) -> None:
+    report, _, _ = run_rerank(config, fake_rerank_server(position=0.001), world=world)
+    (entry,) = report["models"]
+    assert math.isclose(entry["noise_floor_max_diff"], 0.0, abs_tol=ABS_TOL)  # the repeat keeps the order
+    assert entry["permutation_max_diff"] > entry["tolerance"]
+    assert entry["pointwise_passed"] is False
+
+
+RERANK_ENTRY_KEYS = {
+    "model_id", "n_queries", "n_docs", "noise_floor_max_diff", "permutation_max_diff", "subset_max_diff",
+    "tolerance", "pointwise_passed", "billed_units",
+}  # fmt: skip
+
+
+def test_a_rerank_entry_has_exactly_the_documented_keys(world: Path, config: Config) -> None:
+    report, _, _ = run_rerank(config, fake_rerank_server(), world=world)
+    assert set(report) == {"checked_at", "seed", "models"}
+    assert set(report["models"][0]) == RERANK_ENTRY_KEYS
+
+
+def count_scaled_server(payload: Any) -> Any:
+    """Every document scores ``len(documents) / 512``: only the subset request differs, by exactly 90 / 512."""
+    count = len(payload["documents"])
+    return {"results": [{"index": i, "relevance_score": count / 512} for i in range(count)], "meta": {"billed_units": {"search_units": 1}}}
+
+
+@pytest.mark.parametrize(("tolerance_512ths", "passed"), [(90, True), (89, False)])
+def test_a_difference_equal_to_the_tolerance_passes(world: Path, config: Config, tolerance_512ths: int, passed: bool) -> None:
+    exact = guard_config(config, pointwise_tolerance=tolerance_512ths / 512)
+    report, _, _ = run_rerank(exact, count_scaled_server, world=world)
+    (entry,) = report["models"]
+    assert math.isclose(entry["subset_max_diff"], 90 / 512, abs_tol=ABS_TOL)
+    assert entry["pointwise_passed"] is passed
+
+
+def test_a_response_without_billed_units_is_recorded_as_null_usage(world: Path, config: Config) -> None:
+    assert config.models.rerank.billing_unit is None
+
+    def no_usage(payload: Any) -> Any:
+        count = len(payload["documents"])
+        return {"results": [{"index": i, "relevance_score": 0.5} for i in range(count)]}
+
+    report, usage, _ = run_rerank(config, no_usage, world=world)
+    assert report["models"][0]["billed_units"] is None and report["models"][0]["pointwise_passed"] is True
+    assert usage["rerank-v5.0-pro"] == verify.ModelUsage(80, {})
+    assert verify.rerank_cost(prices_with(m=price("per_1m_tokens", 0.5)), "m", usage["rerank-v5.0-pro"]) is None
+
+
+def with_cache_status(http: Any, status: Any) -> None:
+    http.cache_status = status
+
+
+def test_a_proxy_cache_hit_on_the_repeat_request_aborts_the_check(world: Path, config: Config) -> None:
+    reranker, http = reranker_for(config, fake_rerank_server())
+    with_cache_status(http, lambda _payload, n: "HIT from proxy" if n == 2 else "MISS")
+    with pytest.raises(verify.ProxyCacheHitError, match=r"rerank-v5.0-pro.*repeat rerank.*HIT from proxy"):
+        verify.run_rerank_pointwise({"rerank-v5.0-pro": reranker}, config.models.rerank, SEED, rerank_picks(world), CHECKED_AT)
+
+
+@pytest.mark.parametrize("kind", ["image", "text"])
+def test_a_proxy_cache_hit_on_a_cross_modal_request_aborts_the_check(world: Path, config: Config, kind: str) -> None:
+    embedder, http = embedder_for(config, fake_embed_server())
+    with_cache_status(http, lambda payload, _n: "RefreshHit" if kind in ("image" if "images" in payload else "text") else None)
+    with pytest.raises(verify.ProxyCacheHitError, match=f"{kind} embedding.*RefreshHit"):
+        verify.run_cross_modal(embedder, config.models.embed, SEED, cross_picks(world), CHECKED_AT)

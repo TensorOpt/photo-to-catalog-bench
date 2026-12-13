@@ -83,6 +83,10 @@ from benchmark.datasets.layout import (
 from benchmark.evaluation.stats import mde_by_discordance
 from benchmark.io_csv import (
     PREPARE_META_NAME,
+    ROLE_MEASURED,
+    ROLE_SMOKE,
+    ROLE_WARMUP,
+    queries_name,
     write_bytes_atomic,
     write_catalog_images_csv,
     write_exclusions_csv,
@@ -116,8 +120,7 @@ REASON_NO_QUERY_LISTING = "no_query_listing"
 REASON_NO_SPIN_QUERY = "no_spin_query"
 #: Reason of a ``spin_frame`` row for a frame the leakage check rejected (DESIGN.md §3.4, §3.7).
 REASON_PHASH_MATCH = "phash_match"
-#: Roles of a query (DESIGN.md §3.3, §3.7) and the galleries a product can belong to besides ``full`` (§3.2).
-ROLE_MEASURED, ROLE_WARMUP, ROLE_SMOKE = "measured", "warmup", "smoke"
+#: The galleries a product can belong to besides ``full`` (DESIGN.md §3.2).
 SMALL_MVR = "small-mvr"
 SMALL_SPIN = "small-spin"
 MVR_QUERY_SET = "mvr"
@@ -779,7 +782,7 @@ def _run_prepare(config: Config) -> Mapping[str, Any]:
     if spin is not None:
         write_queries_csv((vars(query) | {"view_id": None, "env_map": None} for query in spin.queries), SPIN_QUERY_SET, prepared_dir)
     else:  # the set is off: nothing of an earlier run with it on stays behind
-        (prepared_dir / f"queries_{SPIN_QUERY_SET}.csv").unlink(missing_ok=True)
+        (prepared_dir / queries_name(SPIN_QUERY_SET)).unlink(missing_ok=True)
         _remove_unlisted(prepared_dir / "queries" / SPIN_QUERY_SET, set())
     write_exclusions_csv((vars(e) for e in exclusions), prepared_dir)
     write_prepare_meta(meta, prepared_dir)

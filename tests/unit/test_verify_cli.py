@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -35,8 +36,9 @@ def _environment(monkeypatch: pytest.MonkeyPatch) -> None:
 class World:
     """A prepared tree, its config and the fake HTTP client the command under test will use."""
 
-    def __init__(self, root: Path, **prepared: Any) -> None:
+    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch, **prepared: Any) -> None:
         self.root = root
+        self.monkeypatch = monkeypatch
         build_prepared(root, n_products=130, n_measured=25, **prepared)
         self.config = write_config(root)
         self.prices = root / "no_prices.yaml"  # does not exist: the commands need no prices
@@ -47,15 +49,15 @@ class World:
 
     def serve(self, module: Any, responder: Callable[[Mapping[str, Any]], dict[str, Any]]) -> None:
         self.http = make_fake_http(responder)
-        module.make_http_client = lambda config: self.http
+        self.monkeypatch.setattr(module, "make_http_client", lambda config: self.http)
 
     def reports(self, name: str) -> list[Path]:
         return sorted((self.root / "verify").glob(f"{name}_*.json"))
 
 
 @pytest.fixture
-def world(tmp_path: Path) -> World:
-    return World(tmp_path)
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    return World(tmp_path, monkeypatch)
 
 
 def test_the_hatch_eval_scripts_are_listed() -> None:
@@ -117,16 +119,16 @@ def test_prices_with_null_entries_print_no_cost(world: World, capsys: pytest.Cap
     assert "cost" not in capsys.readouterr().out.lower()
 
 
-def test_cross_modal_needs_finished_prepared_data_and_makes_no_call(tmp_path: Path) -> None:
-    world = World(tmp_path)
+def test_cross_modal_needs_finished_prepared_data_and_makes_no_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(tmp_path, monkeypatch)
     (tmp_path / "prepared" / "prepare_meta.json").unlink()
     world.serve(verify_cross_modal, fake_embed_server())
     assert verify_cross_modal.main(world.args()) == 2
     assert world.http is not None and world.http.sent == [] and world.reports("cross_modal") == []
 
 
-def test_cross_modal_refuses_a_changed_query_image_before_any_call(tmp_path: Path) -> None:
-    world = World(tmp_path)
+def test_cross_modal_refuses_a_changed_query_image_before_any_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(tmp_path, monkeypatch)
     for image in (tmp_path / "prepared" / "queries" / "mvr").glob("*.jpg"):
         image.write_bytes(b"changed")
     world.serve(verify_cross_modal, fake_embed_server())
@@ -199,15 +201,15 @@ def test_rerank_one_failing_model_fails_the_command(world: World) -> None:
     assert [e["pointwise_passed"] for e in entries] == [True, False]
 
 
-def test_rerank_refuses_documents_that_may_exceed_the_token_limit(tmp_path: Path) -> None:
-    world = World(tmp_path, max_doc_text_bytes=4097)  # config: max_tokens_per_doc 4096, query budget 0
+def test_rerank_refuses_documents_that_may_exceed_the_token_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(tmp_path, monkeypatch, max_doc_text_bytes=4097)  # config: max_tokens_per_doc 4096, query budget 0
     world.serve(verify_rerank_pointwise, fake_rerank_server())
     assert verify_rerank_pointwise.main(world.args()) == 2
     assert world.http is not None and world.http.sent == [] and world.reports("rerank_pointwise") == []
 
 
-def test_rerank_refuses_prepared_caps_that_differ_from_the_config(tmp_path: Path) -> None:
-    world = World(tmp_path, doc_char_cap=1500)
+def test_rerank_refuses_prepared_caps_that_differ_from_the_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(tmp_path, monkeypatch, doc_char_cap=1500)
     world.serve(verify_rerank_pointwise, fake_rerank_server())
     assert verify_rerank_pointwise.main(world.args()) == 2
     assert world.http is not None and world.http.sent == [] and world.reports("rerank_pointwise") == []
@@ -244,3 +246,43 @@ def test_the_json_files_are_plain_json(world: World) -> None:
     verify_rerank_pointwise.main(world.args())
     text = world.reports("rerank_pointwise")[0].read_text()
     assert json.loads(text)["models"][0]["n_docs"] == 100 and text.endswith("\n")
+
+
+# --- proxy cache hits (DESIGN.md §5.3) ----------------------------------------------------------------------------
+
+
+def use_proxy(world: World) -> None:
+    text = world.config.read_text()
+    text, layers = re.subn(r"^  layer: null", "  layer: layer-1", text, flags=re.MULTILINE)
+    text, epochs = re.subn(r"^  epoch: null", "  epoch: 1", text, flags=re.MULTILINE)
+    assert layers == epochs == 1
+    world.config.write_text(text)
+
+
+def test_a_non_hit_x_cache_value_with_the_proxy_configured_still_passes(world: World) -> None:
+    use_proxy(world)
+    world.serve(verify_rerank_pointwise, fake_rerank_server())
+    assert world.http is not None
+    world.http.cache_status = lambda _payload, _n: "MISS"
+    assert verify_rerank_pointwise.main(world.args()) == 0
+    assert all(sent.via_proxy for sent in world.http.sent) and len(world.reports("rerank_pointwise")) == 1
+
+
+def test_a_cache_hit_on_the_rerank_repeat_exits_one_without_a_report(world: World, caplog: pytest.LogCaptureFixture) -> None:
+    use_proxy(world)
+    world.serve(verify_rerank_pointwise, fake_rerank_server())
+    assert world.http is not None
+    world.http.cache_status = lambda _payload, n: "HIT" if n == 2 else "MISS"
+    with caplog.at_level("ERROR"):
+        assert verify_rerank_pointwise.main(world.args()) == 1
+    assert world.reports("rerank_pointwise") == []
+    assert "rerank-v5.0-pro" in caplog.text and "repeat rerank" in caplog.text and "X-Cache: HIT" in caplog.text
+
+
+def test_a_cache_hit_on_a_cross_modal_request_exits_one_without_a_report(world: World) -> None:
+    use_proxy(world)
+    world.serve(verify_cross_modal, fake_embed_server())
+    assert world.http is not None
+    world.http.cache_status = lambda _payload, n: "STALE" if n == 3 else None
+    assert verify_cross_modal.main(world.args()) == 1
+    assert world.reports("cross_modal") == []

@@ -114,9 +114,11 @@ def fake_embed_server(*, aligned: bool = True, dimension_key: str | None = None)
     return responder
 
 
-def fake_rerank_server(*, noise: float = 0.0, dependence: float = 0.0, seed: int = 0) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
+def fake_rerank_server(
+    *, noise: float = 0.0, dependence: float = 0.0, position: float = 0.0, seed: int = 0
+) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
     """Scores are a fixed function of (query, document). ``noise`` adds a fresh random error to every score of a
-    request; ``dependence`` shifts every score by ``dependence`` times the request's document count."""
+    request; ``dependence`` shifts every score by ``dependence`` times the request's document count; ``position`` shifts the score of the i-th document of a request by ``position * i``."""
     rng = np.random.default_rng(seed)
 
     def responder(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -124,7 +126,7 @@ def fake_rerank_server(*, noise: float = 0.0, dependence: float = 0.0, seed: int
         results = []
         for index, doc in enumerate(docs):
             base = float(_vec(payload["query"] + "|" + doc)[0]) / 10
-            score = base + float(rng.normal(scale=noise)) + dependence * len(docs)
+            score = base + float(rng.normal(scale=noise)) + dependence * len(docs) + position * index
             results.append({"index": index, "relevance_score": score})
         results.sort(key=lambda item: -item["relevance_score"])  # the API returns them best first
         return {"results": results, "meta": {"billed_units": {"search_units": 1, "input_tokens": 50 * len(docs)}}}

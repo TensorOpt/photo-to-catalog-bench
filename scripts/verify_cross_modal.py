@@ -19,6 +19,7 @@ from benchmark.datasets.prepared import (
     read_products,
     read_queries,
 )
+from benchmark.io_csv import ROLE_MEASURED
 from benchmark.providers.inference import CohereEmbedder
 from benchmark.verify import (
     CROSS_MODAL_FILE,
@@ -41,7 +42,7 @@ def check(_args: argparse.Namespace, config: Config, prices: Prices | None, chec
     picks = select_cross_modal(
         config.seed,
         read_products(prepared),
-        read_queries(prepared, "mvr", "measured"),
+        read_queries(prepared, "mvr", ROLE_MEASURED),
         lambda row: load_query_image(prepared, row),
     )
     http = make_http_client(config)

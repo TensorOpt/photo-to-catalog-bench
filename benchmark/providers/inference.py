@@ -812,8 +812,8 @@ def _walk(value: Mapping[str, Any], path: Sequence[str]) -> Mapping[str, Any] | 
 #: (the callers say ``query`` or ``document``).
 INPUT_TYPES: Mapping[str, str] = {"query": "search_query", "document": "search_document"}
 
-#: Usage field billing a text batch (``meta.billed_units``).
-_TEXT_TOKEN_FIELD = "input_tokens"
+#: Usage field billing a text batch (``meta.billed_units``); the one home, also read by the verify commands.
+TEXT_TOKEN_FIELD = "input_tokens"
 
 #: unconfirmed until DESIGN.md §2 items 7 and 8: the response field with the model ID; the
 #: responses are not documented to carry one, so ``model_id_returned`` is usually ``None``.
@@ -824,7 +824,20 @@ _IMAGE_INPUT_FIELD = "images"
 #: unconfirmed until DESIGN.md §2 item 7: the data URL prefix (prepared images are JPEG, §3.6).
 _IMAGE_DATA_URL_PREFIX = "data:image/jpeg;base64,"
 #: unconfirmed until DESIGN.md §2 item 7: the usage field billing an image batch.
-_IMAGE_TOKEN_FIELD = "image_tokens"
+IMAGE_TOKEN_FIELD = "image_tokens"
+
+
+def is_proxy_cache_hit(cache_status: str | None) -> bool:
+    """Whether a recorded ``X-Cache`` header says the model proxy answered from its cache (DESIGN.md §5.3).
+
+    The first whitespace-separated token, upper-cased, ends in ``HIT`` (``HIT``, ``RefreshHit``) or is ``STALE``;
+    no header, an empty one and ``MISS``, ``BYPASS``, ``EXPIRED`` and the like are not hits.
+    """
+    tokens = (cache_status or "").split()
+    if not tokens:
+        return False
+    first = tokens[0].upper()
+    return first.endswith("HIT") or first == "STALE"
 
 
 def _image_inputs(images: Sequence[bytes]) -> dict[str, Any]:
@@ -1024,13 +1037,13 @@ class CohereEmbedder(_CohereConnector, Embedder, ImageEmbedder):
 
     def _embed_texts(self, texts: Sequence[str], kind: str) -> list[list[float]]:
         return self._embed_batched(
-            texts, kind, self.text_batch_limit, lambda batch: {"texts": list(batch)}, _TEXT_TOKEN_FIELD
+            texts, kind, self.text_batch_limit, lambda batch: {"texts": list(batch)}, TEXT_TOKEN_FIELD
         )
 
     def _embed_images(self, images: Sequence[bytes], kind: str) -> list[list[float]]:
         if not images:
             return []
-        return self._embed_batched(images, kind, self.image_batch_limit, _image_inputs, _IMAGE_TOKEN_FIELD)
+        return self._embed_batched(images, kind, self.image_batch_limit, _image_inputs, IMAGE_TOKEN_FIELD)
 
     def _embed_batched(
         self,

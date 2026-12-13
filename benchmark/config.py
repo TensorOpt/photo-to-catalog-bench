@@ -945,7 +945,9 @@ def _parse_report(b: _Block) -> ReportConfig:
 
 # --- prices sections -------------------------------------------------------------------------
 
-_PRICE_UNITS = ("per_1m_tokens", "per_1k_search_units")
+#: The ``unit`` values of ``prices.yaml`` and the rerank ``billing_unit`` each corresponds to (DESIGN.md §9.7).
+PRICE_UNIT_BILLING: Mapping[str, str] = MappingProxyType({"per_1m_tokens": "tokens", "per_1k_search_units": "search_units"})
+_PRICE_UNITS = tuple(PRICE_UNIT_BILLING)
 _price = _nullable(_float(ge=0))
 
 

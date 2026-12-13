@@ -100,3 +100,11 @@ def test_load_query_image_refuses_a_missing_file(tmp_path: Path) -> None:
     (prepared / row.query_path).unlink()
     with pytest.raises(PreparedDataError, match=row.query_id):
         load_query_image(prepared, row)
+
+
+@pytest.mark.parametrize("line", ['{"product_id": "P1"}', "not json", "[1]"])
+def test_read_products_rejects_a_row_that_is_not_a_product(tmp_path: Path, line: str) -> None:
+    prepared = build_prepared(tmp_path)
+    (prepared / "products.jsonl").write_text(line + "\n")
+    with pytest.raises(PreparedDataError, match="line 1"):
+        read_products(prepared)
