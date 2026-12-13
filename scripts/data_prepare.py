@@ -27,11 +27,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
+    except FileNotFoundError as exc:  # raised by load_config for a missing config.yaml; any other one is a bug
+        logger.error("config file not found: %s", exc.filename)
+        return 2
+    except ConfigError as exc:
+        logger.error("%s", exc)
+        return 2
+    try:
         setup_logging(log_dir=config.paths.logs_dir, name="data_prepare")
         run_prepare(config)
-    except FileNotFoundError as exc:  # raised by load_config for a missing config.yaml
-        logger.error("file not found: %s", exc.filename)
-        return 2
     except ConfigError as exc:
         logger.error("%s", exc)
         return 2

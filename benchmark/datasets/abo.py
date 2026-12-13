@@ -97,8 +97,8 @@ class RenderRef:
 
     group_id: str
     model_id: str
-    env_map: int  # for sorting and the seeded pick only
-    view_id: int  # for sorting and the seeded pick only
+    env_map: int  # sorting, the seeded pick, and the manifest and query CSV columns; never the file name
+    view_id: int  # as env_map
     #: The path in ``abo-mvr.csv`` below its ``train/`` or ``test/`` root, as written there: the member name and
     #: the destination come from this string, never from the integers (DESIGN.md §3.1).
     rel_path: str

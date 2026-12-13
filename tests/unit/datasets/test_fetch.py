@@ -562,6 +562,17 @@ def test_an_archive_member_never_replaces_a_standalone_metadata_file(harness: Ha
     assert (raw / IMAGES_METADATA_KEY).read_bytes() == world.files[IMAGES_METADATA_KEY]
 
 
+def test_extract_archive_skips_a_standalone_path_however_the_member_spells_it(tmp_path: Path) -> None:
+    archive = tmp_path / "a.tar"
+    archive.write_bytes(make_tar([("./keep/me.txt", b"archive"), ("keep//too.txt", b"archive")]))
+    raw = tmp_path / "raw"
+    (raw / "keep").mkdir(parents=True)
+    (raw / "keep" / "me.txt").write_bytes(b"standalone")
+    (raw / "keep" / "too.txt").write_bytes(b"standalone")
+    extract_archive(archive, raw, skip=frozenset({"keep/me.txt", "keep/too.txt"}))
+    assert (raw / "keep" / "me.txt").read_bytes() == b"standalone" and (raw / "keep" / "too.txt").read_bytes() == b"standalone"
+
+
 def test_extract_archive_skips_the_members_it_is_told_to(tmp_path: Path) -> None:
     archive = tmp_path / "a.tar"
     archive.write_bytes(make_tar([("keep/me.txt", b"archive"), ("other.txt", b"o")]))

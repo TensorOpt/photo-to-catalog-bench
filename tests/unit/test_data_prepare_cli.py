@@ -51,3 +51,21 @@ def test_main_logs_to_data_prepare_in_the_configured_logs_dir(monkeypatch: pytes
     monkeypatch.setattr(data_prepare, "run_prepare", lambda config: {})
     assert data_prepare.main(["--config", str(ROOT / "config.yaml")]) == 0
     assert calls == [{"log_dir": Path("logs"), "name": "data_prepare"}]
+
+
+def test_main_says_config_file_not_found_only_for_the_config_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    missing = tmp_path / "missing.yaml"
+    with caplog.at_level("ERROR"):
+        assert data_prepare.main(["--config", str(missing)]) == 2
+    assert f"config file not found: {missing}" in caplog.text
+    caplog.clear()
+
+    def failing(*_args: Any, **_kwargs: Any) -> None:
+        raise FileNotFoundError(2, "No such file or directory", "logs/elsewhere")
+
+    monkeypatch.setattr(data_prepare, "run_prepare", failing)
+    with caplog.at_level("ERROR"), pytest.raises(FileNotFoundError, match="elsewhere"):
+        data_prepare.main(["--config", str(ROOT / "config.yaml")])
+    assert "file not found" not in caplog.text

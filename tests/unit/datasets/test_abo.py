@@ -175,6 +175,19 @@ def test_a_zero_padded_render_path_keeps_its_spelling_and_its_integers_only_sort
     assert refs[0].dest == "renders/M1/00/render_05.jpg"
 
 
+def test_two_spellings_of_one_view_give_the_same_result_in_either_row_order(tmp_path: Path) -> None:
+    import lzma
+
+    paths = ("train/M1/render/00/render_5.jpg", "train/M1/render/00/render_05.jpg")
+    for order in (paths, paths[::-1]):
+        rows = ["split_set,class_id,group_id,image_id,image_type,path,meta"]
+        rows += [f"train,1,G1,x,render,{path},m" for path in order]
+        mvr_path = tmp_path / "abo-mvr.csv.xz"
+        mvr_path.write_bytes(lzma.compress(("\n".join(rows) + "\n").encode()))
+        refs = read_mvr(mvr_path).renders[("G1", "M1")]
+        assert [r.rel_path for r in refs] == ["M1/render/00/render_05.jpg"]  # the smaller string, not the first row
+
+
 def test_read_mvr_rejects_an_unknown_split_label(tmp_path: Path) -> None:
     import lzma
 

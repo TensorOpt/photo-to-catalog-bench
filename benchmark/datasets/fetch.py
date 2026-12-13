@@ -197,7 +197,7 @@ def extract_archive(archive: Path, raw_dir: Path, *, skip: frozenset[str] = froz
             destination = _safe_destination(member.name, raw_dir, archive)
             if member.isdir():
                 destination.mkdir(parents=True, exist_ok=True)
-            elif member.isreg() and member.name in skip:
+            elif member.isreg() and destination.relative_to(raw_dir).as_posix() in skip:  # normalised, as ``./x`` is ``x``
                 logger.info("not extracting %s from %s: the standalone file wins", member.name, archive)
             elif member.isreg():
                 source = tar.extractfile(member)
