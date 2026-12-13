@@ -701,3 +701,15 @@ def test_rerank_secret_is_read_on_first_use(monkeypatch: pytest.MonkeyPatch) -> 
     with pytest.raises(ConfigError, match=KEY_VAR):
         reranker.rerank_scores("q", ["d0"])
     assert http.sent == []
+
+
+def test_a_response_model_id_is_recorded_as_model_id_returned() -> None:
+    # Pins _MODEL_ID_FIELD, unconfirmed until DESIGN.md §2 items 7 and 8.
+    embedder, _ = make_embedder(lambda payload: {**embed_body(payload), "model": "embed-v5.0-pro"})
+    embedder.embed_queries(["a"])
+    meta = embedder.read_call()
+    assert meta is not None and meta.model_id_returned == "embed-v5.0-pro"
+    reranker, _ = make_reranker(lambda payload: {**rerank_body(payload), "model": "rerank-v5.0-pro"})
+    reranker.rerank_scores("q", ["d"])
+    meta = reranker.read_call()
+    assert meta is not None and meta.model_id_returned == "rerank-v5.0-pro"

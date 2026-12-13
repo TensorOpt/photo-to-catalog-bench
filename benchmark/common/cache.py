@@ -427,7 +427,8 @@ class CachingEmbedder(Embedder):
     """Serve cached vectors, send only the misses to the inner embedder (DESIGN.md §5.9).
 
     ``batch_limit`` is the connector's batch limit: the misses go out in chunks of at most that
-    many, one inner call per chunk, each chunk stored with its own ``CallMeta`` (``None``: one call).
+    many, one inner call per chunk, each chunk stored with its own ``CallMeta``. It is required:
+    without it one batch record could cover several API requests (DESIGN.md §10.3).
     """
 
     def __init__(
@@ -437,12 +438,14 @@ class CachingEmbedder(Embedder):
         *,
         mode: CacheMode,
         scope: CacheScope,
+        batch_limit: int,
         read_call: CallReader | None = None,
-        batch_limit: int | None = None,
     ) -> None:
         if scope.call_type != "embed_text":
             raise ValueError(f"CachingEmbedder needs an embed_text scope, got {scope.call_type!r}")
         self._inner, self._cache, self._mode, self._scope = inner, cache, CacheMode(mode), scope
+        if batch_limit < 1:
+            raise ValueError(f"batch_limit must be at least 1, got {batch_limit}")
         self._read_call, self._batch_limit = read_call, batch_limit
         self.id = inner.id
 
@@ -496,12 +499,14 @@ class CachingImageEmbedder(ImageEmbedder):
         *,
         mode: CacheMode,
         scope: CacheScope,
+        batch_limit: int,
         read_call: CallReader | None = None,
-        batch_limit: int | None = None,
     ) -> None:
         if scope.call_type != "embed_image":
             raise ValueError(f"CachingImageEmbedder needs an embed_image scope, got {scope.call_type!r}")
         self._inner, self._cache, self._mode, self._scope = inner, cache, CacheMode(mode), scope
+        if batch_limit < 1:
+            raise ValueError(f"batch_limit must be at least 1, got {batch_limit}")
         self._read_call, self._batch_limit = read_call, batch_limit
         self.id = inner.id
 

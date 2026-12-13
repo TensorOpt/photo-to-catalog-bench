@@ -38,6 +38,7 @@ from scripts import cache_purge, cache_stats, cache_verify
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ABS_TOL = 1e-6
+LARGE_LIMIT = 1000  # a limit no test batch reaches, where chunking is not exercised
 
 
 # --- stubs: outputs derived from the inputs, so a dropped key field changes a number ------------
@@ -169,7 +170,7 @@ def cache(tmp_path: Path) -> DiskCache:
 
 
 def make_embedder(
-    cache: DiskCache, mode: CacheMode, scope: CacheScope | None = None, *, batch_limit: int | None = None
+    cache: DiskCache, mode: CacheMode, scope: CacheScope | None = None, *, batch_limit: int = LARGE_LIMIT
 ) -> tuple[CachingEmbedder, StubEmbedder]:
     inner = StubEmbedder()
     return (
@@ -202,7 +203,7 @@ def make_reranker(
 
 
 def make_image_embedder(
-    cache: DiskCache, mode: CacheMode, scope: CacheScope | None = None, *, batch_limit: int | None = None
+    cache: DiskCache, mode: CacheMode, scope: CacheScope | None = None, *, batch_limit: int = LARGE_LIMIT
 ) -> tuple[CachingImageEmbedder, StubImageEmbedder]:
     inner = StubImageEmbedder()
     return (
@@ -548,13 +549,13 @@ def test_embedder_delegates_id_dim_and_counters(cache: DiskCache) -> None:
 
 def test_embedder_scope_must_be_embed_text(cache: DiskCache) -> None:
     with pytest.raises(ValueError, match="embed_text"):
-        CachingEmbedder(StubEmbedder(), cache, mode=CacheMode.OFF, scope=rerank_scope())
+        CachingEmbedder(StubEmbedder(), cache, mode=CacheMode.OFF, scope=rerank_scope(), batch_limit=LARGE_LIMIT)
 
 
 def test_unknown_mode_raises_before_the_client_is_called(cache: DiskCache) -> None:
     inner = StubEmbedder()
     with pytest.raises(ValueError):
-        CachingEmbedder(inner, cache, mode="bogus", scope=embed_scope())  # type: ignore[arg-type]
+        CachingEmbedder(inner, cache, mode="bogus", scope=embed_scope(), batch_limit=LARGE_LIMIT)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         CachingRerankClient(StubReranker(), cache, mode="bogus", scope=rerank_scope(), pointwise=True)  # type: ignore[arg-type]
     assert inner.sent == []
@@ -562,7 +563,7 @@ def test_unknown_mode_raises_before_the_client_is_called(cache: DiskCache) -> No
 
 def test_plain_string_mode_is_coerced(cache: DiskCache) -> None:
     inner = StubEmbedder()
-    wrapped = CachingEmbedder(inner, cache, mode="read_only", scope=embed_scope())  # type: ignore[arg-type]
+    wrapped = CachingEmbedder(inner, cache, mode="read_only", scope=embed_scope(), batch_limit=LARGE_LIMIT)  # type: ignore[arg-type]
     with pytest.raises(CacheMissError):
         wrapped.embed_queries(["a"])
     assert inner.sent == [] and raw_rows(cache) == []
@@ -613,7 +614,9 @@ def test_batch_size_is_the_unique_items_sent_and_shares_sum_to_the_batch_usage(c
 
 
 def test_usage_and_model_id_are_null_without_a_reader(cache: DiskCache) -> None:
-    wrapped = CachingEmbedder(StubEmbedder(), cache, mode=CacheMode.READ_WRITE, scope=embed_scope())
+    wrapped = CachingEmbedder(
+        StubEmbedder(), cache, mode=CacheMode.READ_WRITE, scope=embed_scope(), batch_limit=LARGE_LIMIT
+    )
     wrapped.embed_queries(["a"])
     (entry,) = stored_entries(cache)
     assert entry["usage"] is None and entry["batch"]["usage"] is None
@@ -732,7 +735,9 @@ def test_image_embedder_delegates_id_dim_and_counters(cache: DiskCache) -> None:
 
 def test_image_embedder_scope_must_be_embed_image(cache: DiskCache) -> None:
     with pytest.raises(ValueError, match="embed_image"):
-        CachingImageEmbedder(StubImageEmbedder(), cache, mode=CacheMode.OFF, scope=embed_scope())
+        CachingImageEmbedder(
+            StubImageEmbedder(), cache, mode=CacheMode.OFF, scope=embed_scope(), batch_limit=LARGE_LIMIT
+        )
 
 
 def test_image_empty_input_returns_empty_without_a_call(cache: DiskCache) -> None:
@@ -767,7 +772,7 @@ def test_five_misses_with_limit_2_are_three_calls_with_their_own_batch_records(c
 def test_chunked_results_match_unchunked_results(cache: DiskCache) -> None:
     texts = [f"t{i}" for i in range(5)]
     chunked, _ = make_embedder(cache, CacheMode.OFF, batch_limit=2)
-    whole, _ = make_embedder(cache, CacheMode.OFF)
+    whole, _ = make_embedder(cache, CacheMode.OFF, batch_limit=5)
     assert [vector_bytes(v) for v in chunked.embed_queries(texts)] == [vector_bytes(v) for v in whole.embed_queries(texts)]
 
 
@@ -1094,3 +1099,19 @@ def test_verify_command_exit_codes(
     conn.close()
     assert cache_verify.main(["--config", str(config_path)]) == 1
     assert key in capsys.readouterr().out
+
+
+def test_the_embedding_decorators_require_a_batch_limit(cache: DiskCache) -> None:
+    # Without a limit one batch record would cover several API requests (DESIGN.md §10.3).
+    with pytest.raises(TypeError, match="batch_limit"):
+        CachingEmbedder(StubEmbedder(), cache, mode=CacheMode.OFF, scope=embed_scope())  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="batch_limit"):
+        CachingImageEmbedder(StubImageEmbedder(), cache, mode=CacheMode.OFF, scope=image_scope())  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_a_batch_limit_below_1_is_rejected_at_construction(cache: DiskCache, limit: int) -> None:
+    with pytest.raises(ValueError, match="batch_limit"):
+        CachingEmbedder(StubEmbedder(), cache, mode=CacheMode.OFF, scope=embed_scope(), batch_limit=limit)
+    with pytest.raises(ValueError, match="batch_limit"):
+        CachingImageEmbedder(StubImageEmbedder(), cache, mode=CacheMode.OFF, scope=image_scope(), batch_limit=limit)
