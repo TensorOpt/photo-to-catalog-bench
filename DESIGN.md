@@ -1002,7 +1002,14 @@ benchmark/
     ranking.py          # (house) rerank_local, tie-break rule
     cache.py            # (house) DiskCache, _serve_cached, caching decorators; namespaced schema and modes (5.9)
     logging_setup.py    # (house) unchanged
-  datasets/abo.py       # fetch (selective S3), gallery, queries, relevance groups
+  datasets/
+    abo.py              # shared selection rules of fetch and prepare: listings, groups, gallery predicate, render and spin picks
+    layout.py           # raw layout, bucket keys and manifest vocabulary (one home)
+    fetch.py            # bench data fetch: listings, downloads, extraction, manifest (3.1)
+    tar_index.py        # member index of the render archive (3.1)
+    prepare.py          # bench data prepare: gallery, groups, queries, spin set (3.2 to 3.7)
+    documents.py        # document text (3.2)
+    images.py           # image normalisation and encoding (3.6)
   providers/
     inference.py        # (house) HttpClient.post_json, CohereEmbedder, CohereReranker; plus image embedding and the VLM connector
     local_image.py      # open-weight variants (optional dependency group)
