@@ -705,6 +705,10 @@ _INPUT_TYPES: Mapping[str, str] = {"query": "search_query", "document": "search_
 #: Usage field billing a text batch (``meta.billed_units``).
 _TEXT_TOKEN_FIELD = "input_tokens"
 
+#: unconfirmed until DESIGN.md §2 items 7 and 8: the response field with the model ID; the
+#: responses are not documented to carry one, so ``model_id_returned`` is usually ``None``.
+_MODEL_ID_FIELD = "model"
+
 #: unconfirmed until DESIGN.md §2 item 7: the request field holding image data URLs.
 _IMAGE_INPUT_FIELD = "images"
 #: unconfirmed until DESIGN.md §2 item 7: the data URL prefix (prepared images are JPEG, §3.6).
@@ -777,8 +781,8 @@ class _CohereConnector:
     def read_call(self) -> CallMeta | None:
         """Raw usage and returned model ID of the most recent API call, ``None`` before the first.
 
-        A caching decorator reads it right after one inner call, so that call must be one API
-        request: pass at most one batch (``batch_size_text`` or ``batch_size_image``) per call.
+        A caching decorator reads it right after each inner call, which it keeps to one API
+        request by chunking at :attr:`CohereEmbedder.batch_limit_text` or ``batch_limit_image``.
         """
         return self._last_call
 
@@ -797,8 +801,7 @@ class _CohereConnector:
         )
         self._n_calls += 1
         self._n_docs += n_docs
-        # unconfirmed until DESIGN.md §2 items 7 and 8: the responses are not documented to carry a model ID.
-        returned = response.body.get("model")
+        returned = response.body.get(_MODEL_ID_FIELD)
         self._last_call = CallMeta(response.record.usage, returned if isinstance(returned, str) else None)
         return response
 
@@ -858,6 +861,16 @@ class CohereEmbedder(_CohereConnector, Embedder, ImageEmbedder):
             raise ConfigError("models.embed.output_dimension is null; set it in config.yaml")
         return self._config.output_dimension
 
+    @property
+    def batch_limit_text(self) -> int:
+        """Most texts per API request (``batch_size_text``); the caching decorator chunks at it."""
+        return self._config.batch_size_text
+
+    @property
+    def batch_limit_image(self) -> int:
+        """Most images per API request: ``batch_size_image``, or 1 while it is null (DESIGN.md §9.6)."""
+        return 1 if self._config.batch_size_image is None else self._config.batch_size_image
+
     def cache_scope(self, call_type: str, proxy: ProxyConfig) -> CacheScope:
         """The cache scope of this connector's ``embed_text`` or ``embed_image`` calls (DESIGN.md §5.9)."""
         if call_type not in ("embed_text", "embed_image"):
@@ -897,10 +910,7 @@ class CohereEmbedder(_CohereConnector, Embedder, ImageEmbedder):
     def _embed_images(self, images: Sequence[bytes], kind: str) -> list[list[float]]:
         if not images:
             return []
-        batch_size = self._config.batch_size_image
-        if batch_size is None:
-            raise ConfigError("models.embed.batch_size_image is null; set it from DESIGN.md §2 item 7")
-        return self._embed_batched(images, kind, batch_size, _image_inputs, _IMAGE_TOKEN_FIELD)
+        return self._embed_batched(images, kind, self.batch_limit_image, _image_inputs, _IMAGE_TOKEN_FIELD)
 
     def _embed_batched(
         self,

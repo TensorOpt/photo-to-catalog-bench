@@ -15,6 +15,7 @@ import pytest
 
 from benchmark.common.cache import (
     CacheMode,
+    CachingEmbedder,
     CachingImageEmbedder,
     CachingRerankClient,
     DiskCache,
@@ -138,6 +139,10 @@ class FakeHttp(HttpClient):
             cache_status=None,
         )
         return JsonResponse(body, record)
+
+
+def vector_bytes(vec: Sequence[float]) -> bytes:
+    return np.asarray(vec, dtype="<f4").tobytes()
 
 
 def vector(seed: int, *, norm: float = 3.0, dim: int = DIM) -> list[float]:
@@ -268,11 +273,18 @@ def test_image_batches_follow_batch_size_image() -> None:
     assert [len(call.payload["images"]) for call in http.sent] == [1, 1]
 
 
-def test_image_batch_size_null_raises_before_any_call() -> None:
+def test_image_batch_size_null_means_one_image_per_call() -> None:
+    # Verify commands and `run` embed query images one per call (DESIGN.md §9.6).
     embedder, http = make_embedder(batch_size_image=None)
-    with pytest.raises(ConfigError, match="batch_size_image"):
-        embedder.embed_image_queries([IMAGE_A])
-    assert http.sent == []
+    assert embedder.batch_limit_image == 1
+    assert len(embedder.embed_image_queries([IMAGE_A])) == 1
+    embedder.embed_image_queries([IMAGE_A, IMAGE_B])
+    assert [len(call.payload["images"]) for call in http.sent] == [1, 1, 1]
+
+
+def test_the_connector_exposes_its_batch_limits() -> None:
+    embedder, _ = make_embedder(batch_size_text=7, batch_size_image=3)
+    assert (embedder.batch_limit_text, embedder.batch_limit_image) == (7, 3)
 
 
 def test_empty_input_makes_no_call() -> None:
@@ -482,6 +494,26 @@ def test_embedder_cache_scopes() -> None:
         embedder.cache_scope("rerank", NO_PROXY)
 
 
+def test_a_chunked_decorator_stores_one_api_request_per_batch_record(cache: DiskCache) -> None:
+    embedder, http = make_embedder(batch_size_text=2)
+    cached = CachingEmbedder(
+        embedder,
+        cache,
+        mode=CacheMode.READ_WRITE,
+        scope=embedder.cache_scope("embed_text", NO_PROXY),
+        read_call=embedder.read_call,
+        batch_limit=embedder.batch_limit_text,
+    )
+    cached.embed_documents(["a", "b", "c", "d", "e"])
+    assert [len(call.payload["texts"]) for call in http.sent] == [2, 2, 1]
+    entries = cache.get_many(
+        "embed_text/embed-v5.0-pro",
+        [key for _, key in cache.all_keys()],
+    )
+    usage = sorted((e["batch"]["batch_size"], e["batch"]["usage"]["input_tokens"]) for e in entries.values())
+    assert usage == [(1, 10), (2, 20), (2, 20), (2, 20), (2, 20)]
+
+
 def test_embedder_scope_changes_with_the_output_dimension() -> None:
     small, _ = make_embedder(output_dimension=256)
     large, _ = make_embedder(output_dimension=1024)
@@ -496,11 +528,12 @@ def test_cached_image_embedder_over_the_connector(cache: DiskCache) -> None:
         mode=CacheMode.READ_WRITE,
         scope=embedder.cache_scope("embed_image", NO_PROXY),
         read_call=embedder.read_call,
+        batch_limit=embedder.batch_limit_image,
     )
     first = cached.embed_image_queries([IMAGE_A, IMAGE_B])
     again = cached.embed_image_queries([IMAGE_A, IMAGE_B])
     as_document = cached.embed_image_documents([IMAGE_A])
-    assert again == first
+    assert [vector_bytes(v) for v in again] == [vector_bytes(v) for v in first]
     assert len(as_document) == 1
     assert [call.payload["input_type"] for call in http.sent] == ["search_query", "search_document"]
 

@@ -24,7 +24,9 @@ from benchmark.common.cache import (
     CachingImageEmbedder,
     CachingRerankClient,
     CallMeta,
+    Computed,
     DiskCache,
+    _serve_cached,
     cache_key,
     decode_vector,
     encode_vector,
@@ -167,11 +169,18 @@ def cache(tmp_path: Path) -> DiskCache:
 
 
 def make_embedder(
-    cache: DiskCache, mode: CacheMode, scope: CacheScope | None = None
+    cache: DiskCache, mode: CacheMode, scope: CacheScope | None = None, *, batch_limit: int | None = None
 ) -> tuple[CachingEmbedder, StubEmbedder]:
     inner = StubEmbedder()
     return (
-        CachingEmbedder(inner, cache, mode=mode, scope=scope or embed_scope(), read_call=lambda: CallMeta(inner.last_usage, "returned-model")),
+        CachingEmbedder(
+            inner,
+            cache,
+            mode=mode,
+            scope=scope or embed_scope(),
+            read_call=lambda: CallMeta(inner.last_usage, "returned-model"),
+            batch_limit=batch_limit,
+        ),
         inner,
     )
 
@@ -193,7 +202,7 @@ def make_reranker(
 
 
 def make_image_embedder(
-    cache: DiskCache, mode: CacheMode, scope: CacheScope | None = None
+    cache: DiskCache, mode: CacheMode, scope: CacheScope | None = None, *, batch_limit: int | None = None
 ) -> tuple[CachingImageEmbedder, StubImageEmbedder]:
     inner = StubImageEmbedder()
     return (
@@ -203,6 +212,7 @@ def make_image_embedder(
             mode=mode,
             scope=scope or image_scope(),
             read_call=lambda: CallMeta(inner.last_usage, "returned-model"),
+            batch_limit=batch_limit,
         ),
         inner,
     )
@@ -559,7 +569,7 @@ def test_plain_string_mode_is_coerced(cache: DiskCache) -> None:
 
 
 def test_serve_cached_rejects_an_unknown_mode(cache: DiskCache) -> None:
-    from benchmark.common.cache import Computed, _serve_cached
+    from benchmark.common.cache import _serve_cached
 
     def compute(indexes: list[int]) -> Computed:
         raise AssertionError("must not be called")
@@ -729,6 +739,77 @@ def test_image_empty_input_returns_empty_without_a_call(cache: DiskCache) -> Non
     wrapped, inner = make_image_embedder(cache, CacheMode.READ_WRITE)
     assert wrapped.embed_image_queries([]) == []
     assert inner.sent == []
+
+
+# --- chunking at the connector's batch limit (DESIGN.md §10.3) ---------------------------------
+
+
+def chunk_batches(cache: DiskCache, namespace: str, requests: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    entries = cache.get_many(namespace, [cache_key(r) for r in requests])
+    return [entries[cache_key(r)] for r in requests]
+
+
+def test_five_misses_with_limit_2_are_three_calls_with_their_own_batch_records(cache: DiskCache) -> None:
+    wrapped, inner = make_embedder(cache, CacheMode.READ_WRITE, batch_limit=2)
+    texts = [f"t{i}" for i in range(5)]
+    wrapped.embed_documents(texts)
+    assert inner.sent == [texts[0:2], texts[2:4], texts[4:5]]
+    requests = [embed_scope().request({"text": t}, {"input_type": "document"}) for t in texts]
+    entries = chunk_batches(cache, embed_scope().namespace, requests)
+    assert [e["batch"]["batch_size"] for e in entries] == [2, 2, 2, 2, 1]
+    ids = [e["batch"]["batch_id"] for e in entries]
+    assert ids[0] == ids[1] and ids[2] == ids[3] and len({ids[0], ids[2], ids[4]}) == 3
+    assert [e["batch"]["usage"]["input_tokens"] for e in entries] == [20, 20, 20, 20, 10]
+    total = sum(e["batch"]["usage"]["input_tokens"] / e["batch"]["batch_size"] for e in entries)
+    assert np.isclose(total, 10 * len(texts), rtol=0.0, atol=ABS_TOL)
+
+
+def test_chunked_results_match_unchunked_results(cache: DiskCache) -> None:
+    texts = [f"t{i}" for i in range(5)]
+    chunked, _ = make_embedder(cache, CacheMode.OFF, batch_limit=2)
+    whole, _ = make_embedder(cache, CacheMode.OFF)
+    assert [vector_bytes(v) for v in chunked.embed_queries(texts)] == [vector_bytes(v) for v in whole.embed_queries(texts)]
+
+
+def test_write_only_duplicates_count_in_the_chunk_batch_size(cache: DiskCache) -> None:
+    wrapped, inner = make_embedder(cache, CacheMode.WRITE_ONLY, batch_limit=2)
+    wrapped.embed_documents(["a", "a", "b"])
+    assert inner.sent == [["a", "a"], ["b"]]
+    sizes = {e["request"]["inputs"]["text"]: e["batch"]["batch_size"] for e in stored_entries(cache)}
+    assert sizes == {"a": 2, "b": 1}
+
+
+def test_a_failure_on_chunk_3_leaves_chunks_1_and_2_stored(cache: DiskCache) -> None:
+    wrapped, inner = make_embedder(cache, CacheMode.READ_WRITE, batch_limit=2)
+    texts = [f"t{i}" for i in range(5)]
+    original = inner._embed
+
+    def failing(batch: Sequence[str], kind: str) -> list[list[float]]:
+        if len(inner.sent) == 2:
+            inner.sent.append(list(batch))
+            raise RuntimeError("provider error")
+        return original(batch, kind)
+
+    inner._embed = failing  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        wrapped.embed_documents(texts)
+    assert len(stored_entries(cache)) == 4
+    inner._embed = original  # type: ignore[method-assign]
+    inner.sent.clear()
+    wrapped.embed_documents(texts)
+    assert inner.sent == [texts[4:5]]
+
+
+def test_image_misses_are_chunked_too(cache: DiskCache) -> None:
+    wrapped, inner = make_image_embedder(cache, CacheMode.READ_WRITE, batch_limit=2)
+    wrapped.embed_image_queries(IMAGES[:5])
+    assert [len(batch) for _, batch in inner.sent] == [2, 2, 1]
+    assert sorted(e["batch"]["batch_size"] for e in stored_entries(cache)) == [1, 2, 2, 2, 2]
+
+
+def test_serve_cached_rejects_a_chunk_size_below_1(cache: DiskCache) -> None:
+    with pytest.raises(ValueError, match="chunk_size"):
+        _serve_cached(cache, CacheMode.OFF, "ns", [{"a": 1}], lambda idx: Computed([0], None), chunk_size=0)
 
 # --- rerank ------------------------------------------------------------------------------------
 

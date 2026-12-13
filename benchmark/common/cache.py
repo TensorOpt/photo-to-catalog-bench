@@ -335,6 +335,8 @@ def _serve_cached(
     namespace: str,
     requests: Sequence[Mapping[str, Any]],
     compute: Callable[[list[int]], Computed],
+    *,
+    chunk_size: int | None = None,
 ) -> list[Any]:
     """Return one response per request, aligned to ``requests`` (DESIGN.md §5.9).
 
@@ -347,8 +349,13 @@ def _serve_cached(
       called.
     - ``off``: every request is sent, nothing is read or stored.
 
-    If ``compute`` raises, or returns the wrong number of responses, nothing is stored.
+    ``compute`` is called once per chunk of at most ``chunk_size`` requests to send (all of them in
+    one call when ``None``), so each call is one API request and each chunk is stored with its own
+    batch record (DESIGN.md §10.3). If ``compute`` raises, or returns the wrong number of
+    responses, that chunk stores nothing and earlier chunks stay stored.
     """
+    if chunk_size is not None and chunk_size < 1:
+        raise ValueError(f"chunk_size must be at least 1, got {chunk_size}")
     if not requests:
         return []
     keys = [cache_key(request) for request in requests]
@@ -377,29 +384,30 @@ def _serve_cached(
     if not to_send:
         return [hits[key]["response"] for key in keys]
 
-    computed = compute(to_send)
-    if len(computed.responses) != len(to_send):
-        raise ValueError(
-            f"client returned {len(computed.responses)} responses for {len(to_send)} items sent"
-        )
-    sent_response = dict(zip(to_send, computed.responses, strict=True))
-
-    if mode is CacheMode.READ_WRITE or mode is CacheMode.WRITE_ONLY:
-        batch_id = uuid.uuid4().hex
-        cache.set_many(
-            namespace,
-            {
-                keys[index]: _entry(
-                    requests[index],
-                    response,
-                    batch_id=batch_id,
-                    batch_size=computed.batch_size or len(to_send),
-                    meta=computed.meta,
-                    item_usage=computed.item_usage,
-                )
-                for index, response in sent_response.items()
-            },
-        )
+    sent_response: dict[int, Any] = {}
+    step = chunk_size or len(to_send)
+    for start in range(0, len(to_send), step):
+        chunk = to_send[start : start + step]
+        computed = compute(chunk)
+        if len(computed.responses) != len(chunk):
+            raise ValueError(f"client returned {len(computed.responses)} responses for {len(chunk)} items sent")
+        sent_response.update(zip(chunk, computed.responses, strict=True))
+        if mode is CacheMode.READ_WRITE or mode is CacheMode.WRITE_ONLY:
+            batch_id = uuid.uuid4().hex
+            cache.set_many(
+                namespace,
+                {
+                    keys[index]: _entry(
+                        requests[index],
+                        response,
+                        batch_id=batch_id,
+                        batch_size=computed.batch_size or len(chunk),
+                        meta=computed.meta,
+                        item_usage=computed.item_usage,
+                    )
+                    for index, response in zip(chunk, computed.responses, strict=True)
+                },
+            )
 
     if mode is CacheMode.READ_WRITE:
         by_key = {key: entry["response"] for key, entry in hits.items()}
@@ -416,7 +424,11 @@ CallReader = Callable[[], CallMeta | None]
 
 
 class CachingEmbedder(Embedder):
-    """Serve cached vectors, send only the misses to the inner embedder (DESIGN.md §5.9)."""
+    """Serve cached vectors, send only the misses to the inner embedder (DESIGN.md §5.9).
+
+    ``batch_limit`` is the connector's batch limit: the misses go out in chunks of at most that
+    many, one inner call per chunk, each chunk stored with its own ``CallMeta`` (``None``: one call).
+    """
 
     def __init__(
         self,
@@ -426,11 +438,12 @@ class CachingEmbedder(Embedder):
         mode: CacheMode,
         scope: CacheScope,
         read_call: CallReader | None = None,
+        batch_limit: int | None = None,
     ) -> None:
         if scope.call_type != "embed_text":
             raise ValueError(f"CachingEmbedder needs an embed_text scope, got {scope.call_type!r}")
         self._inner, self._cache, self._mode, self._scope = inner, cache, CacheMode(mode), scope
-        self._read_call = read_call
+        self._read_call, self._batch_limit = read_call, batch_limit
         self.id = inner.id
 
     @property
@@ -463,7 +476,9 @@ class CachingEmbedder(Embedder):
             )
 
         # A fresh vector is served from its stored form too, so a miss and a hit are bit-identical.
-        encoded = _serve_cached(self._cache, self._mode, self._scope.namespace, requests, compute)
+        encoded = _serve_cached(
+            self._cache, self._mode, self._scope.namespace, requests, compute, chunk_size=self._batch_limit
+        )
         return [decode_vector(item) for item in encoded]
 
 
@@ -482,11 +497,12 @@ class CachingImageEmbedder(ImageEmbedder):
         mode: CacheMode,
         scope: CacheScope,
         read_call: CallReader | None = None,
+        batch_limit: int | None = None,
     ) -> None:
         if scope.call_type != "embed_image":
             raise ValueError(f"CachingImageEmbedder needs an embed_image scope, got {scope.call_type!r}")
         self._inner, self._cache, self._mode, self._scope = inner, cache, CacheMode(mode), scope
-        self._read_call = read_call
+        self._read_call, self._batch_limit = read_call, batch_limit
         self.id = inner.id
 
     @property
@@ -522,7 +538,9 @@ class CachingImageEmbedder(ImageEmbedder):
             )
 
         # As for text, a fresh vector is served from its stored form, so a miss and a hit are bit-identical.
-        encoded = _serve_cached(self._cache, self._mode, self._scope.namespace, requests, compute)
+        encoded = _serve_cached(
+            self._cache, self._mode, self._scope.namespace, requests, compute, chunk_size=self._batch_limit
+        )
         return [decode_vector(item) for item in encoded]
 
 
