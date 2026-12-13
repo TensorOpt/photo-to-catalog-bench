@@ -1,8 +1,14 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.41, ready for implementation after the section 2 checks
+Status: design v2.8.42, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.42
+
+Settled with TO-236:
+- **`r_billed` under search-unit billing.** When every document slot was sent live, `r_billed` is the live usage. Otherwise (a partial or full local cache hit, or duplicates removed before sending, all possible only in smoke runs), `r_billed = ceil(n_items_total / 100)` search units: one unit per started block of 100 documents, assuming no document is split into several (the 3.2 guard keeps every document within `max_tokens_per_doc`). Section 2 item 8 confirms the 100-document block; if it finds otherwise, this rule changes with it.
+- **Timing on a partial rerank cache hit.** A call served partly from the local cache is not a full live call: its timing cells (`r_ms_rerank`, `r_ms_rerank_incl_retries`, the composites that include it) are empty, while `r_attempts`, `r_billed` and `r_billed_live` stay filled (5.2 "Empty cells").
 
 ### Changes in v2.8.41
 
@@ -673,7 +679,7 @@ Caption pipeline (A and A+R):
 | `a_embed_tokens` | Embedding tokens for the caption |
 | `r_ms_rerank` | Rerank call, ms |
 | `r_ms_total` | `a_ms_total + r_ms_rerank` |
-| `r_billed` | Rerank usage **as a full live call would bill it**, even on a partial cache hit: with token billing, the sum over all `n_items_total` document slots of each slot's per-item usage: its share of this call (`live usage ÷ n_items_sent`) if its key was sent now, otherwise the stored share of its key (5.5); a key that fills two slots counts twice, as a live call that sends every document (5.9) would bill it; with search-unit billing, the billing rule (section 2 item 8) applied to all `n_items_total` documents. Used for cost estimates |
+| `r_billed` | Rerank usage **as a full live call would bill it**, even on a partial cache hit: with token billing, the sum over all `n_items_total` document slots of each slot's per-item usage: its share of this call (`live usage ÷ n_items_sent`) if its key was sent now, otherwise the stored share of its key (5.5); a key that fills two slots counts twice, as a live call that sends every document (5.9) would bill it; with search-unit billing, the live usage if every slot was sent live, otherwise `ceil(n_items_total / 100)` search units (one per started block of 100 documents, section 2 item 8). Used for cost estimates |
 | `r_billed_live` | Rerank usage actually reported by the API for this call: equal to `r_billed` in measured runs, which never read the cache; at most `r_billed` on a partial hit (under search-unit billing usually equal, since the smaller call still bills a search unit); 0.0 on a full local cache hit, where no call was made. In a replay it holds only that replay's live fill-in usage for the query, and 0.0 for every query without a fill-in call. `v_a_r_fast_billed_live` follows the same rule |
 | `a_vlm_attempts`, `a_embed_attempts`, `r_attempts` | Attempts per API call (5.6): 1 means success on the first try; at most 1 + `max_retries` = 4; **0** means the call was never made because an earlier stage failed or was refused; **empty** means the result came from the local cache (smoke runs only) |
 | `a_error`, `r_error` | Error code if all attempts failed (5.6), else empty |
@@ -705,7 +711,7 @@ Columns appear in this order: shared fields, caption pipeline, image pipeline, t
 
 **Composite timings.** `a_ms_total = a_ms_caption + a_ms_embed + a_ms_search`; `a_ms_total_incl_retries` = VLM call including retries + caption embedding including retries + `a_ms_search`; `r_ms_total = a_ms_total + r_ms_rerank`; `r_ms_total_incl_retries = a_ms_total_incl_retries` + rerank call including retries; `b_ms_total = q_ms_embed + b_ms_search` and `c_ms_total = q_ms_embed + c_ms_search` (the `_incl_retries` forms use `q_ms_embed_incl_retries`); for open-weight variants `v_b_<model>_ms_total = _ms_preprocess + _ms_embed + _ms_search`. The per-call values with retries come from `calls_{ts}.jsonl` (`ms_incl_retries`).
 
-**Empty cells.** A timing cell, simple or composite, is written empty (`""`) when any call it includes failed, was refused, was never made, or was served from the local cache (possible only in smoke runs). Token and usage cells stay filled on a cache hit (stored usage, 10.4) and are empty for calls never made and for calls that failed after all retries (no usage reported). Usage reconstructed from batch shares is fractional, so all usage fields are floats.
+**Empty cells.** A timing cell, simple or composite, is written empty (`""`) when any call it includes failed, was refused, was never made, or was served from the local cache, wholly or in part (possible only in smoke runs). Token and usage cells stay filled on a cache hit (stored usage, 10.4) and are empty for calls never made and for calls that failed after all retries (no usage reported). Usage reconstructed from batch shares is fractional, so all usage fields are floats.
 
 ### 5.3 Latency protocol
 
