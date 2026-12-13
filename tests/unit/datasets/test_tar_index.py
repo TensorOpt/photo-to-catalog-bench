@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from benchmark.datasets.layout import RENDER_MEMBER_ROOT
 from benchmark.datasets.tar_index import (
     TarIndexError,
     build_member_index,
@@ -17,18 +18,18 @@ from benchmark.datasets.tar_index import (
     resync,
     segment_bounds,
 )
-from tests.unit.datasets.world import MEMBER_ROOT, make_tar
+from tests.unit.datasets.world import make_tar
 
 BLOCK = 512
 
 
 def archive_members(count: int = 40) -> list[tuple[str, bytes | None]]:
-    members: list[tuple[str, bytes | None]] = [("LICENSE-CC-BY-4.0.txt", b"l" * 100), (f"{MEMBER_ROOT}/", None)]
+    members: list[tuple[str, bytes | None]] = [("LICENSE-CC-BY-4.0.txt", b"l" * 100), (f"{RENDER_MEMBER_ROOT}/", None)]
     for index in range(count):
         model = f"M{index // 5}"
         if index % 5 == 0:
-            members.append((f"{MEMBER_ROOT}/{model}/", None))
-        members.append((f"{MEMBER_ROOT}/{model}/render/{index % 3}/render_{index}.jpg", bytes([index]) * (300 + index * 97)))
+            members.append((f"{RENDER_MEMBER_ROOT}/{model}/", None))
+        members.append((f"{RENDER_MEMBER_ROOT}/{model}/render/{index % 3}/render_{index}.jpg", bytes([index]) * (300 + index * 97)))
     return members
 
 
@@ -59,26 +60,26 @@ def first_block(blob: bytes) -> bytes:
 
 
 def test_parse_header_reads_name_size_and_typeflag() -> None:
-    blob = make_tar([(f"{MEMBER_ROOT}/M1/render/0/render_1.jpg", b"x" * 1234)])
+    blob = make_tar([(f"{RENDER_MEMBER_ROOT}/M1/render/0/render_1.jpg", b"x" * 1234)])
     header = parse_header(first_block(blob))
     assert header is not None
-    assert (header.name, header.size, header.typeflag) == (f"{MEMBER_ROOT}/M1/render/0/render_1.jpg", 1234, "0")
+    assert (header.name, header.size, header.typeflag) == (f"{RENDER_MEMBER_ROOT}/M1/render/0/render_1.jpg", 1234, "0")
 
 
 def test_parse_header_accepts_the_top_level_license_and_directories() -> None:
     assert parse_header(first_block(make_tar([("LICENSE-CC-BY-4.0.txt", b"x")]))) is not None
-    directory = parse_header(first_block(make_tar([(f"{MEMBER_ROOT}/M1/", None)])))
+    directory = parse_header(first_block(make_tar([(f"{RENDER_MEMBER_ROOT}/M1/", None)])))
     assert directory is not None and directory.typeflag == "5"
 
 
 def test_parse_header_joins_the_ustar_prefix_field() -> None:
-    long_name = f"{MEMBER_ROOT}/" + "d" * 80 + "/" + "e" * 60 + "/render_1.jpg"  # > 100 bytes: prefix field
+    long_name = f"{RENDER_MEMBER_ROOT}/" + "d" * 80 + "/" + "e" * 60 + "/render_1.jpg"  # > 100 bytes: prefix field
     header = parse_header(first_block(make_tar([(long_name, b"x")])))
     assert header is not None and header.name == long_name
 
 
 def test_parse_header_rejects_a_bad_checksum_magic_name_and_zero_block() -> None:
-    good = bytearray(first_block(make_tar([(f"{MEMBER_ROOT}/a", b"x")])))
+    good = bytearray(first_block(make_tar([(f"{RENDER_MEMBER_ROOT}/a", b"x")])))
     assert parse_header(bytes(good)) is not None
     bad_checksum = bytearray(good)
     bad_checksum[0] ^= 1
@@ -92,7 +93,7 @@ def test_parse_header_rejects_a_bad_checksum_magic_name_and_zero_block() -> None
 
 
 def test_parse_header_reads_base256_sizes() -> None:
-    block = bytearray(first_block(make_tar([(f"{MEMBER_ROOT}/a", b"x")])))
+    block = bytearray(first_block(make_tar([(f"{RENDER_MEMBER_ROOT}/a", b"x")])))
     block[124:136] = (0x80).to_bytes(1, "big") + (5 * 1024**3).to_bytes(11, "big")
     block[148:156] = b" " * 8
     checksum = sum(block)
@@ -121,7 +122,7 @@ def test_resync_finds_the_first_valid_header_at_or_after_any_offset() -> None:
 
 
 def test_resync_without_a_valid_header_in_the_window_is_an_error() -> None:
-    blob = make_tar([(f"{MEMBER_ROOT}/big.bin", b"\x07" * 100_000)])
+    blob = make_tar([(f"{RENDER_MEMBER_ROOT}/big.bin", b"\x07" * 100_000)])
     with pytest.raises(TarIndexError, match="no valid header"):
         resync(reader_of(blob), 2 * BLOCK, len(blob), window=10_000)
 
@@ -172,10 +173,10 @@ def test_the_end_of_archive_marker_ends_the_last_segment(tmp_path: Path) -> None
 
 
 def test_a_false_header_inside_file_data_is_an_error(tmp_path: Path) -> None:
-    forged = make_tar([(f"{MEMBER_ROOT}/forged/render_1.jpg", b"y" * 100)])[:BLOCK]  # a valid header block
+    forged = make_tar([(f"{RENDER_MEMBER_ROOT}/forged/render_1.jpg", b"y" * 100)])[:BLOCK]  # a valid header block
     decoy = (forged + b"\0" * BLOCK) * 40  # file data full of valid-looking headers
-    blob = make_tar([(f"{MEMBER_ROOT}/a.bin", b"a" * 2000), (f"{MEMBER_ROOT}/decoy.bin", decoy),
-                     (f"{MEMBER_ROOT}/z.bin", b"z" * 2000)])  # fmt: skip
+    blob = make_tar([(f"{RENDER_MEMBER_ROOT}/a.bin", b"a" * 2000), (f"{RENDER_MEMBER_ROOT}/decoy.bin", decoy),
+                     (f"{RENDER_MEMBER_ROOT}/z.bin", b"z" * 2000)])  # fmt: skip
     with pytest.raises(TarIndexError, match="do not meet"):
         build_member_index(
             lambda: reader_of(blob), len(blob), n_workers=2, progress_dir=tmp_path, index_path=tmp_path / "m.jsonl",
@@ -185,7 +186,7 @@ def test_a_false_header_inside_file_data_is_an_error(tmp_path: Path) -> None:
 
 
 def test_a_pax_record_is_an_error(tmp_path: Path) -> None:
-    blob = make_tar([(f"{MEMBER_ROOT}/é.bin", b"a" * 10)], fmt=tarfile.PAX_FORMAT)  # non-ASCII name: pax record
+    blob = make_tar([(f"{RENDER_MEMBER_ROOT}/é.bin", b"a" * 10)], fmt=tarfile.PAX_FORMAT)  # non-ASCII name: pax record
     with pytest.raises(TarIndexError, match="typeflag"):
         build_member_index(
             lambda: reader_of(blob), len(blob), n_workers=1, progress_dir=tmp_path, index_path=tmp_path / "m.jsonl",
@@ -193,7 +194,7 @@ def test_a_pax_record_is_an_error(tmp_path: Path) -> None:
 
 
 def test_a_gnu_long_name_record_is_an_error(tmp_path: Path) -> None:
-    blob = make_tar([(f"{MEMBER_ROOT}/" + "n" * 300, b"a" * 10)], fmt=tarfile.GNU_FORMAT)
+    blob = make_tar([(f"{RENDER_MEMBER_ROOT}/" + "n" * 300, b"a" * 10)], fmt=tarfile.GNU_FORMAT)
     with pytest.raises(TarIndexError, match="typeflag"):
         build_member_index(
             lambda: reader_of(blob), len(blob), n_workers=1, progress_dir=tmp_path, index_path=tmp_path / "m.jsonl",
@@ -268,15 +269,15 @@ def test_read_members_streams_only_the_wanted_names(tmp_path: Path) -> None:
 
 
 def test_resync_skips_a_valid_header_with_a_foreign_name() -> None:
-    blob = make_tar([("other/x", b"a" * 10), (f"{MEMBER_ROOT}/real.bin", b"b" * 10)])
+    blob = make_tar([("other/x", b"a" * 10), (f"{RENDER_MEMBER_ROOT}/real.bin", b"b" * 10)])
     headers = header_offsets(blob)
     assert resync(reader_of(blob), 0, len(blob), window=len(blob)) == headers[1]
     assert parse_header(blob[:BLOCK], check_name=False) is not None  # it is a valid ustar header
 
 
 def test_a_member_name_that_appears_twice_keeps_the_later_one_and_warns(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    name = f"{MEMBER_ROOT}/dup.bin"
-    blob = make_tar([(name, b"first"), (f"{MEMBER_ROOT}/other.bin", b"o" * 20), (name, b"second one")])
+    name = f"{RENDER_MEMBER_ROOT}/dup.bin"
+    blob = make_tar([(name, b"first"), (f"{RENDER_MEMBER_ROOT}/other.bin", b"o" * 20), (name, b"second one")])
     with tarfile.open(fileobj=io.BytesIO(blob)) as tar:
         offsets = [info.offset_data for info in tar.getmembers() if info.name == name]
     index = tmp_path / "m.jsonl"
@@ -289,7 +290,7 @@ def test_a_member_name_that_appears_twice_keeps_the_later_one_and_warns(tmp_path
 
 
 def test_the_archive_ends_only_at_two_zero_blocks(tmp_path: Path) -> None:
-    good = make_tar([(f"{MEMBER_ROOT}/a.bin", b"a" * 10)])
+    good = make_tar([(f"{RENDER_MEMBER_ROOT}/a.bin", b"a" * 10)])
     end = header_offsets(good)[-1] + 2 * BLOCK  # after the single member: where the marker starts
     assert good[end : end + 2 * BLOCK] == bytes(2 * BLOCK)
     one_zero = good[:end] + bytes(BLOCK) + b"\x01" * BLOCK  # a lone zero block, then something else

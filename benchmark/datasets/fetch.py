@@ -21,9 +21,9 @@ Every ``ListObjectsV2`` result is saved under ``data/raw/s3_listings/`` and reus
 from __future__ import annotations
 
 import csv
+import io
 import itertools
 import json
-import os
 import shutil
 import tarfile
 import threading
@@ -39,9 +39,24 @@ from benchmark.common.determinism import canonical_json, derive_rng
 from benchmark.common.logging_setup import get_logger
 from benchmark.config import Config, ConfigError
 from benchmark.datasets.abo import (
+    AboDataError,
     FetchSelection,
     SelectedObject,
     select_candidates_for_fetch,
+)
+from benchmark.datasets.layout import (
+    IMAGES_METADATA_KEY,
+    KIND_ORIGINAL,
+    KIND_RENDER,
+    KINDS,
+    LISTINGS_CACHE_DIR,
+    MANIFEST_NAME,
+    METADATA_ARCHIVES,
+    MVR_KEY,
+    RENDER_ARCHIVE_KEY,
+    SPINS_METADATA_KEY,
+    STATUS_ABSENT,
+    STATUS_OK,
 )
 from benchmark.datasets.tar_index import (
     ReadRange,
@@ -49,6 +64,7 @@ from benchmark.datasets.tar_index import (
     build_member_index,
     read_members,
 )
+from benchmark.io_csv import write_bytes_atomic
 from benchmark.providers.inference import HttpClient, ProviderError
 
 logger = get_logger(__name__)
@@ -59,14 +75,7 @@ FETCH_TIMEOUT_S = 60.0
 MANIFEST_COLUMNS = (
     "kind", "key", "product_id", "image_id", "env_map", "view_id", "frame_index", "listed_size", "status",
 )  # fmt: skip
-#: The kinds of fetched object, in the order the absent counts are logged (DESIGN.md §3.1, §10.4).
-ABSENT_LOG_KINDS = ("render", "spin_frame", "original")
-RENDER_ARCHIVE_KEY = "archives/abo-benchmark-material.tar"
 MEMBER_INDEX_NAME = "abo-benchmark-material.members.jsonl"
-METADATA_ARCHIVES = ("archives/abo-listings.tar", "archives/abo-images-small.tar")
-MVR_KEY = "benchmarks/abo-mvr.csv.xz"
-IMAGES_METADATA_KEY = "images/metadata/images.csv.gz"
-SPINS_METADATA_KEY = "spins/metadata/spins.csv.gz"
 _LISTING_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
 _T = TypeVar("_T")
 _R = TypeVar("_R")
@@ -137,10 +146,9 @@ def list_objects(client: HttpClient, base_url: str, prefix: str, *, timeout_s: f
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".part")
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
+    """A small whole-text file, written by the one atomic writer; the streamed downloads keep their own
+    ``.part`` pattern, which resumes (DESIGN.md §3.1)."""
+    write_bytes_atomic(path.parent, path.name, text.encode("utf-8"))
 
 
 def load_or_list(client: HttpClient, base_url: str, prefix: str, listings_dir: Path) -> list[S3Object]:
@@ -211,13 +219,11 @@ def read_manifest(path: Path) -> dict[str, dict[str, str]]:
 
 def write_manifest(path: Path, rows: dict[str, dict[str, str]]) -> None:
     """Write one row per key, sorted by key (atomically)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".part")
-    with temporary.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=MANIFEST_COLUMNS, lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows[key] for key in sorted(rows))
-    os.replace(temporary, path)
+    text = io.StringIO()
+    writer = csv.DictWriter(text, fieldnames=MANIFEST_COLUMNS, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows[key] for key in sorted(rows))
+    _atomic_write(path, text.getvalue())
 
 
 def _manifest_row(obj: SelectedObject, size: int | None) -> dict[str, str]:
@@ -227,7 +233,7 @@ def _manifest_row(obj: SelectedObject, size: int | None) -> dict[str, str]:
     return {
         "kind": obj.kind, "key": obj.key, "product_id": obj.product_id, "image_id": obj.image_id,
         "env_map": cell(obj.env_map), "view_id": cell(obj.view_id), "frame_index": cell(obj.frame_index),
-        "listed_size": cell(size), "status": "absent" if size is None else "ok",
+        "listed_size": cell(size), "status": STATUS_ABSENT if size is None else STATUS_OK,
     }  # fmt: skip
 
 
@@ -299,7 +305,7 @@ def _listing_prefix(obj: SelectedObject) -> str:
     """The prefix whose listing holds this object's size: its folder (a spin sequence) or its
     two-character folder under ``images/original/``."""
     parts = obj.key.split("/")
-    return "/".join(parts[:3] if obj.kind == "original" else parts[:-1]) + "/"
+    return "/".join(parts[:3] if obj.kind == KIND_ORIGINAL else parts[:-1]) + "/"
 
 
 def _default_factory(config: Config) -> Callable[[int], HttpClient]:
@@ -332,12 +338,15 @@ def run_fetch(
             "DESIGN.md §3.1); pass --allow-large-fetch to confirm"
         )
     raw = config.paths.data_dir / "raw"
-    listings_dir = raw / "s3_listings"
+    listings_dir = raw / LISTINGS_CACHE_DIR
     base_url, workers = config.dataset.s3_base_url, config.http.fetch_workers
     clients = _Clients(client_factory or _default_factory(config), workers)
     try:
         _fetch_metadata(config, clients, raw, listings_dir)
-        selection = select_candidates_for_fetch(raw, config)
+        try:
+            selection = select_candidates_for_fetch(raw, config)
+        except AboDataError as exc:
+            raise FetchError(str(exc)) from exc
         _fetch_selection(selection, clients, base_url, workers, raw, listings_dir, walk_window)
     finally:
         clients.close()
@@ -363,7 +372,7 @@ def _fetch_selection(
     selection: FetchSelection, clients: _Clients, base_url: str, workers: int, raw: Path, listings_dir: Path, walk_window: int
 ) -> None:
     objects = selection.objects
-    others = [obj for obj in objects if obj.kind != "render"]
+    others = [obj for obj in objects if obj.kind != KIND_RENDER]
     prefixes = sorted({_listing_prefix(obj) for obj in others})
     listed = _map(clients, prefixes, lambda client, prefix: load_or_list(client, base_url, prefix, listings_dir))
     if any(isinstance(result, ProviderError) for result in listed):
@@ -382,7 +391,7 @@ def _fetch_selection(
 
     tasks: list[tuple[SelectedObject, int | None, int | None]] = []  # object, size, offset in the archive
     for obj in objects:
-        if obj.kind == "render":
+        if obj.kind == KIND_RENDER:
             found = members.get(obj.key)
             tasks.append((obj, found[1] if found else None, found[0] if found else None))
         else:
@@ -394,16 +403,16 @@ def _fetch_selection(
         assert size is not None
         _fetch_object(
             client, base_url, obj.key, size, raw / obj.dest,
-            range_url_key=RENDER_ARCHIVE_KEY if obj.kind == "render" else None, range_start=offset,
+            range_url_key=RENDER_ARCHIVE_KEY if obj.kind == KIND_RENDER else None, range_start=offset,
         )  # fmt: skip
 
     results = _map(clients, present, download)
     failed = {task[0].key for task, result in zip(present, results, strict=True) if isinstance(result, ProviderError)}
-    manifest_path = raw / "fetch_manifest.csv"
+    manifest_path = raw / MANIFEST_NAME
     rows = read_manifest(manifest_path)
     rows.update({obj.key: _manifest_row(obj, size) for obj, size, _ in tasks if obj.key not in failed})
     write_manifest(manifest_path, rows)
-    absent = {kind: sum(obj.kind == kind and size is None for obj, size, _ in tasks) for kind in ABSENT_LOG_KINDS}
+    absent = {kind: sum(obj.kind == kind and size is None for obj, size, _ in tasks) for kind in KINDS}
     logger.info(
         "fetch manifest: %d objects selected, %d absent: %s, %d failed", len(tasks), sum(absent.values()),
         ", ".join(f"{kind}={count}" for kind, count in absent.items()), len(failed),

@@ -44,12 +44,13 @@ import math
 import os
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
-from benchmark.common.determinism import canonical_json
+from benchmark.common.determinism import canonical_json, thaw
 from benchmark.common.logging_setup import get_logger
-from benchmark.common.models import CALL_TYPES, RankedResult
+from benchmark.common.models import CALL_TYPES, Product, RankedResult
 from benchmark.config import (
     _ENV_PLACEHOLDER,
     _SECRET_KEY_RE,
@@ -99,10 +100,6 @@ QUERIES_HEADER: tuple[str, ...] = (
     "query_id", "group_id", "product_id", "role", "source_path", "view_id", "env_map", "frame_index", "yaw_deg",
     "query_path", "width", "height", "bytes", "sha512",
 )  # fmt: skip
-
-PRODUCT_KEYS = frozenset(
-    {"product_id", "group_id", "small_galleries", "item_name", "product_type", "doc_text", "doc_capped", "lang_tags", "image_ids"}
-)
 
 _COMPARISON_STATS: tuple[str, ...] = (
     "delta",
@@ -514,18 +511,16 @@ def _redact_secrets(node: Any, *, secret: bool = False) -> Any:
 # --- prepared data (DESIGN.md §3.7) ------------------------------------------------------------
 
 
-def write_products_jsonl(products: Iterable[Mapping[str, Any]], output_dir: str | Path) -> Path:
-    """Write ``products.jsonl``: one canonical JSON line per gallery product, sorted by ``product_id``."""
-    lines: list[tuple[str, str]] = []
-    for product in products:
-        keys = set(product)
-        if keys != PRODUCT_KEYS:
-            raise ValueError(
-                f"product keys differ from the schema: missing {sorted(PRODUCT_KEYS - keys)}, "
-                f"unknown {sorted(keys - PRODUCT_KEYS)}"
-            )
-        lines.append((str(product["product_id"]), canonical_json(product) + "\n"))
-    lines.sort(key=lambda item: item[0])
+def write_products_jsonl(products: Iterable[Product], output_dir: str | Path) -> Path:
+    """Write ``products.jsonl``: one canonical JSON line per gallery product, sorted by ``product_id``.
+
+    A line has the fields of :class:`~benchmark.common.models.Product` (the one home of the schema),
+    containers as JSON arrays and objects.
+    """
+    lines = sorted(
+        (product.product_id, canonical_json({f.name: thaw(getattr(product, f.name)) for f in fields(Product)}) + "\n")
+        for product in products
+    )
     return _write_atomic(output_dir, "products.jsonl", "".join(text for _, text in lines))
 
 

@@ -8,18 +8,23 @@ import gzip
 import math
 from pathlib import Path
 
+import pytest
+
 from benchmark.common.determinism import derive_rng
 from benchmark.config import SpinConfig, load_config
 from benchmark.datasets import abo
 from benchmark.datasets.abo import (
+    AboDataError,
     Listing,
     SpinFrame,
+    assign_groups,
     fetched_spin_slice,
     frames_in_yaw_window,
     read_spin_index,
+    spin_candidates,
     spin_frame_order,
     spin_group_order,
-    spin_ids_in_two_mvr_groups,
+    spin_product_frames,
     spin_product_order,
     spin_walk,
     spin_yaw_deg,
@@ -78,8 +83,35 @@ def test_a_spin_id_shared_by_listings_of_two_mvr_groups_is_not_eligible() -> Non
         listing("L5", ("z",), "shared"),  # outside every group
         listing("L6", ("a",), None),
     ]  # fmt: skip
-    assert spin_ids_in_two_mvr_groups(listings, image_group) == {"shared"}
-    assert spin_ids_in_two_mvr_groups([], image_group) == frozenset()
+    assert assign_groups(listings, image_group).shared_spin_ids == {"shared"}
+    assert assign_groups([], image_group).shared_spin_ids == frozenset()
+
+
+def test_spin_candidates_hold_the_walk_the_slice_the_eligible_products_and_the_blocked_spin_ids() -> None:
+    image_group = {"a": "G1", "b": "G2", "c": "G1", "d": "G3", "v": "GV"}
+    listings = [
+        listing("L1", ("a",), "shared"), listing("L2", ("b",), "shared"),  # shared by G1 and G2: blocked
+        listing("L3", ("c",), "own"), listing("L4", ("d",), "other"),
+        listing("L5", ("z",), "own"),  # outside every group, joins G1 through ``own``
+        listing("L6", ("v",), "val"),  # a validation-split group: drawn, then skipped
+        listing("L7", ("a",), None),  # no spin_id: not a spin product
+    ]  # fmt: skip
+    assignment = assign_groups(listings, image_group)
+    spin = dataclasses.replace(SPIN, max_queries=2, fetch_oversample=1.0)
+    result = spin_candidates(5, spin, listings, assignment, {"GV"})
+    assert result.blocked == {"shared"} == assignment.shared_spin_ids
+    assert result.eligible == {"G1": ("L3@d", "L5@d"), "G2": (), "G3": ("L4@d",), "GV": ("L6@d",)}
+    assert sorted(result.walk) == ["G1", "G2", "G3"]  # the groups of every spin listing, validation groups skipped
+    assert result.walk == tuple(spin_walk(5, ["G1", "G2", "G3", "GV"], {"GV"}))
+    assert result.fetched == result.walk[:2] == tuple(fetched_spin_slice(result.walk, spin))
+
+
+def test_spin_product_frames_are_the_yaw_window_of_the_product_and_an_unlisted_spin_id_is_a_data_error() -> None:
+    index = {"s": sequence("s", 24)}
+    frames = spin_product_frames(index, listing("L1", ("a",), "s"), SPIN)
+    assert frames and frames == frames_in_yaw_window(index["s"], SPIN)
+    with pytest.raises(AboDataError, match=r"L2@d has spin_id t, which spins\.csv\.gz does not list"):
+        spin_product_frames(index, listing("L2", ("a",), "t"), SPIN)
 
 
 # --- the walk, the slice and the seeded orders ---------------------------------------------------

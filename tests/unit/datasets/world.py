@@ -27,7 +27,21 @@ from pathlib import Path
 
 from PIL import Image
 
-MEMBER_ROOT = "abo-benchmark-material"
+from benchmark.datasets.layout import (
+    IMAGES_METADATA_KEY,
+    LISTINGS_ARCHIVE_KEY,
+    LISTINGS_DIR,
+    MVR_KEY,
+    RENDER_ARCHIVE_KEY,
+    RENDER_MEMBER_ROOT,
+    SMALL_IMAGE_ROOT,
+    SMALL_IMAGES_ARCHIVE_KEY,
+    SPINS_METADATA_KEY,
+    original_key,
+    render_member_name,
+    spin_frame_key,
+)
+
 SPIN_FRAMES = 72
 
 
@@ -169,7 +183,7 @@ def listings_gz(listings: tuple[WorldListing, ...] = LISTINGS, n_files: int = 2)
     for index in range(n_files):
         part = listings[index::n_files]
         text = "".join(json.dumps(item.as_json()) + "\n" for item in part)
-        files[f"listings/metadata/listings_{index}.json.gz"] = gzip.compress(text.encode())
+        files[f"{LISTINGS_DIR}/listings_{index}.json.gz"] = gzip.compress(text.encode())
     return files
 
 
@@ -177,19 +191,19 @@ def render_members() -> list[tuple[str, bytes | None]]:
     """The render archive: license, junk kinds around the renders; M16's render is not in it."""
     members: list[tuple[str, bytes | None]] = [
         ("LICENSE-CC-BY-4.0.txt", b"license text"),
-        (f"{MEMBER_ROOT}/", None),
+        (f"{RENDER_MEMBER_ROOT}/", None),
     ]
     for model in ("M1", "M3", "M5", "M2"):
         members += [
-            (f"{MEMBER_ROOT}/{model}/", None),
-            (f"{MEMBER_ROOT}/{model}/base_color/base_color_0.jpg", b"b" * 700),
-            (f"{MEMBER_ROOT}/{model}/metadata.json", b"{}"),
-            (f"{MEMBER_ROOT}/{model}/render/", None),
+            (f"{RENDER_MEMBER_ROOT}/{model}/", None),
+            (f"{RENDER_MEMBER_ROOT}/{model}/base_color/base_color_0.jpg", b"b" * 700),
+            (f"{RENDER_MEMBER_ROOT}/{model}/metadata.json", b"{}"),
+            (f"{RENDER_MEMBER_ROOT}/{model}/render/", None),
         ]
         for group, _split, row_model, env, view in RENDER_ROWS:
             if row_model == model:
-                members.append((f"{MEMBER_ROOT}/{model}/render/{env}/render_{view}.jpg", render_bytes(model, env, view)))
-        members.append((f"{MEMBER_ROOT}/{model}/normal/normal_0.png", b"n" * 1300))
+                members.append((render_member_name(model, env, view), render_bytes(model, env, view)))
+        members.append((f"{RENDER_MEMBER_ROOT}/{model}/normal/normal_0.png", b"n" * 1300))
     return members
 
 
@@ -211,19 +225,19 @@ class World:
         world = World()
         files = world.files
         listing_files = listings_gz()
-        small = {f"images/small/{image_path(i)}": INVALID_SMALL.get(i, jpeg_bytes()) for i in SMALL_IMAGE_IDS}
-        files["archives/abo-listings.tar"] = make_tar([(k, v) for k, v in sorted(listing_files.items())])
-        files["archives/abo-images-small.tar"] = make_tar([(k, v) for k, v in sorted(small.items())])
-        files["archives/abo-benchmark-material.tar"] = make_tar(render_members())
-        files["benchmarks/abo-mvr.csv.xz"] = mvr_csv()
-        files["images/metadata/images.csv.gz"] = images_csv()
-        files["spins/metadata/spins.csv.gz"] = spins_csv()
+        small = {f"{SMALL_IMAGE_ROOT}/{image_path(i)}": INVALID_SMALL.get(i, jpeg_bytes()) for i in SMALL_IMAGE_IDS}
+        files[LISTINGS_ARCHIVE_KEY] = make_tar([(k, v) for k, v in sorted(listing_files.items())])
+        files[SMALL_IMAGES_ARCHIVE_KEY] = make_tar([(k, v) for k, v in sorted(small.items())])
+        files[RENDER_ARCHIVE_KEY] = make_tar(render_members())
+        files[MVR_KEY] = mvr_csv()
+        files[IMAGES_METADATA_KEY] = images_csv()
+        files[SPINS_METADATA_KEY] = spins_csv()
         for i in SMALL_IMAGE_IDS:
-            files[f"images/original/{image_path(i)}"] = jpeg_bytes(300, 200, shade=90)
+            files[original_key(image_path(i))] = jpeg_bytes(300, 200, shade=90)
         for listing in LISTINGS:
             if listing.spin:
                 for az in range(SPIN_FRAMES):
-                    files[f"spins/original/{spin_path(listing.spin, az)}"] = jpeg_bytes(96, 64, shade=az)
+                    files[spin_frame_key(spin_path(listing.spin, az))] = jpeg_bytes(96, 64, shade=az)
         world.extracted = {**listing_files, **small}
         return world
 
@@ -231,9 +245,9 @@ class World:
         """Write the metadata, listings and small images as fetch leaves them under ``raw_dir``."""
         everything = {**self.files, **self.extracted}
         wanted = keys or (
-            "benchmarks/abo-mvr.csv.xz",
-            "images/metadata/images.csv.gz",
-            "spins/metadata/spins.csv.gz",
+            MVR_KEY,
+            IMAGES_METADATA_KEY,
+            SPINS_METADATA_KEY,
             *self.extracted,
         )
         for key in wanted:

@@ -15,7 +15,7 @@ import pytest
 from PIL import Image
 
 from benchmark.config import Config
-from benchmark.datasets import prepare
+from benchmark.datasets import abo, prepare
 from benchmark.datasets.abo import select_candidates_for_fetch
 from benchmark.datasets.prepare import PrepareError, run_prepare
 from tests.unit.datasets.prepare_raw import (
@@ -388,10 +388,10 @@ def test_exclusion_reasons_are_the_named_constants(tmp_path: Path) -> None:
     run(standard_raw(tmp_path), config)
     reasons = {row["reason"] for row in read_csv(prepared_dir(config) / "exclusions.csv")}
     assert reasons == {
-        prepare.REASON_NO_ENGLISH_ITEM_NAME, prepare.REASON_TWO_MVR_GROUPS, prepare.REASON_NO_VALID_IMAGE, prepare.REASON_INVALID,
+        abo.REASON_NO_ENGLISH_ITEM_NAME, abo.REASON_TWO_MVR_GROUPS, abo.REASON_NO_VALID_IMAGE, prepare.REASON_INVALID,
     }  # fmt: skip
     assert prepare.REASON_ABSENT == "absent"
-    assert (prepare.REASON_NO_ENGLISH_ITEM_NAME, prepare.REASON_TWO_MVR_GROUPS, prepare.REASON_NO_VALID_IMAGE) == (
+    assert (abo.REASON_NO_ENGLISH_ITEM_NAME, abo.REASON_TWO_MVR_GROUPS, abo.REASON_NO_VALID_IMAGE) == (
         "no_english_item_name", "two_mvr_groups", "no_valid_image",
     )  # fmt: skip
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import dataclasses
 import json
 import math
 import os
@@ -13,7 +14,7 @@ import numpy as np
 import pytest
 
 from benchmark import io_csv
-from benchmark.common.models import RankedResult, ScoredDoc
+from benchmark.common.models import Product, RankedResult, ScoredDoc
 from benchmark.config import Config, load_config
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -492,12 +493,11 @@ def test_run_config_nan_is_refused(tmp_path: Path, config: Config) -> None:
 # --- prepared data (DESIGN.md §3.7) ------------------------------------------------------------
 
 
-def _product(product_id: str) -> dict[str, Any]:
-    return {
-        "product_id": product_id, "group_id": "single-" + product_id, "small_galleries": [], "item_name": "Chair",
-        "product_type": None, "doc_text": "Chair.", "doc_capped": False, "lang_tags": {"item_name": "en_US"},
-        "image_ids": ["a"],
-    }  # fmt: skip
+def _product(product_id: str) -> Product:
+    return Product(
+        product_id=product_id, group_id="single-" + product_id, small_galleries=("small-mvr",), item_name="Chair",
+        product_type=None, doc_text="Chair.", doc_capped=False, lang_tags={"item_name": "en_US"}, image_ids=("a",),
+    )  # fmt: skip
 
 
 def test_products_jsonl_is_sorted_canonical_lines(tmp_path: Path) -> None:
@@ -507,11 +507,14 @@ def test_products_jsonl_is_sorted_canonical_lines(tmp_path: Path) -> None:
     assert lines[0] == json.dumps(json.loads(lines[0]), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def test_products_jsonl_rejects_a_row_that_differs_from_the_schema(tmp_path: Path) -> None:
-    row = _product("A@x")
-    del row["doc_text"]
-    with pytest.raises(ValueError, match="doc_text"):
-        io_csv.write_products_jsonl([row], tmp_path)
+def test_a_products_jsonl_line_has_the_fields_of_product_with_plain_json_containers(tmp_path: Path) -> None:
+    path = io_csv.write_products_jsonl([_product("A@x")], tmp_path)
+    assert json.loads(_read(path)) == {
+        "product_id": "A@x", "group_id": "single-A@x", "small_galleries": ["small-mvr"], "item_name": "Chair",
+        "product_type": None, "doc_text": "Chair.", "doc_capped": False, "lang_tags": {"item_name": "en_US"},
+        "image_ids": ["a"],
+    }  # fmt: skip
+    assert set(json.loads(_read(path))) == {f.name for f in dataclasses.fields(Product)}
 
 
 def test_catalog_images_csv_is_sorted_by_product_image_resolution(tmp_path: Path) -> None:

@@ -65,7 +65,7 @@ def document_fields(listing: Listing, preference: Sequence[str]) -> DocumentFiel
     def untagged(field: str) -> tuple[str, ...]:
         return clean_values(entry["value"] for entry in _entries(listing, field))
 
-    tags["item_name"] = english_values(_entries(listing, "item_name"), preference)[0] or ""
+    tags["item_name"] = listing.item_name_tag or ""  # the tag ``english_name`` was taken under
     brand, color, material = tagged("brand"), tagged("color"), tagged("material")
     model_name, bullets = tagged("model_name"), tagged("bullet_point")
     product_types = untagged("product_type")

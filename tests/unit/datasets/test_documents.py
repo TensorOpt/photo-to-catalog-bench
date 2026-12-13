@@ -37,9 +37,9 @@ def listing_with(**raw: object) -> Listing:
     raw.setdefault("item_name", tagged(("en_US", "Chair")))
     names = raw["item_name"]
     assert isinstance(names, list)
-    _tag, values = english_values(names, PREFERENCE)
+    tag, values = english_values(names, PREFERENCE)
     english = (clean_text(values[0]) or None) if values else None
-    return Listing("X@amazon.com", "X", "amazon.com", english, ("img",), None, None, raw_fields=raw)
+    return Listing("X@amazon.com", "X", "amazon.com", english, ("img",), None, None, item_name_tag=tag, raw_fields=raw)
 
 
 def fields_of(**raw: object) -> DocumentFields:

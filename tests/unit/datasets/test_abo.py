@@ -14,13 +14,18 @@ import pytest
 from benchmark.common.determinism import derive_rng
 from benchmark.config import Config, load_config
 from benchmark.datasets.abo import (
+    REASON_NO_ENGLISH_ITEM_NAME,
+    REASON_NO_VALID_IMAGE,
+    REASON_TWO_MVR_GROUPS,
     FetchSelection,
     Listing,
     MvrData,
     RenderRef,
+    SmallImages,
     assign_groups,
     draw_reserved_groups,
     english_tag,
+    gallery_exclusion,
     image_is_valid,
     listing_renders,
     mvr_listing_order,
@@ -32,6 +37,7 @@ from benchmark.datasets.abo import (
     select_candidates_for_fetch,
     spin_group_order,
 )
+from benchmark.datasets.layout import SMALL_IMAGE_ROOT
 from tests.unit.datasets.world import (
     IMAGE_GROUPS,
     LISTINGS,
@@ -464,3 +470,27 @@ def test_originals_with_both_small_galleries_at_original_cover_exactly_the_candi
     assert outside - mvr_groups, "the fixture must leave spin groups outside the oversampled selection"
     assert products == mvr_groups | in_selection  # nothing beyond the candidate groups
     assert not (outside - mvr_groups) & products
+
+
+# --- the gallery predicate (3.2) ---------------------------------------------------------------
+
+
+def test_gallery_exclusion_tests_the_english_name_then_the_groups_then_the_images(tmp_path: Path) -> None:
+    root = tmp_path / SMALL_IMAGE_ROOT
+    root.mkdir(parents=True)
+    (root / "ok.jpg").write_bytes(jpeg_bytes(64, 64))
+    (root / "tiny.jpg").write_bytes(jpeg_bytes(16, 16))
+    images = SmallImages(tmp_path, {"ok": "ok.jpg", "tiny": "tiny.jpg", "gone": "gone.jpg"}, 32)
+    image_group = {"ok": "G1", "tiny": "G2"}
+
+    def reason(name: str | None, ids: tuple[str, ...]) -> str | None:
+        return gallery_exclusion(dataclasses.replace(listing("L", ids), english_name=name), image_group, images)
+
+    assert reason("Chair", ("ok",)) is None
+    assert reason("Chair", ("ok", "gone")) is None  # one valid image is enough
+    assert reason(None, ("ok",)) == REASON_NO_ENGLISH_ITEM_NAME
+    assert reason(None, ("ok", "tiny")) == REASON_NO_ENGLISH_ITEM_NAME  # the first failing test names the reason
+    assert reason("Chair", ("ok", "tiny")) == REASON_TWO_MVR_GROUPS
+    assert reason("Chair", ("tiny",)) == REASON_NO_VALID_IMAGE
+    assert reason("Chair", ("gone",)) == REASON_NO_VALID_IMAGE
+    assert reason("Chair", ()) == REASON_NO_VALID_IMAGE

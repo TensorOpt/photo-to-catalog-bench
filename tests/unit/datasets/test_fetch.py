@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import dataclasses
+import gzip
 import io
 import json
 import logging
@@ -35,6 +36,7 @@ from benchmark.datasets.fetch import (
     run_fetch,
     write_manifest,
 )
+from benchmark.datasets.layout import SPINS_METADATA_KEY
 from benchmark.providers.inference import HttpClient
 from tests.unit.datasets.bucket import bucket_handler
 from tests.unit.datasets.test_abo import make_config
@@ -489,3 +491,11 @@ def test_an_unexpected_tar_record_in_the_render_archive_is_a_fetch_error(harness
     server = harness.server(bucket_handler(files))
     with pytest.raises(FetchError, match="typeflag"):
         run_fetch(fetch_config(tmp_path, server, workers=1), allow_large_fetch=False, client_factory=lambda _n: harness.client())
+
+
+def test_a_spin_id_the_metadata_does_not_list_is_a_fetch_error_not_a_traceback(harness: Harness, world: World, tmp_path: Path) -> None:
+    files = dict(world.files)
+    files[SPINS_METADATA_KEY] = gzip.compress(b"spin_id,azimuth,image_id,height,width,path\n")
+    server = harness.server(bucket_handler(files))
+    with pytest.raises(FetchError, match=r"spin_id .* spins\.csv\.gz does not list"):
+        run_fetch(fetch_config(tmp_path, server), allow_large_fetch=False, client_factory=lambda _n: harness.client())

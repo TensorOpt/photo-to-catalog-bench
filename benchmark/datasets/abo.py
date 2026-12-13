@@ -6,9 +6,7 @@ validity on ``small`` images, the relevance groups of §3.5, the seeded render p
 and :func:`select_candidates_for_fetch`, which uses only the extracted listings, ``abo-mvr.csv.xz``,
 ``images.csv.gz``, the spin metadata and the ``small`` images under ``data/raw/``.
 
-Layout under ``data/raw/``: every bucket key sits at the same relative path (``listings/metadata/...``,
-``images/small/<path>``, ``benchmarks/abo-mvr.csv.xz``, ``spins/metadata/spins.csv.gz``); renders fetched
-out of the archive are at ``renders/<3dmodel_id>/<env>/render_<n>.jpg``.
+The layout under ``data/raw/`` is in :mod:`benchmark.datasets.layout`.
 """
 
 from __future__ import annotations
@@ -29,10 +27,23 @@ from PIL import Image
 from benchmark.common.determinism import derive_rng
 from benchmark.common.logging_setup import get_logger
 from benchmark.config import Config, SpinConfig
+from benchmark.datasets.layout import (
+    IMAGES_METADATA_KEY,
+    KIND_ORIGINAL,
+    KIND_RENDER,
+    KIND_SPIN_FRAME,
+    LISTINGS_DIR,
+    MVR_KEY,
+    SMALL_IMAGE_ROOT,
+    SPINS_METADATA_KEY,
+    original_key,
+    render_dest,
+    render_member_name,
+    spin_frame_key,
+)
 
 logger = get_logger(__name__)
 
-RENDER_MEMBER_ROOT = "abo-benchmark-material"
 MVR_SPLITS = ("train", "val-query", "val-target", "test-query", "test-target")
 VALIDATION_SPLITS = frozenset({"val-query", "val-target"})
 TEST_SPLITS = frozenset({"test-query", "test-target"})
@@ -50,8 +61,17 @@ DEGREES_PER_AZIMUTH_STEP = 5
 _RENDER_PATH = re.compile(r"(?:train|test)/(?P<model>[^/]+)/render/(?P<env>\d+)/render_(?P<view>\d+)\.jpg")
 _BARE_ENGLISH = "en"
 _TRAILING_PERIODS = re.compile(r"[.\s]+$")
+#: Reasons a listing is not in the gallery (``exclusions.csv``, DESIGN.md §3.2, §3.7), in the order they are tested.
+REASON_NO_ENGLISH_ITEM_NAME = "no_english_item_name"
+REASON_TWO_MVR_GROUPS = "two_mvr_groups"
+REASON_NO_VALID_IMAGE = "no_valid_image"
 #: Listing fields the product document uses (DESIGN.md §3.2); ``product_type`` and ``model_number`` carry no tags.
 DOCUMENT_FIELDS = ("item_name", "brand", "product_type", "color", "material", "model_name", "model_number", "bullet_point")
+
+
+class AboDataError(ValueError):
+    """The ABO metadata is inconsistent (a repeated ``product_id``, an unknown split label, a ``spin_id`` the
+    spin metadata does not list, ...). ``fetch`` and ``prepare`` report it as their own error."""
 
 
 @dataclass(frozen=True)
@@ -65,6 +85,7 @@ class Listing:
     image_ids: tuple[str, ...]  # main image first, then the other images, duplicates dropped
     model_id: str | None  # the ``3dmodel_id`` field
     spin_id: str | None
+    item_name_tag: str | None = None  # the language tag ``english_name`` was taken under (DESIGN.md §3.2)
     #: The raw values of the fields the product document is built from (``DOCUMENT_FIELDS``), as in the
     #: listings file; only prepare reads them, so they do not take part in equality.
     raw_fields: Mapping[str, object] = field(default_factory=dict, compare=False, repr=False)
@@ -82,12 +103,12 @@ class RenderRef:
     @property
     def member_name(self) -> str:
         """The member of ``archives/abo-benchmark-material.tar`` (DESIGN.md §3.1)."""
-        return f"{RENDER_MEMBER_ROOT}/{self.model_id}/render/{self.env_map}/render_{self.view_id}.jpg"
+        return render_member_name(self.model_id, self.env_map, self.view_id)
 
     @property
     def dest(self) -> str:
         """Where the render goes below ``data/raw/``."""
-        return f"renders/{self.model_id}/{self.env_map}/render_{self.view_id}.jpg"
+        return render_dest(self.model_id, self.env_map, self.view_id)
 
 
 @dataclass(frozen=True)
@@ -107,7 +128,7 @@ class SpinFrame:
     spin_id: str
     frame_index: int
     image_id: str
-    path: str  # below ``spins/original/``
+    path: str  # below ``SPIN_FRAME_ROOT``
 
 
 @dataclass(frozen=True)
@@ -118,14 +139,18 @@ class GroupAssignment:
     merged_into_mvr: int  # outside listings that joined an MVR group through a shared ``spin_id``
     turntable_groups: int
     single_groups: int
-    spin_ids_shared_by_two_mvr_groups: int  # ``spin_id``s whose listings sit in two different MVR groups
+    shared_spin_ids: frozenset[str]  # ``spin_id``s whose listings sit in two different MVR groups
+
+    @property
+    def spin_ids_shared_by_two_mvr_groups(self) -> int:
+        return len(self.shared_spin_ids)
 
 
 @dataclass(frozen=True)
 class SelectedObject:
     """One individual object fetch will download (a row of ``fetch_manifest.csv``)."""
 
-    kind: str  # render | spin_frame | original
+    kind: str  # one of ``layout.KINDS``
     key: str  # bucket key; for a render the archive member name
     dest: str  # path below data/raw/
     product_id: str
@@ -197,11 +222,6 @@ def english_values(entries: Sequence[Mapping[str, str]], preference: Sequence[st
 # --- metadata readers ------------------------------------------------------------------------
 
 
-def _english_item_name(values: Sequence[Mapping[str, str]], preference: Sequence[str]) -> str | None:
-    _tag, names = english_values(values, preference)
-    return names[0] if names else None
-
-
 def _listing_from(row: Mapping[str, object], preference: Sequence[str]) -> Listing:
     item_id, domain = str(row["item_id"]), str(row["domain_name"])
     names = row.get("item_name") or []
@@ -211,14 +231,16 @@ def _listing_from(row: Mapping[str, object], preference: Sequence[str]) -> Listi
     assert isinstance(others, list)
     images += others
     model, spin = row.get("3dmodel_id"), row.get("spin_id")
+    name_tag, names_cleaned = english_values(names, preference)
     return Listing(
         product_id=f"{item_id}@{domain}",
         item_id=item_id,
         domain_name=domain,
-        english_name=_english_item_name(names, preference),
+        english_name=names_cleaned[0] if names_cleaned else None,
         image_ids=tuple(dict.fromkeys(str(i) for i in images)),
         model_id=str(model) if model else None,
         spin_id=str(spin) if spin else None,
+        item_name_tag=name_tag,
         raw_fields={name: row[name] for name in DOCUMENT_FIELDS if name in row},
     )
 
@@ -226,13 +248,13 @@ def _listing_from(row: Mapping[str, object], preference: Sequence[str]) -> Listi
 def read_listings(listings_dir: Path, preference: Sequence[str]) -> list[Listing]:
     """Every listing of ``listings_*.json.gz`` in ``listings_dir``, sorted by ``product_id``.
 
-    Raises ``ValueError`` for a ``product_id`` that occurs twice (``(item_id, domain_name)`` is unique,
-    ``docs/data-notes.md`` item 4).
+    Raises :class:`AboDataError` for a ``product_id`` that occurs twice (``(item_id, domain_name)`` is
+    unique, ``docs/data-notes.md`` item 4) and when there is no listings file.
     """
     listings: dict[str, Listing] = {}
     files = sorted(listings_dir.glob("listings_*.json.gz"))
     if not files:
-        raise ValueError(f"no listings_*.json.gz in {listings_dir}")
+        raise AboDataError(f"no listings_*.json.gz in {listings_dir}")
     for path in files:
         with gzip.open(path, "rt", encoding="utf-8") as handle:
             for line in handle:
@@ -240,7 +262,7 @@ def read_listings(listings_dir: Path, preference: Sequence[str]) -> list[Listing
                     continue
                 listing = _listing_from(json.loads(line), preference)
                 if listing.product_id in listings:
-                    raise ValueError(f"product_id {listing.product_id} occurs twice (second time in {path.name})")
+                    raise AboDataError(f"product_id {listing.product_id} occurs twice (second time in {path.name})")
                 listings[listing.product_id] = listing
     return [listings[product_id] for product_id in sorted(listings)]
 
@@ -250,7 +272,7 @@ def read_mvr(path: Path) -> MvrData:
 
     A group is a validation-split group when it has a ``val-query`` or ``val-target`` row (DESIGN.md
     §3.3). A render's group is the group of its row; the ``train/`` or ``test/`` root of its path does not
-    follow the split label and is ignored. ``ValueError`` on an unknown split label, image type or render
+    follow the split label and is ignored. :class:`AboDataError` on an unknown split label, image type or render
     path, and on an image listed under two groups.
     """
     image_group: dict[str, str] = {}
@@ -261,21 +283,21 @@ def read_mvr(path: Path) -> MvrData:
         for row in csv.DictReader(handle):
             split, group, kind = row["split_set"], row["group_id"], row["image_type"]
             if split not in MVR_SPLITS:
-                raise ValueError(f"unknown split_set {split!r} in {path.name}")
+                raise AboDataError(f"unknown split_set {split!r} in {path.name}")
             if split in VALIDATION_SPLITS:
                 validation.add(group)
             elif split in TEST_SPLITS:
                 test.add(group)
             if kind == "image":
                 if image_group.setdefault(row["image_id"], group) != group:
-                    raise ValueError(f"image {row['image_id']} is in two groups in {path.name}")
+                    raise AboDataError(f"image {row['image_id']} is in two groups in {path.name}")
             elif kind == "render":
                 match = _RENDER_PATH.fullmatch(row["path"])
                 if match is None:
-                    raise ValueError(f"unexpected render path {row['path']!r} in {path.name}")
+                    raise AboDataError(f"unexpected render path {row['path']!r} in {path.name}")
                 renders.setdefault((group, match["model"]), set()).add((int(match["env"]), int(match["view"])))
             else:
-                raise ValueError(f"unknown image_type {kind!r} in {path.name}")
+                raise AboDataError(f"unknown image_type {kind!r} in {path.name}")
     return MvrData(
         image_group=image_group,
         validation_groups=frozenset(validation),
@@ -288,7 +310,7 @@ def read_mvr(path: Path) -> MvrData:
 
 
 def read_image_index(path: Path) -> dict[str, str]:
-    """``image_id -> path`` (below ``images/small/`` and ``images/original/``) from ``images.csv.gz``."""
+    """``image_id -> path`` (below ``SMALL_IMAGE_ROOT`` and ``ORIGINAL_IMAGE_ROOT``) from ``images.csv.gz``."""
     with gzip.open(path, "rt", encoding="utf-8", newline="") as handle:
         return {row["image_id"]: row["path"] for row in csv.DictReader(handle)}
 
@@ -360,10 +382,11 @@ def assign_groups(listings: Sequence[Listing], image_group: Mapping[str, str]) -
         if listing.spin_id is None:
             continue
         group = own[listing.product_id]
+        groups_of_spin.setdefault(listing.spin_id, set())
         if group is None:
             outside_of_spin[listing.spin_id] = outside_of_spin.get(listing.spin_id, 0) + 1
         else:
-            groups_of_spin.setdefault(listing.spin_id, set()).add(group)
+            groups_of_spin[listing.spin_id].add(group)
     group_of: dict[str, str] = {}
     merged = 0
     turntables: set[str] = set()
@@ -384,7 +407,7 @@ def assign_groups(listings: Sequence[Listing], image_group: Mapping[str, str]) -
         else:
             group_of[listing.product_id] = f"single-{listing.product_id}"
             singles += 1
-    shared_by_two = sum(len(groups) >= 2 for groups in groups_of_spin.values())
+    shared_by_two = frozenset(spin for spin, groups in groups_of_spin.items() if len(groups) >= 2)
     return GroupAssignment(group_of, merged, len(turntables), singles, shared_by_two)
 
 
@@ -418,16 +441,6 @@ def frames_in_yaw_window(frames: Sequence[SpinFrame], spin: SpinConfig) -> tuple
     return tuple(frame for frame in frames if spin.yaw_min_deg <= spin_yaw_deg(frame) <= spin.yaw_max_deg)
 
 
-def spin_ids_in_two_mvr_groups(listings: Iterable[Listing], image_group: Mapping[str, str]) -> frozenset[str]:
-    """The ``spin_id``s shared by gallery listings of two different MVR groups; their listings are never spin
-    query products (DESIGN.md §3.4)."""
-    groups_of_spin: dict[str, set[str]] = {}
-    for listing in listings:
-        if listing.spin_id is not None:
-            groups_of_spin.setdefault(listing.spin_id, set()).update(listing_mvr_groups(listing, image_group))
-    return frozenset(spin_id for spin_id, groups in groups_of_spin.items() if len(groups) > 1)
-
-
 def spin_walk(seed: int, spin_group_ids: Iterable[str], validation_groups: Collection[str]) -> list[str]:
     """The spin groups in walk order: :func:`spin_group_order` over all of them, validation-split groups
     skipped after the draw (DESIGN.md §3.4)."""
@@ -439,6 +452,50 @@ def fetched_spin_slice(walk: Sequence[str], spin: SpinConfig) -> list[str]:
     """The first ``ceil(fetch_oversample x max_queries)`` groups of the walk: what fetch downloaded frames
     for and all prepare may read (DESIGN.md §3.1, §3.4)."""
     return list(walk[: math.ceil(spin.fetch_oversample * spin.max_queries)])
+
+
+@dataclass(frozen=True)
+class SpinCandidates:
+    """The spin groups of a gallery and what both fetch and prepare read from them (DESIGN.md §3.4)."""
+
+    walk: tuple[str, ...]  # the groups in walk order, validation-split groups skipped
+    fetched: tuple[str, ...]  # the slice of the walk fetch downloaded frames for
+    eligible: Mapping[str, tuple[str, ...]]  # per spin group: its spin products that may yield a query, sorted
+    blocked: frozenset[str]  # ``spin_id``s shared by listings of two MVR groups: never a spin query product
+
+
+def spin_candidates(
+    seed: int, spin: SpinConfig, listings: Iterable[Listing], assignment: GroupAssignment, validation_groups: Collection[str]
+) -> SpinCandidates:
+    """The one spin selection of fetch and prepare (DESIGN.md §3.4): the groups of the gallery ``listings`` that
+    have a ``spin_id``, their :func:`spin_walk`, the :func:`fetched_spin_slice`, and per group the products whose
+    ``spin_id`` is not shared by listings of two MVR groups. ``assignment`` is that of the same listings."""
+    by_product = {listing.product_id: listing for listing in listings if listing.spin_id}
+    products_of: dict[str, list[str]] = {}
+    for product_id in by_product:
+        products_of.setdefault(assignment.group_of[product_id], []).append(product_id)
+    blocked = assignment.shared_spin_ids
+    walk = spin_walk(seed, products_of, validation_groups)
+    return SpinCandidates(
+        walk=tuple(walk),
+        fetched=tuple(fetched_spin_slice(walk, spin)),
+        eligible={
+            group: tuple(sorted(product for product in products if by_product[product].spin_id not in blocked))
+            for group, products in products_of.items()
+        },
+        blocked=blocked,
+    )
+
+
+def spin_product_frames(spin_index: Mapping[str, tuple[SpinFrame, ...]], listing: Listing, spin: SpinConfig) -> tuple[SpinFrame, ...]:
+    """The frames of a spin product inside the yaw window (DESIGN.md §3.4).
+
+    :class:`AboDataError` when the spin metadata does not list the product's ``spin_id``.
+    """
+    spin_id = str(listing.spin_id)
+    if spin_id not in spin_index:
+        raise AboDataError(f"{listing.product_id} has spin_id {spin_id}, which spins.csv.gz does not list")
+    return frames_in_yaw_window(spin_index[spin_id], spin)
 
 
 def spin_product_order(seed: int, group_id: str, product_ids: Iterable[str]) -> list[str]:
@@ -489,7 +546,7 @@ class SmallImages:
     """Validity of ``small`` images, decoded on first use and remembered."""
 
     def __init__(self, raw_dir: Path, paths: Mapping[str, str], min_side: int) -> None:
-        self._root = raw_dir / "images" / "small"
+        self._root = raw_dir / SMALL_IMAGE_ROOT
         self._paths = paths
         self._min_side = min_side
         self._memo: dict[str, bool] = {}
@@ -504,11 +561,25 @@ class SmallImages:
         return self._paths[image_id]
 
     def file_of(self, image_id: str) -> Path:
-        """The file of a ``small`` image below ``data/raw/images/small/``."""
+        """The file of a ``small`` image below ``data/raw/<SMALL_IMAGE_ROOT>/``."""
         return self._root / self._paths[image_id]
 
     def valid_ids(self, listing: Listing) -> tuple[str, ...]:
         return tuple(image for image in listing.image_ids if self.is_valid(image))
+
+
+def gallery_exclusion(listing: Listing, image_group: Mapping[str, str], images: SmallImages) -> str | None:
+    """Why a listing is not in the gallery, or ``None`` when it is (DESIGN.md §3.2): an English ``item_name``, then at
+    most one MVR group among its images, then at least one valid ``small`` image, tested in this order, one reason
+    per listing (``REASON_NO_ENGLISH_ITEM_NAME``, ``REASON_TWO_MVR_GROUPS`` or ``REASON_NO_VALID_IMAGE``).
+    The one predicate of fetch and prepare, so both walk the same gallery."""
+    if listing.english_name is None:
+        return REASON_NO_ENGLISH_ITEM_NAME
+    if len(listing_mvr_groups(listing, image_group)) > 1:
+        return REASON_TWO_MVR_GROUPS
+    if not images.valid_ids(listing):
+        return REASON_NO_VALID_IMAGE
+    return None
 
 
 def select_candidates_for_fetch(raw_dir: Path, config: Config) -> FetchSelection:
@@ -531,25 +602,20 @@ def select_candidates_for_fetch(raw_dir: Path, config: Config) -> FetchSelection
       listing. Only images valid in ``small`` are listed.
     """
     dataset, spin = config.dataset, config.dataset.spin
-    mvr = read_mvr(raw_dir / "benchmarks" / "abo-mvr.csv.xz")
-    listings = read_listings(raw_dir / "listings" / "metadata", dataset.english_tag_preference)
-    images = SmallImages(raw_dir, read_image_index(raw_dir / "images" / "metadata" / "images.csv.gz"), dataset.min_image_side)
+    mvr = read_mvr(raw_dir / MVR_KEY)
+    listings = read_listings(raw_dir / LISTINGS_DIR, dataset.english_tag_preference)
+    images = SmallImages(raw_dir, read_image_index(raw_dir / IMAGES_METADATA_KEY), dataset.min_image_side)
     small_original = config.defaults.catalog_images.small == "original"
     full_original = config.defaults.catalog_images.full == "original"
 
     candidates: dict[str, Listing] = {}
     for listing in listings:
-        if listing.english_name is None:
-            continue
-        own = listing_mvr_groups(listing, mvr.image_group)
-        if len(own) > 1:
-            continue  # two_mvr_groups: excluded from the gallery (DESIGN.md §3.2, §3.5)
-        if not (full_original or own or listing.spin_id):
-            continue  # its validity cannot change any group, render or spin selection
-        if not images.valid_ids(listing):
-            continue
-        candidates[listing.product_id] = listing
-    group_of = assign_groups(list(candidates.values()), mvr.image_group).group_of
+        if not (full_original or listing_mvr_groups(listing, mvr.image_group) or listing.spin_id):
+            continue  # its validity cannot change any group, render or spin selection: not decoded
+        if gallery_exclusion(listing, mvr.image_group, images) is None:
+            candidates[listing.product_id] = listing
+    assignment = assign_groups(list(candidates.values()), mvr.image_group)
+    group_of = assignment.group_of
     members: dict[str, list[str]] = {}
     for product_id, group in group_of.items():
         members.setdefault(group, []).append(product_id)
@@ -562,30 +628,24 @@ def select_candidates_for_fetch(raw_dir: Path, config: Config) -> FetchSelection
             continue
         ref = pick_render(config.seed, product_id, refs)
         candidate_mvr_groups.add(ref.group_id)
-        renders.append(SelectedObject("render", ref.member_name, ref.dest, product_id, env_map=ref.env_map, view_id=ref.view_id))
+        renders.append(SelectedObject(KIND_RENDER, ref.member_name, ref.dest, product_id, env_map=ref.env_map, view_id=ref.view_id))
 
     spin_groups: tuple[str, ...] = ()
     frames: list[SelectedObject] = []
     if spin.max_queries > 0:
-        spin_listings = [listing for listing in candidates.values() if listing.spin_id]
-        walk = spin_walk(config.seed, {group_of[listing.product_id] for listing in spin_listings}, mvr.validation_groups)
-        spin_groups = tuple(fetched_spin_slice(walk, spin))
-        spin_index = read_spin_index(raw_dir / "spins" / "metadata" / "spins.csv.gz")
-        shared_by_two = spin_ids_in_two_mvr_groups(spin_listings, mvr.image_group)
-        selected = set(spin_groups)
-        for listing in spin_listings:
-            spin_id = str(listing.spin_id)
-            if group_of[listing.product_id] not in selected or spin_id in shared_by_two:
-                continue  # not in the oversampled slice, or never a spin query product (DESIGN.md §3.4)
-            if spin_id not in spin_index:
-                raise ValueError(f"{listing.product_id} has spin_id {spin_id}, which spins.csv.gz does not list")
-            frames += [
-                SelectedObject(
-                    "spin_frame", f"spins/original/{frame.path}", f"spins/original/{frame.path}", listing.product_id,
-                    image_id=frame.image_id, frame_index=frame.frame_index,
-                )
-                for frame in frames_in_yaw_window(spin_index[spin_id], spin)
-            ]  # fmt: skip
+        spin_index = read_spin_index(raw_dir / SPINS_METADATA_KEY)
+        spin_set = spin_candidates(config.seed, spin, candidates.values(), assignment, mvr.validation_groups)
+        spin_groups = spin_set.fetched
+        for group in spin_groups:
+            for product_id in spin_set.eligible[group]:
+                listing = candidates[product_id]
+                frames += [
+                    SelectedObject(
+                        KIND_SPIN_FRAME, spin_frame_key(frame.path), spin_frame_key(frame.path), product_id,
+                        image_id=frame.image_id, frame_index=frame.frame_index,
+                    )
+                    for frame in spin_product_frames(spin_index, listing, spin)
+                ]  # fmt: skip
 
     original_products: set[str] = set()
     if full_original:
@@ -597,7 +657,7 @@ def select_candidates_for_fetch(raw_dir: Path, config: Config) -> FetchSelection
             for group in (*spin_groups, *(candidate_mvr_groups & mvr.validation_groups)):
                 original_products.update(members[group])
     originals = [
-        SelectedObject("original", f"images/original/{images.path_of(image)}", f"images/original/{images.path_of(image)}",
+        SelectedObject(KIND_ORIGINAL, original_key(images.path_of(image)), original_key(images.path_of(image)),
                        product_id, image_id=image)
         for product_id in sorted(original_products)
         for image in images.valid_ids(candidates[product_id])

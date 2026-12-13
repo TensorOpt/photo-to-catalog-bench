@@ -306,6 +306,9 @@ def build_member_index(
                 f"segment {k} ends at header offset {ends[k]} but segment {k + 1} resynchronised at "
                 f"{starts[k + 1]}: they do not meet (a false header inside file data?)"
             )
+    # Streamed line by line (the index is never held whole), so it is not a whole-bytes write for
+    # ``io_csv.write_bytes_atomic``; like the resumable downloads it keeps its own ``.part`` then rename
+    # (DESIGN.md §3.1).
     temporary = index_path.with_name(index_path.name + ".part")
     previous: tuple[str, int, int] | None = None
     count = 0

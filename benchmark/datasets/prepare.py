@@ -24,6 +24,9 @@ from benchmark.common.models import Product
 from benchmark.config import CatalogImages as CatalogImagesConfig
 from benchmark.config import Config
 from benchmark.datasets.abo import (
+    REASON_NO_ENGLISH_ITEM_NAME,
+    REASON_TWO_MVR_GROUPS,
+    AboDataError,
     GroupAssignment,
     Listing,
     MvrData,
@@ -32,10 +35,8 @@ from benchmark.datasets.abo import (
     SpinFrame,
     assign_groups,
     draw_reserved_groups,
-    fetched_spin_slice,
-    frames_in_yaw_window,
+    gallery_exclusion,
     image_is_valid,
-    listing_mvr_groups,
     listing_renders,
     mvr_listing_order,
     pick_render,
@@ -43,10 +44,10 @@ from benchmark.datasets.abo import (
     read_listings,
     read_mvr,
     read_spin_index,
+    spin_candidates,
     spin_frame_order,
-    spin_ids_in_two_mvr_groups,
+    spin_product_frames,
     spin_product_order,
-    spin_walk,
     spin_yaw_deg,
 )
 from benchmark.datasets.documents import (
@@ -62,6 +63,20 @@ from benchmark.datasets.images import (
     link_or_copy,
     normalise_to_rgb,
     resize_long_side,
+)
+from benchmark.datasets.layout import (
+    IMAGES_METADATA_KEY,
+    LISTINGS_ARCHIVE_KEY,
+    LISTINGS_DIR,
+    MANIFEST_NAME,
+    MVR_KEY,
+    SMALL_IMAGES_ARCHIVE_KEY,
+    SPINS_METADATA_KEY,
+    STATUS_ABSENT,
+    STATUS_OK,
+    STATUSES,
+    original_key,
+    spin_frame_key,
 )
 from benchmark.evaluation.stats import mde_by_discordance
 from benchmark.io_csv import (
@@ -80,18 +95,16 @@ logger = get_logger(__name__)
 EXCLUSION_ENTITIES = ("product", "image", "group", "render", "spin_frame")
 #: Raw inputs this step reads that are checksummed in ``prepare_meta.json``, by name and path below ``data/raw/``.
 SOURCE_FILES = {
-    "abo-listings.tar": "archives/abo-listings.tar",
-    "abo-images-small.tar": "archives/abo-images-small.tar",
-    "abo-mvr.csv.xz": "benchmarks/abo-mvr.csv.xz",
-    "images.csv.gz": "images/metadata/images.csv.gz",
-    "fetch_manifest.csv": "fetch_manifest.csv",
+    "abo-listings.tar": LISTINGS_ARCHIVE_KEY,
+    "abo-images-small.tar": SMALL_IMAGES_ARCHIVE_KEY,
+    "abo-mvr.csv.xz": MVR_KEY,
+    "images.csv.gz": IMAGES_METADATA_KEY,
+    "fetch_manifest.csv": MANIFEST_NAME,
 }
 #: Read, and checksummed, only while the spin set is on (``dataset.spin.max_queries`` > 0, DESIGN.md §10.4).
-SPIN_SOURCE_FILES = {"spins.csv.gz": "spins/metadata/spins.csv.gz"}
-#: Reasons of ``exclusions.csv`` (DESIGN.md §3.7): products are tested in this order, one reason per listing.
-REASON_NO_ENGLISH_ITEM_NAME = "no_english_item_name"
-REASON_TWO_MVR_GROUPS = "two_mvr_groups"
-REASON_NO_VALID_IMAGE = "no_valid_image"
+SPIN_SOURCE_FILES = {"spins.csv.gz": SPINS_METADATA_KEY}
+#: Reasons of ``exclusions.csv`` (DESIGN.md §3.7) besides the three of the gallery predicate (``abo.REASON_*``): an
+#: image or a fetched object is ``invalid`` or ``absent``.
 REASON_INVALID = "invalid"
 REASON_ABSENT = "absent"
 #: Reason of a ``group`` row of ``exclusions.csv``: no listing of the group gave a usable render (DESIGN.md §3.3).
@@ -113,9 +126,7 @@ def query_id_of(query_set: str, group_id: str) -> str:
     """The opaque ID of a query: ``<query_set>-<16 hex>`` (DESIGN.md §3.3, §3.4, §4.7)."""
     digest = hashlib.sha256(canonical_json([query_set, group_id]).encode()).hexdigest()
     return f"{query_set}-{digest[:16]}"
-#: Spin frames are below ``data/raw/spins/original/`` (``SpinFrame.path`` is relative to it) and ``prepare_meta.json``
-#: records how their yaw was found (DESIGN.md §3.4, §10.4).
-SPIN_FRAME_ROOT = "spins/original"
+#: ``prepare_meta.json`` records how the yaw of a spin frame was found (DESIGN.md §3.4, §10.4).
 YAW_METHOD = "metadata"
 _SMALL_DIR = "catalog_small"
 _ORIGINAL_DIR = "catalog_512"
@@ -192,25 +203,22 @@ def build_gallery(raw_dir: Path, config: Config) -> Gallery:
     """
     dataset = config.dataset
     mvr = read_mvr(raw_dir / SOURCE_FILES["abo-mvr.csv.xz"])
-    listings = read_listings(raw_dir / "listings" / "metadata", dataset.english_tag_preference)
+    listings = read_listings(raw_dir / LISTINGS_DIR, dataset.english_tag_preference)
     images = SmallImages(raw_dir, read_image_index(raw_dir / SOURCE_FILES["images.csv.gz"]), dataset.min_image_side)
     template = load_template(dataset.doc_template)
     exclusions: set[Exclusion] = set()
     kept = []
     for listing in listings:
+        reason = gallery_exclusion(listing, mvr.image_group, images)
+        if reason not in (REASON_NO_ENGLISH_ITEM_NAME, REASON_TWO_MVR_GROUPS):  # the images were tested (and remembered)
+            valid = images.valid_ids(listing)
+            exclusions.update(Exclusion("image", image, REASON_INVALID) for image in listing.image_ids if image not in valid)
+        if reason is not None:
+            exclusions.add(Exclusion("product", listing.product_id, reason))
+            continue
         fields = document_fields(listing, dataset.english_tag_preference)
-        if fields is None:
-            exclusions.add(Exclusion("product", listing.product_id, REASON_NO_ENGLISH_ITEM_NAME))
-            continue
-        if len(listing_mvr_groups(listing, mvr.image_group)) > 1:
-            exclusions.add(Exclusion("product", listing.product_id, REASON_TWO_MVR_GROUPS))
-            continue
-        valid = images.valid_ids(listing)
-        exclusions.update(Exclusion("image", image, REASON_INVALID) for image in listing.image_ids if image not in valid)
-        if not valid:
-            exclusions.add(Exclusion("product", listing.product_id, REASON_NO_VALID_IMAGE))
-            continue
-        kept.append((listing, fields, valid))
+        assert fields is not None  # the predicate tested the English ``item_name``
+        kept.append((listing, fields, images.valid_ids(listing)))
     assignment = assign_groups([listing for listing, _, _ in kept], mvr.image_group)
     group_of = assignment.group_of
     products = []
@@ -284,15 +292,27 @@ def _fetched_status(
     row = manifest.get(key)
     if row is None:
         raise PrepareError(f"{label} is not in fetch_manifest.csv: run bench data fetch again")
-    status = row["status"]
-    if status == "absent":
+    status = _manifest_status(manifest, key)
+    if status == STATUS_ABSENT:
         return REASON_ABSENT
-    if status != "ok":
+    source = _listed_file(raw_dir, dest)
+    return None if image_is_valid(source, min_side) else REASON_INVALID
+
+
+def _manifest_status(manifest: Mapping[str, Mapping[str, str]], key: str) -> str:
+    """The status of ``key`` in ``fetch_manifest.csv``; ``PrepareError`` for a word outside ``layout.STATUSES``."""
+    status = manifest[key]["status"]
+    if status not in STATUSES:
         raise PrepareError(f"fetch_manifest.csv: unknown status {status!r} for {key}")
+    return status
+
+
+def _listed_file(raw_dir: Path, dest: str) -> Path:
+    """The file below ``data/raw/`` of an object the manifest lists ``ok``; ``PrepareError`` when it is missing."""
     source = raw_dir / dest
     if not source.is_file():
         raise PrepareError(f"fetch_manifest.csv lists {dest} as ok but {source} is missing: run bench data fetch again")
-    return None if image_is_valid(source, min_side) else REASON_INVALID
+    return source
 
 
 def _render_status(manifest: Mapping[str, Mapping[str, str]], raw_dir: Path, ref: RenderRef, min_side: int) -> str | None:
@@ -452,19 +472,13 @@ def build_spin_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, conf
     :func:`spin_frame_order`; a frame is taken when it is valid and passes the leakage check. A rejected frame is
     recorded as ``<product_id>:<frame_index>``; a group with no usable frame is dropped and recorded.
 
-    ``PrepareError`` when a frame it needs has no manifest row or its file is missing, or when a spin product's
-    ``spin_id`` is not in the spin metadata (fetch has to run again).
+    ``PrepareError`` when a frame it needs has no manifest row or its file is missing, and (as ``AboDataError``,
+    reported by :func:`run_prepare` as ``PrepareError``) when a spin product's ``spin_id`` is not in the spin metadata:
+    fetch has to run again.
     """
     spin = config.dataset.spin
-    mvr = gallery.mvr
-    group_of = gallery.assignment.group_of
-    spin_listings = [listing for listing in gallery.listings.values() if listing.spin_id]
-    products_of: dict[str, list[str]] = {}
-    for listing in spin_listings:
-        products_of.setdefault(group_of[listing.product_id], []).append(listing.product_id)
-    blocked = spin_ids_in_two_mvr_groups(spin_listings, mvr.image_group)
-    walk = spin_walk(config.seed, products_of, mvr.validation_groups)
-    fetched = fetched_spin_slice(walk, spin)
+    candidates = spin_candidates(config.seed, spin, gallery.listings.values(), gallery.assignment, gallery.mvr.validation_groups)
+    walk, fetched = candidates.walk, candidates.fetched
     spin_index = read_spin_index(raw_dir / SPIN_SOURCE_FILES["spins.csv.gz"])
     manifest = read_manifest(raw_dir / SOURCE_FILES["fetch_manifest.csv"])
     leakage = _LeakageCheck(gallery, spin.phash_max_distance)
@@ -475,15 +489,11 @@ def build_spin_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, conf
         if len(picked) == spin.max_queries:
             break
         walked += 1
-        eligible = [product for product in products_of[group] if gallery.listings[product].spin_id not in blocked]
         found = None
-        for product_id in spin_product_order(config.seed, group, eligible):
+        for product_id in spin_product_order(config.seed, group, candidates.eligible[group]):
             listing = gallery.listings[product_id]
-            spin_id = str(listing.spin_id)
-            if spin_id not in spin_index:
-                raise PrepareError(f"{product_id} has spin_id {spin_id}, which spins.csv.gz does not list")
-            for frame in spin_frame_order(config.seed, product_id, frames_in_yaw_window(spin_index[spin_id], spin)):
-                dest = f"{SPIN_FRAME_ROOT}/{frame.path}"
+            for frame in spin_frame_order(config.seed, product_id, spin_product_frames(spin_index, listing, spin)):
+                dest = spin_frame_key(frame.path)
                 label = f"the spin frame {dest} ({product_id}, frame {frame.frame_index})"
                 reason = _fetched_status(manifest, raw_dir, dest, dest, config.dataset.min_image_side, label)
                 if reason is None and leakage.rejects(raw_dir / dest, gallery.images.valid_ids(listing)):
@@ -514,7 +524,7 @@ def build_spin_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, conf
     for group, (product_id, frame) in sorted(picked.items()):
         query_id = query_id_of(SPIN_QUERY_SET, group)
         relative = f"queries/{SPIN_QUERY_SET}/{query_id}.jpg"
-        source = f"{SPIN_FRAME_ROOT}/{frame.path}"
+        source = spin_frame_key(frame.path)
         data, (width, height) = _resized_jpeg(raw_dir / source, config.dataset.query_long_side, config.dataset.jpeg_quality)
         _write_image(prepared_dir / relative, data)
         queries.append(
@@ -612,22 +622,20 @@ def prepare_catalog_images(gallery: Gallery, raw_dir: Path, prepared_dir: Path, 
     if wanted:
         manifest = read_manifest(raw_dir / SOURCE_FILES["fetch_manifest.csv"])
         for image_id in wanted:
-            key = f"images/original/{gallery.images.path_of(image_id)}"
+            key = original_key(gallery.images.path_of(image_id))
             if key not in manifest:
                 raise PrepareError(
                     f"the original of image {image_id} ({key}) is not in fetch_manifest.csv: "
                     "run bench data fetch again for the configured resolution"
                 )
-            status = manifest[key]["status"]
-            if status not in ("ok", "absent"):
-                raise PrepareError(f"fetch_manifest.csv: unknown status {status!r} for {key}")
-            source = raw_dir / key
-            if status == "ok" and not source.is_file():
-                raise PrepareError(f"fetch_manifest.csv lists {key} as ok but {source} is missing: run bench data fetch again")
-            if status == "ok" and image_is_valid(source, config.dataset.min_image_side):
+            status = _manifest_status(manifest, key)
+            source = _listed_file(raw_dir, key) if status == STATUS_OK else None
+            if source is not None and image_is_valid(source, config.dataset.min_image_side):
                 original[image_id] = _prepare_original(source, image_id, prepared_dir, config)
             else:
-                logger.info("original of image %s is %s: using its small file", image_id, "invalid" if status == "ok" else "absent")
+                logger.info(
+                    "original of image %s is %s: using its small file", image_id, REASON_INVALID if status == STATUS_OK else REASON_ABSENT
+                )
     rows: list[CatalogImage] = []
     for product in gallery.products:
         wants = _wants_original(product, catalog_images)
@@ -686,12 +694,21 @@ def _with_small_galleries(gallery: Gallery, queries: MvrQueries, spin: SpinQueri
 def run_prepare(config: Config) -> Mapping[str, Any]:
     """Run ``bench data prepare`` and return the content of ``prepare_meta.json``.
 
+    Inconsistent ABO metadata (:class:`AboDataError`) is a :class:`PrepareError`.
+
     Reads only ``data/raw/`` and writes only ``data/prepared/``. It deletes ``prepare_meta.json`` first and
     writes it last, so a failed run leaves none (DESIGN.md §3.7). Steps: the gallery and its relevance groups,
     the MVR queries (``PrepareError`` below the group minimums, before anything else is written), the
     catalog images of the galleries configured with ``original`` (which products the ``small`` galleries
     hold is known by then) and the files. ``PrepareError`` also when a raw input is missing.
     """
+    try:
+        return _run_prepare(config)
+    except AboDataError as exc:
+        raise PrepareError(str(exc)) from exc
+
+
+def _run_prepare(config: Config) -> Mapping[str, Any]:
     catalog_config = config.defaults.catalog_images
     raw_dir = config.paths.data_dir / "raw"
     prepared_dir = config.paths.data_dir / "prepared"
@@ -753,17 +770,7 @@ def run_prepare(config: Config) -> Mapping[str, Any]:
     meta["spin"] = None  # the set is off
     if spin is not None:
         meta["spin"] = {"queries": len(spin.queries), "fetched_slice_exhausted": spin.fetched_slice_exhausted, "yaw_method": YAW_METHOD}
-    write_products_jsonl(
-        (
-            {
-                "product_id": p.product_id, "group_id": p.group_id, "small_galleries": list(p.small_galleries),
-                "item_name": p.item_name, "product_type": p.product_type, "doc_text": p.doc_text,
-                "doc_capped": p.doc_capped, "lang_tags": dict(p.lang_tags), "image_ids": list(p.image_ids),
-            }
-            for p in gallery.products
-        ),
-        prepared_dir,
-    )  # fmt: skip
+    write_products_jsonl(gallery.products, prepared_dir)
     write_catalog_images_csv((vars(row) for row in catalog.rows), prepared_dir)
     write_groups_csv(({"group_id": p.group_id, "product_id": p.product_id} for p in gallery.products), prepared_dir)
     write_queries_csv((vars(query) | {"frame_index": None, "yaw_deg": None} for query in queries.queries), MVR_QUERY_SET, prepared_dir)

@@ -592,6 +592,8 @@ class HttpClient:
         if range_start is not None and (range_start < 0 or expected_size <= 0):
             raise ValueError(f"a ranged download needs range_start >= 0 and expected_size > 0, got {range_start}, {expected_size}")
         target, path = self._split(url)
+        # A resumable stream, not a whole-bytes write: it keeps its own ``.part`` then rename instead of
+        # ``io_csv.write_bytes_atomic`` (DESIGN.md §3.1).
         part = dest.with_name(dest.name + ".part")
         max_attempts = self._config.max_retries + 1
         attempt = 0

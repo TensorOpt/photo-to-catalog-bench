@@ -22,6 +22,24 @@ from PIL import Image
 
 from benchmark.config import Config, ReservedGroups, load_config
 from benchmark.datasets.fetch import MANIFEST_COLUMNS, write_manifest
+from benchmark.datasets.layout import (
+    IMAGES_METADATA_KEY,
+    KIND_ORIGINAL,
+    KIND_RENDER,
+    KIND_SPIN_FRAME,
+    LISTINGS_DIR,
+    MANIFEST_NAME,
+    METADATA_ARCHIVES,
+    MVR_KEY,
+    SMALL_IMAGE_ROOT,
+    SPINS_METADATA_KEY,
+    STATUS_ABSENT,
+    STATUS_OK,
+    original_key,
+    render_dest,
+    render_member_name,
+    spin_frame_key,
+)
 
 ORIENTATION = 274
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -108,7 +126,7 @@ def listing_row(item_id: str, names: list[dict[str, str]], images: list[str], do
 
 
 def spin_frame_path(spin_id: str, azimuth: int) -> str:
-    """Below ``spins/original/``, as in ``spins.csv.gz`` (``docs/data-notes.md`` item 5)."""
+    """Below ``layout.SPIN_FRAME_ROOT``, as in ``spins.csv.gz`` (``docs/data-notes.md`` item 5)."""
     return f"{spin_id[:2]}/{spin_id}/{spin_id}_{azimuth:02d}.jpg"
 
 
@@ -146,58 +164,58 @@ class Raw:
     def write(self) -> None:
         raw = self.root
         raw.mkdir(parents=True, exist_ok=True)
-        listings_dir = raw / "listings" / "metadata"
+        listings_dir = raw / LISTINGS_DIR
         listings_dir.mkdir(parents=True, exist_ok=True)
         text = "".join(json.dumps(row) + "\n" for row in self.listings)
         (listings_dir / "listings_0.json.gz").write_bytes(gzip.compress(text.encode(), mtime=0))
-        for name, content in (("abo-listings.tar", b"listings tar"), ("abo-images-small.tar", b"small tar")):
-            (raw / "archives").mkdir(exist_ok=True)
-            (raw / "archives" / name).write_bytes(content)
-        (raw / "benchmarks").mkdir(exist_ok=True)
+        for key, content in zip(METADATA_ARCHIVES, (b"listings tar", b"small tar"), strict=True):
+            (raw / key).parent.mkdir(parents=True, exist_ok=True)
+            (raw / key).write_bytes(content)
+        (raw / MVR_KEY).parent.mkdir(parents=True, exist_ok=True)
         lines = ["split_set,class_id,group_id,image_id,image_type,path,meta"]
         for image_id, (group, split) in sorted(self.image_groups.items()):
             lines.append(f"{split},0,{group},{image_id},image,{small_path(image_id)},X:main")
         for group, split, model, env, view in self.render_rows:
             path = f"train/{model}/render/{env}/render_{view}.jpg"
             lines.append(f"{split},1,{group},{model}:env{env}-view{view},render,{path},azimuth:1+elevation:0")
-        (raw / "benchmarks" / "abo-mvr.csv.xz").write_bytes(lzma.compress(("\n".join(lines) + "\n").encode()))
+        (raw / MVR_KEY).write_bytes(lzma.compress(("\n".join(lines) + "\n").encode()))
         index = ["image_id,height,width,path"] + [f"{i},48,64,{small_path(i, ext)}" for i, (ext, _) in sorted(self.small.items())]
-        (raw / "images" / "metadata").mkdir(parents=True, exist_ok=True)
-        (raw / "images" / "metadata" / "images.csv.gz").write_bytes(gzip.compress(("\n".join(index) + "\n").encode(), mtime=0))
+        (raw / IMAGES_METADATA_KEY).parent.mkdir(parents=True, exist_ok=True)
+        (raw / IMAGES_METADATA_KEY).write_bytes(gzip.compress(("\n".join(index) + "\n").encode(), mtime=0))
         for image_id, (ext, data) in self.small.items():
-            path = raw / "images" / "small" / small_path(image_id, ext)
+            path = raw / SMALL_IMAGE_ROOT / small_path(image_id, ext)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         manifest: dict[str, dict[str, str]] = {}
         for image_id, (ext, _) in self.small.items():
             if image_id in self.manifest_skip:
                 continue
-            key = f"images/original/{small_path(image_id, ext)}"
+            key = original_key(small_path(image_id, ext))
             if image_id in self.originals:
                 path = raw / key
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(self.originals[image_id])
-                status, size = "ok", str(len(self.originals[image_id]))
+                status, size = STATUS_OK, str(len(self.originals[image_id]))
             elif self.manifest_absent_rest:
-                status, size = "absent", ""
+                status, size = STATUS_ABSENT, ""
             else:
                 continue
             manifest[key] = dict.fromkeys(MANIFEST_COLUMNS, "") | {
-                "kind": "original", "key": key, "image_id": image_id, "listed_size": size, "status": status,
+                "kind": KIND_ORIGINAL, "key": key, "image_id": image_id, "listed_size": size, "status": status,
             }  # fmt: skip
         for (model, env, view), data in self.renders.items():
-            key = f"abo-benchmark-material/{model}/render/{env}/render_{view}.jpg"
+            key = render_member_name(model, env, view)
             if data is not None:
-                path = raw / "renders" / model / str(env) / f"render_{view}.jpg"
+                path = raw / render_dest(model, env, view)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
             manifest[key] = dict.fromkeys(MANIFEST_COLUMNS, "") | {
-                "kind": "render", "key": key, "env_map": str(env), "view_id": str(view),
-                "listed_size": "" if data is None else str(len(data)), "status": "absent" if data is None else "ok",
+                "kind": KIND_RENDER, "key": key, "env_map": str(env), "view_id": str(view),
+                "listed_size": "" if data is None else str(len(data)), "status": STATUS_ABSENT if data is None else STATUS_OK,
             }  # fmt: skip
         if self.spin_frames:
             self._write_spins(manifest)
-        write_manifest(raw / "fetch_manifest.csv", manifest)
+        write_manifest(raw / MANIFEST_NAME, manifest)
 
     def _write_spins(self, manifest: dict[str, dict[str, str]]) -> None:
         lines = ["spin_id,azimuth,image_id,height,width,path"]
@@ -208,14 +226,14 @@ class Raw:
                 low, high = self.yaw_window
                 if spin_id in self.spin_unfetched or not low <= 5 * azimuth <= high:
                     continue
-                key = f"spins/original/{path}"
+                key = spin_frame_key(path)
                 if data is not None:
                     (self.root / key).parent.mkdir(parents=True, exist_ok=True)
                     (self.root / key).write_bytes(data)
                 manifest[key] = dict.fromkeys(MANIFEST_COLUMNS, "") | {
-                    "kind": "spin_frame", "key": key, "frame_index": str(azimuth),
-                    "listed_size": "" if data is None else str(len(data)), "status": "absent" if data is None else "ok",
+                    "kind": KIND_SPIN_FRAME, "key": key, "frame_index": str(azimuth),
+                    "listed_size": "" if data is None else str(len(data)), "status": STATUS_ABSENT if data is None else STATUS_OK,
                 }  # fmt: skip
-        (self.root / "spins" / "metadata").mkdir(parents=True, exist_ok=True)
+        (self.root / SPINS_METADATA_KEY).parent.mkdir(parents=True, exist_ok=True)
         text = ("\n".join(lines) + "\n").encode()
-        (self.root / "spins" / "metadata" / "spins.csv.gz").write_bytes(gzip.compress(text, mtime=0))
+        (self.root / SPINS_METADATA_KEY).write_bytes(gzip.compress(text, mtime=0))
