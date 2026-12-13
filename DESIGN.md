@@ -1,8 +1,17 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.43, ready for implementation after the section 2 checks
+Status: design v2.8.44, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.44
+
+Settled with TO-237:
+- `run_config_{ts}.json` keeps the shape of 10.4: the resolved config snapshot sits under `config`, and `variants` (the active list) and `seed` are top-level keys; the house `write_run_config` is adapted to nest the snapshot rather than the schema to it.
+- `diagnostics.sessions`: for every session, `started_at` and `ended_at` are the earliest and latest `completed_at` of that session's `progress.jsonl` lines (warm-up included), one rule for all sessions; `started_at` therefore understates a session by its first warm-up query's duration.
+- Diagnostics scope: `cache` and `connections` count every call, warm-up included; `n_queries`, `failures`, `refusals` and `retries` count measured (non-warm-up) queries only.
+- Proxy cache-hit abort (5.3): checked when the query's calls have returned; the query in flight writes no `progress.jsonl` line, so a resume runs it again.
+- `refusal_reason` is the provider's refusal field when it reports one (`message.refusal` and the like), otherwise the raw stop reason (`content_filter`, or `stop` for an empty caption).
 
 ### Changes in v2.8.43
 
@@ -1647,6 +1656,8 @@ Empty objects and lists above stand for the same structure as their first siblin
                  "connections": {"<host>": {"fresh": 0, "reused": 0}},
                  "sessions": [{"session": 0, "started_at": "...", "ended_at": "..."}], "warmup_calls": 0}}
 ```
+
+`diagnostics.sessions[].started_at` and `ended_at` are the earliest and latest `completed_at` of the session's `progress.jsonl` lines; `cache` and `connections` include warm-up calls, the other counts measured queries only (v2.8.44).
 
 **`analysis_{ts}.json`**, written by `analyze`:
 
