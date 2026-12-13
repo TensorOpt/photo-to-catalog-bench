@@ -1,0 +1,106 @@
+"""Readers of ``data/prepared/`` for the commands that run after prepare (DESIGN.md §3.7).
+
+Every later command requires ``prepare_meta.json`` (written last by prepare, so a prepare that failed half-way
+leaves none) and checks the SHA-512 of each query image it loads against the query CSV (DESIGN.md §3.7).
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+from dataclasses import dataclass, fields
+from pathlib import Path
+from typing import Any
+
+from benchmark.common.models import ImageQuery, Product, sha512_hex
+from benchmark.config import QUERY_SETS, ConfigError
+from benchmark.io_csv import PREPARE_META_NAME
+
+#: The ``role`` column of the query CSVs (DESIGN.md §3.7).
+QUERY_ROLES = ("measured", "warmup", "smoke")
+PRODUCTS_NAME = "products.jsonl"
+
+
+class PreparedDataError(ConfigError):
+    """``data/prepared/`` is missing, incomplete or inconsistent; run ``bench data prepare`` again."""
+
+
+@dataclass(frozen=True)
+class QueryRow:
+    """The columns of ``queries_<set>.csv`` that the verify commands read (DESIGN.md §3.7)."""
+
+    query_id: str
+    group_id: str
+    product_id: str
+    role: str
+    query_path: str
+    sha512: str
+
+
+def read_prepare_meta(prepared_dir: Path) -> dict[str, Any]:
+    """``prepare_meta.json`` as a dict; ``PreparedDataError`` when it is missing or not a JSON object."""
+    path = prepared_dir / PREPARE_META_NAME
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise PreparedDataError(f"{path} does not exist: run `bench data prepare` first") from None
+    try:
+        meta = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise PreparedDataError(f"{path} is not valid JSON ({exc}): run `bench data prepare` again") from exc
+    if not isinstance(meta, dict):
+        raise PreparedDataError(f"{path} is not a JSON object: run `bench data prepare` again")
+    return meta
+
+
+def read_products(prepared_dir: Path) -> list[Product]:
+    """Every row of ``products.jsonl``, in file order (sorted by ``product_id``)."""
+    path = prepared_dir / PRODUCTS_NAME
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        raise PreparedDataError(f"{path} does not exist: run `bench data prepare` first") from None
+    names = [field.name for field in fields(Product)]
+    return [Product(**{name: json.loads(line)[name] for name in names}) for line in lines if line]
+
+
+def read_queries(prepared_dir: Path, query_set: str, role: str) -> list[QueryRow]:
+    """The rows of ``queries_<query_set>.csv`` with ``role``, sorted by ``query_id``."""
+    if query_set not in QUERY_SETS:
+        raise ValueError(f"unknown query set {query_set!r}, expected one of {list(QUERY_SETS)}")
+    if role not in QUERY_ROLES:
+        raise ValueError(f"unknown query role {role!r}, expected one of {list(QUERY_ROLES)}")
+    path = prepared_dir / f"queries_{query_set}.csv"
+    try:
+        handle = path.open(newline="", encoding="utf-8")
+    except FileNotFoundError:
+        raise PreparedDataError(f"{path} does not exist: run `bench data prepare` first") from None
+    with handle:
+        rows = [
+            QueryRow(
+                query_id=row["query_id"],
+                group_id=row["group_id"],
+                product_id=row["product_id"],
+                role=row["role"],
+                query_path=row["query_path"],
+                sha512=row["sha512"],
+            )
+            for row in csv.DictReader(handle)
+            if row["role"] == role
+        ]
+    return sorted(rows, key=lambda row: row.query_id)
+
+
+def load_query_image(prepared_dir: Path, row: QueryRow) -> ImageQuery:
+    """The materialised query image of ``row``; ``PreparedDataError`` if it is missing or its SHA-512 differs."""
+    path = prepared_dir / row.query_path
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        raise PreparedDataError(f"query image {path} of {row.query_id} is missing: run `bench data prepare`") from None
+    if sha512_hex(data) != row.sha512:
+        raise PreparedDataError(
+            f"query image {path} of {row.query_id} does not match the SHA-512 in its query CSV: "
+            "run `bench data prepare` again"
+        )
+    return ImageQuery(row.query_id, data, row.sha512)

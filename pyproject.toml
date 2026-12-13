@@ -42,6 +42,8 @@ data-prepare = "python -m scripts.data_prepare {args}"
 cache-stats = "python -m scripts.cache_stats {args}"
 cache-purge = "python -m scripts.cache_purge {args}"
 cache-verify = "python -m scripts.cache_verify {args}"
+verify-cross-modal = "python -m scripts.verify_cross_modal {args}"
+verify-rerank-pointwise = "python -m scripts.verify_rerank_pointwise {args}"
 
 # dev environment: tests, lint, type check (run by CI).
 [tool.hatch.envs.dev]

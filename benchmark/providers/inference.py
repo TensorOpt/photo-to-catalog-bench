@@ -808,8 +808,9 @@ def _walk(value: Mapping[str, Any], path: Sequence[str]) -> Mapping[str, Any] | 
 
 # --- Cohere connectors (DESIGN.md §4.1, §4.3, §10.3) -----------------------------------------
 
-#: ``input_type`` of the callers' ``query`` / ``document`` wording (DESIGN.md §4.1).
-_INPUT_TYPES: Mapping[str, str] = {"query": "search_query", "document": "search_document"}
+#: The ``input_type`` of query and catalog (document) inputs (DESIGN.md §4.1); the one home, also read by the verify commands
+#: (the callers say ``query`` or ``document``).
+INPUT_TYPES: Mapping[str, str] = {"query": "search_query", "document": "search_document"}
 
 #: Usage field billing a text batch (``meta.billed_units``).
 _TEXT_TOKEN_FIELD = "input_tokens"
@@ -1045,7 +1046,7 @@ class CohereEmbedder(_CohereConnector, Embedder, ImageEmbedder):
             payload: dict[str, Any] = {
                 "model": self._model_id,
                 **inputs(batch),
-                "input_type": _INPUT_TYPES[kind],
+                "input_type": INPUT_TYPES[kind],
                 **{name: value for name, value in self._request_params().items() if value is not None},
             }
             response = self._post(payload, n_docs=len(batch))
