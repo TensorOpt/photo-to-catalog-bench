@@ -1,8 +1,13 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.42, ready for implementation after the section 2 checks
+Status: design v2.8.43, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.43
+
+Settled with the TO-236 review:
+- `search_order` and `rerank_order` record the seeded order whenever it applies (`search_order` always; `rerank_order` whenever `a+r-fast` is active), even if the calls it orders never ran (failed or refused caption, failed query embedding). The order is a pure function of the seed and `query_id`, so recording it keeps the column uniform and costs nothing.
 
 ### Changes in v2.8.42
 
@@ -660,8 +665,8 @@ Shared fields:
 | `query_id`, `group_id`, `product_id`, `view_id`, `frame_index` | Identification; `view_id` is empty on spin runs, `frame_index` empty on MVR runs |
 | `query_bytes`, `query_width`, `query_height` | Of the materialised query image (3.6) |
 | `pipeline_order` | Pipeline IDs in execution order joined with `>`, for example `image>caption` or `caption>b-dinov2>image` |
-| `search_order` | `B>C` or `C>B` |
-| `rerank_order` | `pro>fast` or `fast>pro` when `a+r-fast` is active; empty otherwise |
+| `search_order` | `B>C` or `C>B`; recorded even when the searches never ran (v2.8.43) |
+| `rerank_order` | `pro>fast` or `fast>pro` when `a+r-fast` is active, even when the reranks never ran; empty otherwise |
 | `session` | 0 for the first session, incremented on each resume (5.7) |
 | `usage_raw` **(calls)** | Raw usage JSON of each API call |
 | `failed_attempts` **(calls)** | List of failed attempts of a call (schema in 10.4); each attempt's `ms` is its whole wall time, including a connect that failed or timed out |
