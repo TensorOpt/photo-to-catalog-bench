@@ -1,8 +1,15 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.38, ready for implementation after the section 2 checks
+Status: design v2.8.39, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.39
+
+Settled with the TO-231 review:
+- A proxy cache hit on a verify request aborts the command at once with exit 1 and no JSON file, like a failed API call: a report built on a cached response is not a measurement. The log names the model, the request kind and the header value. One predicate, `is_proxy_cache_hit(cache_status)` in `benchmark/providers/inference.py`, decides what counts as a hit, for verify now and `run` later (5.3): the first whitespace-separated token of `X-Cache`, upper-cased, ends in `HIT` (`HIT`, `RefreshHit`) or is `STALE`; anything else, or no header, is not a hit.
+- With `billing_unit: null`, a rerank response without billed units is recorded as `null` usage rather than aborting (9.6).
+- The verify commands log to `logs/verify_cross_modal_{ts}.log` and `logs/verify_rerank_pointwise_{ts}.log`.
 
 ### Changes in v2.8.38
 
@@ -689,7 +696,7 @@ Columns appear in this order: shared fields, caption pipeline, image pipeline, t
 
 - **Concurrency 1,** sequential requests, one query at a time. This is the online case of one user and one photo.
 - **Warm-up:** the 20 reserved warm-up groups (3.3), run through every active pipeline (main and variant) before the measured queries, **only in measured runs** (and again on every `--resume` of a measured run), never in smoke, variability or replay runs; results discarded. Warm-up calls are live and paid: they are written to `progress.jsonl` as they finish (5.7) and materialised into `calls_{ts}.jsonl` with `phase = warmup`, their usage is summed into the run diagnostics, and the budget guard counts them (9.6).
-- **No cache reads** during the live pass: the local cache runs in `write_only` mode (5.9). If the model proxy is used (`proxy.layer` set, 9.7), send `Cache-Control: no-cache` and record `X-Cache`; a proxy cache hit during a measured run aborts the run at once, since the proxy is then not honouring `no-cache` (a setup problem; progress is kept, and `--resume` continues after the fix). Without the proxy, no `no-cache` header is sent and `X-Cache` headers from CDNs in front of a provider are ignored.
+- **No cache reads** during the live pass: the local cache runs in `write_only` mode (5.9). If the model proxy is used (`proxy.layer` set, 9.7), send `Cache-Control: no-cache` and record `X-Cache`; a proxy cache hit (`is_proxy_cache_hit`: the first token of `X-Cache`, upper-cased, ends in `HIT` or is `STALE`) during a measured run aborts the run at once, since the proxy is then not honouring `no-cache` (a setup problem; progress is kept, and `--resume` continues after the fix). Without the proxy, no `no-cache` header is sent and `X-Cache` headers from CDNs in front of a provider are ignored.
 - **One host** for the whole run. Record host type, region and the providers' API regions where known.
 - Timings are client-side wall clock with `time.perf_counter_ns()`, measured around each stage. Every `*_ms_*` and `*_ms_incl_retries` value comes from the inner connector (`CallRecord.ms` for API calls, synchronised GPU timers for local models), never from a timer around the `Caching*` decorators, so zlib compression and SQLite commits in `write_only` mode are never counted as latency.
 - Report latency as the **median and p95** per system and per stage.
@@ -1070,7 +1077,7 @@ bench cache verify [--sample N]
 
 - **Invalid combinations fail at once** with a config error: `--query-set`, `--gallery` or `--variant` with `--variability`, `--resume` or `--materialize` (they take all three from the source run; otherwise `--query-set` and `--gallery` default to `defaults.query_set` and `defaults.gallery`); `index build --index text` with any `--variant`; `index build` with `--variant a-large` or `a+r-fast` (they need no index); `--variant a-large` while `variants.a-large.model_id` is null; `--gallery small-spin` with `--query-set mvr` or the reverse; `--smoke` with `--query-set spin` or `--gallery small-spin`; `analyze` on a run with an untestable family member without `--allow-degenerate` (6.5); `analyze --run` given a run whose `run_mode` is `variability` (it belongs in `--variability-run`); `replay --run` given a variability run or a run with `materialized: false`.
 - `--variant` (repeatable) adds that variant to every query in the same pass, so variants are paired with the main systems on the same queries; scheduling is in 5.1 (`a+r-fast` inside the caption pipeline, the others as their own pipelines). The latency warm-up (5.3) runs every active pipeline, variants included, so local GPU kernels are warm before the first measured query. Variant indexes must be built first (`index build --variant`).
-- The verify commands exit non-zero when their check fails (`passed` or `pointwise_passed` false), after writing their JSON file and printing the summary.
+- The verify commands exit non-zero when their check fails (`passed` or `pointwise_passed` false), after writing their JSON file and printing the summary. A proxy cache hit (`is_proxy_cache_hit`, 5.3) on any verify request aborts the command with exit 1 before any JSON file is written.
 - Index directories are named `<index>-<gallery>-<resolution>-<model>-<cfg8>`, where `<model>` has every `/` replaced by `--` (`facebook--dinov2-large`) and `<cfg8>` is the first 8 hex characters of the SHA-256 of the canonical JSON of every index-relevant setting (model ID and revision, dimension, input type, `doc_char_cap`, `doc_byte_cap`, the template hash, preprocessing, gallery). Example: `image-full-small-embed-v5.0-pro-3fa2c19e`; text indexes omit the resolution.
 
 **Who writes what.** No command writes another command's outputs; `analyze` never modifies run files, and `report` never computes statistics.
@@ -1081,8 +1088,8 @@ bench cache verify [--sample N]
 | `data prepare` | `data/raw/` | `data/prepared/` (3.7); `logs/data_prepare_{ts}.log` |
 | `index build` | `data/prepared/`, cache, `prices.yaml` (budget guard) | `indexes/<index_id>/`: `index.faiss`, `index_map.csv`, `index_meta.json`, `probe_log.jsonl`, `build_log.jsonl`; cache entries |
 | `run` (all modes) | `data/prepared/` (never `groups.csv`), `indexes/`, cache, `prices.yaml` (budget guard) | `runs/<ts>/`: `run_config_{ts}.json`, `progress.jsonl`, then `per_query_{ts}.csv`, `result_{ts}.csv`, `calls_{ts}.jsonl`, `query_vectors_{ts}.npz` (variability runs: `variability_{ts}.csv` instead of the per-query and vector files, 5.8); `logs/run_{ts}.log`; cache entries |
-| `verify cross-modal` | `data/prepared/products.jsonl`, `queries_mvr.csv` and its query images, `prices.yaml` if set; cache off | `verify/cross_modal_{ts}.json`; a Markdown summary on stdout |
-| `verify rerank-pointwise` | `data/prepared/products.jsonl` and `queries_mvr.csv`, `prices.yaml` if set; cache off | `verify/rerank_pointwise_{ts}.json`; a Markdown summary on stdout |
+| `verify cross-modal` | `data/prepared/products.jsonl`, `queries_mvr.csv` and its query images, `prices.yaml` if set; cache off | `verify/cross_modal_{ts}.json`; `logs/verify_cross_modal_{ts}.log`; a Markdown summary on stdout |
+| `verify rerank-pointwise` | `data/prepared/products.jsonl` and `queries_mvr.csv`, `prices.yaml` if set; cache off | `verify/rerank_pointwise_{ts}.json`; `logs/verify_rerank_pointwise_{ts}.log`; a Markdown summary on stdout |
 | `replay` | source run, `data/prepared/`, `indexes/`, cache (read only; read and write with `--fill-missing-rerank`, which also reads `prices.yaml`) | a new `runs/<ts>/` with the same files as `run`; cache entries only with `--fill-missing-rerank` |
 | `analyze` | materialised run files, `data/prepared/groups.csv`, `products.jsonl` and the run's `queries_<query_set>.csv` (query image paths for the examples), the `index_meta.json` files named in `run_config_{ts}.json`, `prices.yaml`, optional variability run | in the run directory: `metrics_{ts}.csv`, `comparison_{ts}.csv`, `latency_comparison_{ts}.csv`, `analysis_{ts}.json` (common subset sizes, degenerate rows, families, Holm results, cost tables, observed discordance, caption variability), `summary.json` |
 | `report` | `summary.json` and the example images in `data/prepared/` | `runs/<ts>/report/`: `report.md`, `examples.html`, `assets/` (copies of the example images), `plots/*.png`, `plots/*.svg` |
@@ -1449,6 +1456,7 @@ Everything for one run lives in `runs/<run_id>/`, where `run_id` is the house UT
 | `report/` | `report` | `report.md`, `examples.html`, `assets/`, `plots/`. |
 | `logs/run_{ts}.log` | `run` | House logging (in `paths.logs_dir`). |
 | `logs/data_fetch_{ts}.log`, `logs/data_prepare_{ts}.log` | `data fetch`, `data prepare` | House logging (in `paths.logs_dir`); fetch logs the number of `absent` objects per kind. |
+| `logs/verify_cross_modal_{ts}.log`, `logs/verify_rerank_pointwise_{ts}.log` | `verify cross-modal`, `verify rerank-pointwise` | House logging (in `paths.logs_dir`). |
 
 **`calls_{ts}.jsonl`**, one object per API call:
 
