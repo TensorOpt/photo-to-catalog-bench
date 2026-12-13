@@ -195,7 +195,7 @@ def test_image_validity_decodes_the_pixels_not_only_the_header(tmp_path: Path) -
 
 
 def listing(item: str, images: tuple[str, ...], spin: str | None = None) -> Listing:
-    return Listing(f"{item}@d", item, "d", f"name {item}", images, None, spin)
+    return Listing(f"{item}@d", item, "d", f"name {item}", images, None, spin, None)
 
 
 def test_groups_follow_the_mvr_group_of_the_images_else_turntable_else_single() -> None:

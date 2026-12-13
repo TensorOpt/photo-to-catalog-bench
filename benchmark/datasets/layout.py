@@ -7,6 +7,8 @@ the render archive, are written to ``renders/<3dmodel_id>/<env>/render_<n>.jpg``
 
 from __future__ import annotations
 
+from pathlib import Path
+
 #: The kinds of fetched object (the ``kind`` column of the manifest), in the order the absent counts are logged
 #: (DESIGN.md §3.1, §10.4).
 KIND_RENDER = "render"
@@ -40,6 +42,16 @@ SPIN_FRAME_ROOT = "spins/original"
 RENDER_ROOT = "renders"
 #: Root of the members of the render archive.
 RENDER_MEMBER_ROOT = "abo-benchmark-material"
+
+
+def raw_path(data_dir: Path) -> Path:
+    """``data/raw/``: the only directory ``bench data fetch`` writes and ``bench data prepare`` reads."""
+    return data_dir / "raw"
+
+
+def prepared_path(data_dir: Path) -> Path:
+    """``data/prepared/``: the only directory ``bench data prepare`` writes."""
+    return data_dir / "prepared"
 
 
 def original_key(path: str) -> str:

@@ -19,13 +19,18 @@ from typing import Any
 from benchmark.common.determinism import canonical_json
 from benchmark.datasets.abo import select_candidates_for_fetch
 from benchmark.datasets.fetch import _manifest_row, write_manifest
-from benchmark.datasets.layout import MANIFEST_NAME, METADATA_ARCHIVES
+from benchmark.datasets.layout import (
+    MANIFEST_NAME,
+    METADATA_ARCHIVES,
+    prepared_path,
+    raw_path,
+)
 from benchmark.datasets.prepare import run_prepare
 from tests.unit.datasets.prepare_raw import make_config
 from tests.unit.datasets.world import World, render_members
 
-#: Columns that depend on the JPEG encoder of the Pillow build; the encoder-free digests leave them out.
-ENCODER_COLUMNS = ("width", "height", "bytes", "sha512")
+#: Columns that depend on the JPEG encoder of the Pillow build (sizes of re-encoded files); the encoder-free digests leave them out.
+ENCODER_COLUMNS = ("bytes", "sha512")
 #: name -> keyword arguments of ``make_config``
 SCENARIOS: dict[str, dict[str, Any]] = {
     "small_spin3": {"spin": {"max_queries": 3, "fetch_oversample": 1.5}},
@@ -81,14 +86,14 @@ def _csv_without(text: str, columns: tuple[str, ...]) -> str:
 
 def scenario_digests(world: World, tmp_path: Path, name: str, *, encoder_free: bool) -> dict[str, str]:
     config = make_config(tmp_path, **SCENARIOS[name])
-    raw = config.paths.data_dir / "raw"
+    raw = raw_path(config.paths.data_dir)
     world.write_raw(raw)
     for archive in METADATA_ARCHIVES:
         (raw / archive).parent.mkdir(parents=True, exist_ok=True)
         (raw / archive).write_bytes(world.files[archive])
     digests = {"selection": _sha(_write_fetched(world, raw, config).encode())}
     meta = run_prepare(config)
-    prepared = config.paths.data_dir / "prepared"
+    prepared = prepared_path(config.paths.data_dir)
     for path in sorted(prepared.rglob("*")):
         if not path.is_file():
             continue
@@ -100,12 +105,12 @@ def scenario_digests(world: World, tmp_path: Path, name: str, *, encoder_free: b
             digests[relative] = "jpg"
         elif relative == "prepare_meta.json":
             meta_json = json.loads(data)
-            for key in ("pillow_version", "source_checksums"):
-                meta_json.pop(key)
+            meta_json.pop("pillow_version")
             digests[relative] = _sha(canonical_json(meta_json).encode())
         elif relative in ("catalog_images.csv", "queries_mvr.csv", "queries_spin.csv"):
             digests[relative] = _sha(_csv_without(data.decode("utf-8"), ENCODER_COLUMNS).encode())
         else:
             digests[relative] = _sha(data)
+    digests["fetch_manifest.csv"] = _sha((raw / MANIFEST_NAME).read_bytes())
     assert meta["counts"]["gallery_products"] > 0
     return digests

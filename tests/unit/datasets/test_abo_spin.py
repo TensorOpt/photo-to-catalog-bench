@@ -39,7 +39,7 @@ def sequence(spin_id: str, frames: int) -> tuple[SpinFrame, ...]:
 
 
 def listing(item: str, images: tuple[str, ...], spin: str | None) -> Listing:
-    return Listing(f"{item}@d", item, "d", f"name {item}", images, None, spin)
+    return Listing(f"{item}@d", item, "d", f"name {item}", images, None, spin, None)
 
 
 # --- yaw ----------------------------------------------------------------------------------------

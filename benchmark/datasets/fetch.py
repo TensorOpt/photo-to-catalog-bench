@@ -57,6 +57,7 @@ from benchmark.datasets.layout import (
     SPINS_METADATA_KEY,
     STATUS_ABSENT,
     STATUS_OK,
+    raw_path,
 )
 from benchmark.datasets.tar_index import (
     ReadRange,
@@ -337,7 +338,7 @@ def run_fetch(
             "defaults.catalog_images.full is 'original': that fetches every original image (about 110 GB, "
             "DESIGN.md §3.1); pass --allow-large-fetch to confirm"
         )
-    raw = config.paths.data_dir / "raw"
+    raw = raw_path(config.paths.data_dir)
     listings_dir = raw / LISTINGS_CACHE_DIR
     base_url, workers = config.dataset.s3_base_url, config.http.fetch_workers
     clients = _Clients(client_factory or _default_factory(config), workers)

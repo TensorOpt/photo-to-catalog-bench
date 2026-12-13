@@ -168,14 +168,14 @@ def mvr_csv() -> bytes:
 
 def images_csv() -> bytes:
     lines = ["image_id,height,width,path"] + [f"{i},48,64,{image_path(i)}" for i in SMALL_IMAGE_IDS]
-    return gzip.compress(("\n".join(lines) + "\n").encode())
+    return gzip.compress(("\n".join(lines) + "\n").encode(), mtime=0)
 
 
 def spins_csv() -> bytes:
     lines = ["spin_id,azimuth,image_id,height,width,path"]
     for sid in sorted({listing.spin for listing in LISTINGS if listing.spin}):
         lines += [f"{sid},{az},{sid}_{az},48,64,{spin_path(sid, az)}" for az in range(SPIN_FRAMES)]
-    return gzip.compress(("\n".join(lines) + "\n").encode())
+    return gzip.compress(("\n".join(lines) + "\n").encode(), mtime=0)
 
 
 def listings_gz(listings: tuple[WorldListing, ...] = LISTINGS, n_files: int = 2) -> dict[str, bytes]:
@@ -183,7 +183,7 @@ def listings_gz(listings: tuple[WorldListing, ...] = LISTINGS, n_files: int = 2)
     for index in range(n_files):
         part = listings[index::n_files]
         text = "".join(json.dumps(item.as_json()) + "\n" for item in part)
-        files[f"{LISTINGS_DIR}/listings_{index}.json.gz"] = gzip.compress(text.encode())
+        files[f"{LISTINGS_DIR}/listings_{index}.json.gz"] = gzip.compress(text.encode(), mtime=0)
     return files
 
 

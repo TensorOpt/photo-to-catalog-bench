@@ -439,3 +439,21 @@ def test_a_fetched_original_missing_from_raw_is_an_error(tmp_path: Path) -> None
     (raw.root / "images" / "original" / small_path("i12")).unlink()
     with pytest.raises(PrepareError, match="images/original/.*i12"):
         run_prepare(config)
+
+
+def test_a_manifest_status_outside_the_vocabulary_is_a_prepare_error() -> None:
+    manifest = {"a": {"status": "ok"}, "b": {"status": "absent"}, "c": {"status": "maybe"}}
+    assert prepare._manifest_status(manifest, "a") == "ok"
+    assert prepare._manifest_status(manifest, "b") == "absent"
+    with pytest.raises(PrepareError, match=r"unknown status 'maybe' for c"):
+        prepare._manifest_status(manifest, "c")
+
+
+def test_an_original_listed_with_an_unknown_status_stops_prepare(tmp_path: Path) -> None:
+    config = make_config(tmp_path, full="original")
+    raw = originals_raw(tmp_path)
+    raw.write()
+    manifest = tmp_path / "data" / "raw" / "fetch_manifest.csv"
+    manifest.write_text(manifest.read_text().replace(",ok\n", ",maybe\n", 1), encoding="utf-8")
+    with pytest.raises(PrepareError, match="unknown status 'maybe'"):
+        run_prepare(config)

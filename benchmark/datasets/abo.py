@@ -85,7 +85,7 @@ class Listing:
     image_ids: tuple[str, ...]  # main image first, then the other images, duplicates dropped
     model_id: str | None  # the ``3dmodel_id`` field
     spin_id: str | None
-    item_name_tag: str | None = None  # the language tag ``english_name`` was taken under (DESIGN.md §3.2)
+    item_name_tag: str | None  # the language tag ``english_name`` was taken under (DESIGN.md §3.2)
     #: The raw values of the fields the product document is built from (``DOCUMENT_FIELDS``), as in the
     #: listings file; only prepare reads them, so they do not take part in equality.
     raw_fields: Mapping[str, object] = field(default_factory=dict, compare=False, repr=False)

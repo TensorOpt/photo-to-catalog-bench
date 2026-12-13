@@ -76,6 +76,8 @@ from benchmark.datasets.layout import (
     STATUS_OK,
     STATUSES,
     original_key,
+    prepared_path,
+    raw_path,
     spin_frame_key,
 )
 from benchmark.evaluation.stats import mde_by_discordance
@@ -710,8 +712,8 @@ def run_prepare(config: Config) -> Mapping[str, Any]:
 
 def _run_prepare(config: Config) -> Mapping[str, Any]:
     catalog_config = config.defaults.catalog_images
-    raw_dir = config.paths.data_dir / "raw"
-    prepared_dir = config.paths.data_dir / "prepared"
+    raw_dir = raw_path(config.paths.data_dir)
+    prepared_dir = prepared_path(config.paths.data_dir)
     # All or nothing (DESIGN.md §3.1, §3.7): without it every later command refuses to start, so a prepare
     # that fails part-way can never be read as valid. It is written again only as the very last step.
     (prepared_dir / PREPARE_META_NAME).unlink(missing_ok=True)

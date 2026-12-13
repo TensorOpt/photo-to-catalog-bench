@@ -34,6 +34,7 @@ from pathlib import Path
 
 from benchmark.common.determinism import canonical_json
 from benchmark.common.logging_setup import get_logger
+from benchmark.datasets.layout import RENDER_MEMBER_ROOT
 
 logger = get_logger(__name__)
 
@@ -41,7 +42,6 @@ logger = get_logger(__name__)
 ReadRange = Callable[[int, int], bytes]
 
 BLOCK = 512
-MEMBER_ROOT = "abo-benchmark-material/"
 LICENSE_NAME = "LICENSE-CC-BY-4.0.txt"
 _FILE, _DIRECTORY = "0", "5"
 _NAME_END, _PREFIX_START, _PREFIX_END = 100, 345, 500
@@ -101,7 +101,7 @@ def parse_header(block: bytes, *, check_name: bool = True) -> TarHeader | None:
             size = _octal(size_field)
     except ValueError:  # UnicodeDecodeError is a ValueError; so is a non-octal digit
         return None
-    if check_name and not (name.startswith(MEMBER_ROOT) or name == LICENSE_NAME):
+    if check_name and not (name.startswith(f"{RENDER_MEMBER_ROOT}/") or name == LICENSE_NAME):
         return None
     return TarHeader(name, size, chr(block[_TYPEFLAG]))
 
