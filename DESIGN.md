@@ -1,8 +1,14 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.30, ready for implementation after the section 2 checks
+Status: design v2.8.31, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.31
+
+- `prepare_meta.json` no longer records a `prepared_at` time, so every prepared file, including it, is byte-identical on a rerun (3.7, 10.4).
+- Exclusion reasons are fixed: products `no_english_item_name`, `two_mvr_groups`, `no_valid_image` (tested in that order, one reason per listing); images, renders and spin frames `invalid` or `absent`; spin frames also the pHash rejection (3.2 to 3.4, 3.7).
+- Fetch and prepare clean text with the same function, so an `item_name` that is empty after cleaning excludes the listing in both (3.1, 3.2).
 
 ### Changes in v2.8.30
 
@@ -463,7 +469,7 @@ A retrieved product is **relevant** if it is in the same MVR group as the query'
 | `queries/<query_set>/<query_id>.jpg` | Materialised query images (3.6) | |
 | `catalog_small/<image_id>.jpg` | Valid small images, hard-linked from `data/raw/` | |
 | `catalog_512/<image_id>.jpg` | Resized originals, only if `original` resolution is prepared | |
-| `exclusions.csv` | `entity, id, reason`; `entity` is `product`, `image`, `group`, `render` or `spin_frame` | `entity, id, reason` |
+| `exclusions.csv` | `entity, id, reason`; `entity` is `product`, `image`, `group`, `render` or `spin_frame`; product reasons are `no_english_item_name`, `two_mvr_groups` and `no_valid_image` (tested in that order, one per listing), image, render and spin-frame reasons `invalid` or `absent` (spin frames also the pHash rejection, 3.4) | `entity, id, reason` |
 | `prepare_meta.json` | Source file checksums, seed, counts per step, the group counts of section 2 item 6, the yaw method, the Pillow version, the number of capped documents, `max_doc_text_bytes` (3.2), the sample size check (6.7), the caps used and the merge counts; schema in 10.4 | |
 
 ---
@@ -1519,7 +1525,7 @@ Empty objects and lists above stand for the same structure as their first siblin
 **`prepare_meta.json`** (`data/prepared/`), written by `prepare`:
 
 ```json
-{"prepared_at": "2026-12-14T10:22:31Z", "seed": 20261212, "pillow_version": "...",
+{"seed": 20261212, "pillow_version": "...",
  "source_checksums": {"abo-listings.tar": "<sha256>", "abo-images-small.tar": "<sha256>",
                       "abo-mvr.csv.xz": "<sha256>", "<spin metadata key, if the spin set is on>": "<sha256>",
                       "fetch_manifest.csv": "<sha256>"},
