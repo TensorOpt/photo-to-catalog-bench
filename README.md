@@ -4,7 +4,7 @@ A customer takes a photo of a product and wants the matching catalog entry. A co
 
 The point is the method: which approach is better is only known because it was measured, under identical conditions, with confidence intervals and paired significance tests. The benchmark compares a typical implementation of each approach; it does not try to build the best possible system.
 
-**Status:** design complete (`DESIGN.md`, v2.8.11); implementation is starting. `PLAN.md` lists the tasks and their status, each tracked as a Jira ticket under epic TO-216. Only the package skeleton exists so far: the commands below describe the planned interface and do not run yet.
+**Status:** design complete (`DESIGN.md`, v2.8.27); implementation is under way. `PLAN.md` lists the tasks and their status, each tracked as a Jira ticket under epic TO-216. So far the repository has config and prices loading, the SQLite cache and its `bench cache` commands, the HTTP client with the Cohere and VLM connectors, exact search, metrics, statistics and the CSV writers. The other commands below describe the planned interface and do not run yet. The section 2 API checks have not run.
 
 ## Systems
 
@@ -30,7 +30,7 @@ A vs C isolates the captioning step: same model, same index, and the only differ
 
 [Amazon Berkeley Objects (ABO)](https://amazon-berkeley-objects.s3.amazonaws.com/index.html): product listings with English metadata form the catalog, and catalog images form the image index. Queries are the background renders of the ABO multi-view retrieval (MVR) benchmark, one per relevance group, standing in for customer photos; frames from 360° turntable sequences form an optional second query set. Relevance is membership in the same MVR group. Selection, filtering and preprocessing rules are in `DESIGN.md` section 3.
 
-The license is unconfirmed: the AWS Open Data registry lists CC BY-NC 4.0 and the dataset page mentions CC BY 4.0 (`DESIGN.md` section 2, item 1). Treat the data as non-commercial until that check is done.
+The license is not settled by the sources: the AWS Open Data registry lists CC BY-NC 4.0 and the dataset page mentions CC BY 4.0 (`DESIGN.md` section 2, item 1). By the owner's decision the data is used under the CC BY-NC 4.0 terms, so it is treated as non-commercial.
 
 ## Development
 

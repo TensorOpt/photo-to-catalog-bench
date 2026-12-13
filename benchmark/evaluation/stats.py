@@ -84,7 +84,7 @@ def rejection_bounds(n_groups: int, alpha: float) -> npt.NDArray[np.int64]:
 
 
 def exact_power(n_groups: int, d: float, delta: float, bounds: npt.NDArray[np.int64]) -> float:
-    """Exact power of the McNemar test at discordance ``d`` and difference ``delta`` (§6.7).
+    """Exact power of the McNemar test at discordance ``d`` and difference ``delta`` (DESIGN.md §6.7).
 
     ``bounds`` is ``rejection_bounds(n_groups, alpha)``. A ``|delta|`` beyond ``d`` plus half a
     basis point (the rounding of the last grid point) is impossible and raises ``ValueError``.
@@ -127,7 +127,7 @@ def _minimum_detectable_delta(
 
 
 def mde_by_discordance(n_groups: int, cfg: PowerConfig) -> list[MdeEntry]:
-    """One ``MdeEntry`` per ``cfg.discordance_rates``: smallest grid delta with power (§6.7)."""
+    """One ``MdeEntry`` per ``cfg.discordance_rates``: smallest grid delta with power (DESIGN.md §6.7)."""
     bounds = rejection_bounds(n_groups, cfg.alpha)
     entries: list[MdeEntry] = []
     for d in cfg.discordance_rates:
@@ -238,7 +238,7 @@ class Comparator:
         contrasts: Sequence[Contrast],
         metrics: Sequence[str],
     ) -> list[ComparisonResult]:
-        """Score every contrast per metric: mean delta, bootstrap CI, sign-flip p (§6.3).
+        """Score every contrast per metric: mean delta, bootstrap CI, sign-flip p (DESIGN.md §6.3).
 
         ``systems`` maps ``system_id -> query_id -> {metric: value}``. Rows come in the order of
         ``contrasts`` and, within a contrast, of ``metrics``. All rows have ``in_family = False``.
@@ -258,7 +258,7 @@ class Comparator:
         contrasts: Sequence[Contrast],
         metric: str,
     ) -> list[LatencyComparisonResult]:
-        """Score every contrast on ``metric`` in ms: median of differences, Wilcoxon (§6.3).
+        """Score every contrast on ``metric`` in ms: median of differences, Wilcoxon (DESIGN.md §6.3).
 
         ``delta`` is the median of the per-query ``ms_a - ms_b``, the CI is the percentile interval
         of ``np.median(deltas[idx])`` per replicate, ``share_first_faster`` is ``mean(ms_a < ms_b)``.
@@ -269,7 +269,7 @@ class Comparator:
         ]
 
     def quantile_ci(self, values: Sequence[float], quantile: float) -> QuantileCI:
-        """Percentile bootstrap CI of a per-system quantile, e.g. 0.5 or 0.95 (§6.2).
+        """Percentile bootstrap CI of a per-system quantile, e.g. 0.5 or 0.95 (DESIGN.md §6.2).
 
         The p95 interval is approximate on skewed latencies and never the sole basis of a
         conclusion (DESIGN.md §6.2).
@@ -287,7 +287,7 @@ class Comparator:
         return QuantileCI(float(np.quantile(array, quantile)), ci_lo, ci_high)
 
     def mean_ci(self, values: Sequence[float]) -> QuantileCI:
-        """Percentile bootstrap CI of a per-system mean (``estimate`` is the mean), §6.2."""
+        """Percentile bootstrap CI of a per-system mean (``estimate`` is the mean), DESIGN.md §6.2."""
         array = np.asarray(values, dtype=np.float64)
         if array.size == 0:
             raise ValueError("cannot bootstrap an empty sample")
@@ -532,7 +532,7 @@ def _fdr_adjust(ps: Sequence[float], method: str) -> list[float]:
 
 @dataclass(frozen=True)
 class FamilyMember:
-    """One tested member of a family, as recorded in ``analysis_{ts}.json`` (§10.4)."""
+    """One tested member of a family, as recorded in ``analysis_{ts}.json`` (DESIGN.md §10.4)."""
 
     system_a: str
     system_b: str

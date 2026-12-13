@@ -4,8 +4,7 @@
 - **Structural Protocols** for the provider connectors: ``Embedder`` and ``RerankClient`` (text,
   copied from the house), plus ``ImageEmbedder`` and ``Captioner`` for this benchmark.
 
-Pipelines depend on these, never on a provider's wire format. Signatures are kept minimal; the
-tasks that implement the connectors may refine them (``ImageEmbedder`` states the input type). The Protocols are ``@runtime_checkable`` so
+Pipelines depend on these, never on a provider's wire format. The Protocols are ``@runtime_checkable`` so
 tests can use ``isinstance`` (it checks method presence only; rely on mypy for the rest).
 """
 

@@ -126,7 +126,7 @@ _PER_QUERY_SHARED: tuple[str, ...] = (
     "rerank_order",
     "session",
 )
-#: Caption pipeline (A and A+R), in the row order of the §5.2 table. The ``a_`` columns, with the
+#: Caption pipeline (A and A+R), in the row order of the DESIGN.md §5.2 table. The ``a_`` columns, with the
 #: ``a_`` prefix replaced, are also the columns of variant ``a-large`` ("the same order as A's").
 _PER_QUERY_CAPTION: tuple[str, ...] = (
     "a_caption",
@@ -401,7 +401,7 @@ def write_calls_jsonl(calls: Iterable[Mapping[str, Any]], timestamp: str, output
 def write_metrics_csv(
     rows: Iterable[Mapping[str, Any]], timestamp: str, output_dir: str | Path
 ) -> Path:
-    """Write ``metrics_{ts}.csv``: one row per (system, measured query), columns of §10.4."""
+    """Write ``metrics_{ts}.csv``: one row per (system, measured query), columns of DESIGN.md §10.4."""
     return _write_table(METRICS_HEADER, rows, f"metrics_{timestamp}.csv", output_dir)
 
 
@@ -419,7 +419,7 @@ def write_comparison_csv(
 def write_latency_comparison_csv(
     rows: Iterable[Mapping[str, Any]], timestamp: str, output_dir: str | Path
 ) -> Path:
-    """Write ``latency_comparison_{ts}.csv``: one row per (contrast, latency metric), §10.4."""
+    """Write ``latency_comparison_{ts}.csv``: one row per (contrast, latency metric), DESIGN.md §10.4."""
     return _write_table(
         LATENCY_COMPARISON_HEADER, rows, f"latency_comparison_{timestamp}.csv", output_dir
     )

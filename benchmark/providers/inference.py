@@ -11,9 +11,9 @@ one response on an open connection:
 - a reused connection that fails before any response byte is replaced and the request resent once,
   still without counting a failed attempt (``stale_reconnects``).
 
-The connectors (Cohere, VLM) build their requests and read their provider's response format; this
-module knows only HTTP, JSON, retries and the :class:`CallRecord`. A client is single-threaded: the
-run uses one, and each ``data fetch`` worker thread owns its own.
+The Cohere and VLM connectors below build their requests and read their provider's response format
+on top of the client; the client itself knows only HTTP, JSON, retries and the :class:`CallRecord`.
+A client is single-threaded: the run uses one, and each ``data fetch`` worker thread owns its own.
 
 Probe findings (Python 3.13.18, OpenSSL 3.x, 2026-12-12; ``scratch/``):
 
@@ -269,7 +269,7 @@ def _error_code_of(exc: BaseException) -> str:
 
 
 class HttpClient:
-    """Keep-alive HTTP(S) client with the retry policy of DESIGN.md §5.6 (§10.3).
+    """Keep-alive HTTP(S) client with the retry policy of DESIGN.md §5.6 (DESIGN.md §10.3).
 
     ``rng`` seeds the backoff jitter (``derive_rng(seed, "http_backoff")``); ``ssl_context`` lets a
     test trust a self-signed certificate; ``sleep``, ``monotonic`` and ``wall_clock`` are injectable
@@ -1026,7 +1026,7 @@ class CohereReranker(_CohereConnector, RerankClient):
     def _check_billing_unit(self, response: JsonResponse) -> None:
         unit = self._config.billing_unit
         if unit is None:
-            return  # the verify commands run before DESIGN.md §2 item 8 sets it (§9.6)
+            return  # the verify commands run before DESIGN.md §2 item 8 sets it (DESIGN.md §9.6)
         if unit not in _RERANK_BILLED_FIELD:
             raise ValueError(f"unknown rerank billing unit {unit!r}; expected one of {sorted(_RERANK_BILLED_FIELD)}")
         field_name = _RERANK_BILLED_FIELD[unit]
@@ -1123,7 +1123,7 @@ class _StopMap:
         return None
 
 
-#: The mappings of DESIGN.md §5.6, confirmed against the pinned provider in §2 item 9.
+#: The mappings of DESIGN.md §5.6, confirmed against the pinned provider in DESIGN.md §2 item 9.
 _OPENAI_STOPS = _StopMap(frozenset({"stop"}), frozenset({"length"}), frozenset({"content_filter"}))
 _ANTHROPIC_STOPS = _StopMap(frozenset({"end_turn", "stop_sequence"}), frozenset({"max_tokens"}), frozenset({"refusal"}))
 _GEMINI_STOPS = _StopMap(

@@ -739,7 +739,7 @@ def test_require_prices_is_keyword_only_and_requires_generative_ids() -> None:
         require_prices(prices, model_ids=["embed-v5.0-pro"])  # type: ignore[call-arg]
 
 
-def test_require_prices_checks_generative_ids_missing_from_model_ids(tmp_path: Path) -> None:
+def test_require_prices_checks_generative_ids_missing_from_model_ids() -> None:
     prices = load_prices(PRICES_YAML)
     with pytest.raises(ConfigError) as exc:
         require_prices(prices, model_ids=[], generative_model_ids=[PIN_BEFORE_RUN, "ghost"])

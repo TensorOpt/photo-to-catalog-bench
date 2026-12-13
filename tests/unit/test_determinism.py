@@ -1,5 +1,6 @@
 """derive_rng and canonical_json (DESIGN.md §3)."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -39,6 +40,37 @@ def test_derive_rng_different_parts_different_streams() -> None:
     assert not np.array_equal(base, derive_rng(7, "a", "c").integers(0, 10**9, 8))
     assert not np.array_equal(base, derive_rng(8, "a", "b").integers(0, 10**9, 8))
     assert not np.array_equal(base, derive_rng(7, "b", "a").integers(0, 10**9, 8))
+
+
+def _expected_generator(seed: int, *parts: str) -> np.random.Generator:
+    """DESIGN.md §3, written out independently of the implementation."""
+    text = f"{seed}:" + ":".join(parts)
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    entropy = int.from_bytes(digest[:16], "big")
+    return np.random.default_rng(np.random.SeedSequence(entropy))
+
+
+@pytest.mark.parametrize(
+    ("seed", "parts"),
+    [(42, ("render", "B0001")), (7, ()), (0, ("spin", "Ünï")), (3, ("a",)), (3, ("a", ""))],
+)
+def test_derive_rng_follows_the_section_3_formula(seed: int, parts: tuple[str, ...]) -> None:
+    actual = derive_rng(seed, *parts).integers(0, 2**62, 16, dtype=np.int64).tolist()
+    expected = _expected_generator(seed, *parts).integers(0, 2**62, 16, dtype=np.int64).tolist()
+    assert actual == expected
+
+
+@pytest.mark.parametrize(
+    ("seed", "parts", "expected"),
+    [
+        (42, ("render", "B0001"), [517239900, 592693342, 341303893]),
+        (7, (), [237517488, 47808727, 395166593]),
+        (0, ("spin", "Ünï"), [250397713, 940816583, 594688826]),
+    ],
+)
+def test_derive_rng_golden_integers(seed: int, parts: tuple[str, ...], expected: list[int]) -> None:
+    """Literal values, so a formula change is caught even if the test's own copy changes too."""
+    assert derive_rng(seed, *parts).integers(0, 10**9, 3).tolist() == expected
 
 
 def test_derive_rng_returns_generator() -> None:

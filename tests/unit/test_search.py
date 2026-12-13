@@ -60,7 +60,7 @@ def restore_threads() -> Iterator[None]:
     faiss.omp_set_num_threads(original)
 
 
-# --- FAISS threads (§5.3) ---------------------------------------------------------------------
+# --- FAISS threads (DESIGN.md §5.3) ---------------------------------------------------------------------
 
 
 def test_apply_faiss_threads_sets_thread_count(restore_threads: None) -> None:
@@ -87,7 +87,7 @@ def test_apply_faiss_threads_rejects_non_positive(bad: int) -> None:
         apply_faiss_threads(bad)
 
 
-# --- exact search and cut-off (§4.1) ----------------------------------------------------------
+# --- exact search and cut-off (DESIGN.md §4.1) ----------------------------------------------------------
 
 
 def test_identical_vectors_keep_smallest_ids_and_double_overfetch() -> None:
@@ -218,7 +218,7 @@ def test_exact_searcher_rejects_non_positive_overfetch() -> None:
         ExactSearcher(_index(_unit([0.1])), ["a"], overfetch=0)
 
 
-# --- B: image-to-product aggregation and adaptive k (§4.4) ------------------------------------
+# --- B: image-to-product aggregation and adaptive k (DESIGN.md §4.4) ------------------------------------
 
 
 def _b_searcher(

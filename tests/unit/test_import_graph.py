@@ -7,8 +7,10 @@ probe: importing in-process would see modules other tests already pulled in.
 
 from __future__ import annotations
 
+import ast
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -65,3 +67,207 @@ def test_io_csv_imports_only_common_and_config() -> None:
     assert pulled == {"benchmark.io_csv", "benchmark.config"}, (
         f"benchmark.io_csv pulled in unexpected modules: {sorted(pulled)}"
     )
+
+
+# ---------------------------------------------------------------------------------------------
+# Static layering rules (DESIGN.md §9.2, §5.7). The import map is read from the source with ``ast``
+# (every import statement counts, also those inside functions), so a violation is caught even when
+# the importing code path is not run. The checker works on any map, so each rule is also tested
+# against a synthetic violation.
+# ---------------------------------------------------------------------------------------------
+
+_ROOT = Path(__file__).resolve().parents[2]
+
+# Source module prefix -> the only ``benchmark``/``scripts`` module prefixes it may import directly.
+# The longest matching source prefix applies.
+ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
+    "benchmark.common": ("benchmark.common",),
+    "benchmark.config": ("benchmark.common",),
+    "benchmark.io_csv": ("benchmark.common", "benchmark.config"),
+    "benchmark.search": ("benchmark.common",),
+    "benchmark.providers": ("benchmark.common", "benchmark.config", "benchmark.providers"),
+    "benchmark.evaluation": (
+        "benchmark.common",
+        "benchmark.config",
+        "benchmark.io_csv",
+        "benchmark.evaluation",
+    ),
+    "benchmark.report": ("benchmark.common", "benchmark.config", "benchmark.io_csv", "benchmark.report"),
+    "scripts": ("benchmark", "scripts"),
+}
+
+# Source prefix -> prefixes it must not reach even through other modules (transitive closure).
+NEVER_REACHES: dict[str, tuple[str, ...]] = {
+    "benchmark.evaluation": ("benchmark.providers",),  # DESIGN.md §5.7: analyze never calls a model
+    "benchmark.report": ("benchmark.providers",),  # DESIGN.md §5.7: report never calls a model
+    "benchmark.search": ("benchmark.providers",),
+}
+
+
+def _under(module: str, prefix: str) -> bool:
+    return module == prefix or module.startswith(prefix + ".")
+
+
+def _module_name(path: Path) -> str:
+    parts = list(path.relative_to(_ROOT).with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def _imports_of(source: str) -> set[str]:
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0, "relative imports are not used in this repository"
+            assert node.module is not None
+            found.add(node.module)
+            # ``from benchmark import providers`` imports the submodule benchmark.providers.
+            found.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return {name for name in found if _under(name, "benchmark") or _under(name, "scripts")}
+
+
+def read_import_map(root: Path) -> dict[str, set[str]]:
+    """Map every module under ``benchmark`` and ``scripts`` to the repository modules it imports."""
+    return {
+        _module_name(path): _imports_of(path.read_text(encoding="utf-8"))
+        for directory in ("benchmark", "scripts")
+        for path in sorted((root / directory).rglob("*.py"))
+    }
+
+
+def _rule_for(module: str, rules: dict[str, tuple[str, ...]]) -> tuple[str, ...] | None:
+    matching = [prefix for prefix in rules if _under(module, prefix)]
+    return rules[max(matching, key=len)] if matching else None
+
+
+def _reachable(import_map: dict[str, set[str]], start: str) -> set[str]:
+    seen: set[str] = set()
+    stack = [start]
+    while stack:
+        for target in import_map.get(stack.pop(), ()):
+            # Importing ``a.b.c`` also executes the packages ``a`` and ``a.b``.
+            chain = [".".join(target.split(".")[:i]) for i in range(1, len(target.split(".")) + 1)]
+            for module in chain:
+                if module not in seen:
+                    seen.add(module)
+                    stack.append(module)
+    return seen
+
+
+def layering_violations(
+    import_map: dict[str, set[str]],
+    allowed: dict[str, tuple[str, ...]] = ALLOWED_IMPORTS,
+    never_reaches: dict[str, tuple[str, ...]] = NEVER_REACHES,
+) -> list[str]:
+    """Return a message for every import that breaks a layering rule."""
+    problems: list[str] = []
+    for module, targets in sorted(import_map.items()):
+        if not _under(module, "scripts") and any(_under(t, "scripts") for t in targets):
+            problems.append(f"{module} imports scripts")
+        allowed_prefixes = _rule_for(module, allowed)
+        if allowed_prefixes is not None:
+            problems.extend(
+                f"{module} imports {target}, outside {allowed_prefixes}"
+                for target in sorted(targets)
+                if not any(_under(target, prefix) for prefix in allowed_prefixes)
+            )
+        forbidden = _rule_for(module, never_reaches)
+        if forbidden is not None:
+            problems.extend(
+                f"{module} reaches {reached} (transitively)"
+                for reached in sorted(_reachable(import_map, module))
+                if any(_under(reached, prefix) for prefix in forbidden)
+            )
+    return problems
+
+
+def test_real_tree_respects_the_layering() -> None:
+    assert layering_violations(read_import_map(_ROOT)) == []
+
+
+def test_real_import_map_covers_the_checked_modules() -> None:
+    """The rules are not vacuous: the modules they name exist and the reader sees their imports."""
+    import_map = read_import_map(_ROOT)
+    for module in (
+        "benchmark.search",
+        "benchmark.evaluation.metrics",
+        "benchmark.evaluation.stats",
+        "benchmark.providers.inference",
+        "scripts.cache_stats",
+    ):
+        assert module in import_map
+    assert "benchmark.config" in import_map["benchmark.evaluation.stats"]
+    assert "benchmark.common.protocols" in import_map["benchmark.providers.inference"]
+
+
+_CLEAN_MAP: dict[str, set[str]] = {
+    "benchmark.common.models": set(),
+    "benchmark.config": {"benchmark.common.models"},
+    "benchmark.io_csv": {"benchmark.config"},
+    "benchmark.search": {"benchmark.common.models"},
+    "benchmark.providers.inference": {"benchmark.config", "benchmark.common.models"},
+    "benchmark.evaluation.metrics": {"benchmark.config"},
+    "benchmark.evaluation.stats": {"benchmark.config", "benchmark.io_csv"},
+    "benchmark.report.tables": {"benchmark.io_csv"},
+    "scripts.run": {"benchmark.providers.inference", "benchmark.search", "scripts._cli"},
+    "scripts._cli": {"benchmark.config"},
+}
+
+
+def test_checker_accepts_a_clean_map() -> None:
+    assert layering_violations(_CLEAN_MAP) == []
+
+
+@pytest.mark.parametrize(
+    ("module", "planted_import"),
+    [
+        ("benchmark.common.models", "benchmark.config"),
+        ("benchmark.config", "benchmark.providers.inference"),
+        ("benchmark.io_csv", "benchmark.providers.inference"),
+        ("benchmark.search", "benchmark.config"),
+        ("benchmark.search", "benchmark.providers.inference"),
+        ("benchmark.providers.inference", "benchmark.search"),
+        ("benchmark.providers.inference", "benchmark.evaluation.stats"),
+        ("benchmark.evaluation.metrics", "benchmark.providers.inference"),
+        ("benchmark.evaluation.stats", "benchmark.providers.inference"),
+        ("benchmark.evaluation.stats", "benchmark.search"),
+        ("benchmark.report.tables", "benchmark.providers.inference"),
+        ("benchmark.report.tables", "benchmark.evaluation.stats"),
+        ("benchmark.config", "scripts._cli"),
+        ("benchmark.search", "scripts.run"),
+    ],
+)
+def test_checker_flags_a_planted_direct_violation(module: str, planted_import: str) -> None:
+    planted = {name: set(targets) for name, targets in _CLEAN_MAP.items()}
+    planted[module].add(planted_import)
+    assert layering_violations(planted) != []
+
+
+@pytest.mark.parametrize("start", ["benchmark.evaluation.stats", "benchmark.report.tables"])
+def test_checker_flags_an_indirect_path_to_providers(start: str) -> None:
+    """Evaluation and report reach providers through an allowed module (DESIGN.md §5.7)."""
+    planted = {name: set(targets) for name, targets in _CLEAN_MAP.items()}
+    planted["benchmark.io_csv"].add("benchmark.providers.inference")  # io_csv itself is also flagged
+    planted["benchmark.evaluation.stats"].add("benchmark.io_csv")
+    planted["benchmark.report.tables"].add("benchmark.io_csv")
+    problems = layering_violations(planted)
+    assert any(p.startswith(f"{start} reaches benchmark.providers") for p in problems), problems
+
+
+@pytest.mark.parametrize("module", ["benchmark.search", "benchmark.evaluation.metrics", "benchmark.evaluation.stats"])
+def test_runtime_import_does_not_load_providers(module: str) -> None:
+    """The same rule in a fresh interpreter, which also sees imports made through other modules."""
+    probe = (
+        f"import importlib, sys\nimportlib.import_module({module!r})\n"
+        "print('\\n'.join(k for k in sys.modules if k.startswith('benchmark.providers')))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.stdout.split() == []

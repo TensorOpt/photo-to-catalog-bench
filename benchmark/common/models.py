@@ -1,4 +1,7 @@
-"""Frozen data models (DESIGN.md §3.7, §4.7, §10.1, §10.3). Plain dataclasses, no logic."""
+"""Frozen data models (DESIGN.md §3.7, §4.7, §10.1, §10.3).
+
+Plain dataclasses; the only logic is input validation and the ``ImageQuery.from_bytes`` constructor.
+"""
 
 from __future__ import annotations
 
