@@ -31,6 +31,7 @@ from benchmark.datasets.abo import (
     draw_reserved_groups,
     image_is_valid,
     listing_mvr_groups,
+    listing_renders,
     mvr_listing_order,
     pick_render,
     read_image_index,
@@ -274,15 +275,14 @@ def _pick_queries(gallery: Gallery, raw_dir: Path, config: Config) -> tuple[dict
     manifest = read_manifest(raw_dir / SOURCE_FILES["fetch_manifest.csv"])
     candidates: dict[str, list[str]] = {}
     for product_id, listing in gallery.listings.items():
-        own = listing_mvr_groups(listing, mvr.image_group)
-        if len(own) == 1 and listing.model_id and (next(iter(own)), listing.model_id) in mvr.renders:
-            candidates.setdefault(next(iter(own)), []).append(product_id)
+        if refs := listing_renders(listing, mvr):
+            candidates.setdefault(refs[0].group_id, []).append(product_id)
     picked: dict[str, tuple[str, RenderRef]] = {}
     exclusions: set[Exclusion] = set()
     for group in sorted({group for group, _model in mvr.renders}):
         for product_id in mvr_listing_order(config.seed, group, candidates.get(group, ())):
             listing = gallery.listings[product_id]
-            ref = pick_render(config.seed, product_id, mvr.renders[(group, str(listing.model_id))])
+            ref = pick_render(config.seed, product_id, listing_renders(listing, mvr))
             reason = _render_status(manifest, raw_dir, ref, config.dataset.min_image_side)
             if reason is None:
                 picked[group] = (product_id, ref)

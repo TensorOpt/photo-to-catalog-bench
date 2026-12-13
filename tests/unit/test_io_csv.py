@@ -567,6 +567,12 @@ def test_queries_csv_columns_order_and_empty_cells(tmp_path: Path) -> None:
     assert lines[2].startswith("mvr-G2,")
 
 
+def test_the_query_sets_have_one_home_in_the_config() -> None:
+    from benchmark import config
+
+    assert config.QUERY_SETS == ("mvr", "spin") and io_csv.QUERY_SETS is config.QUERY_SETS
+
+
 def test_queries_csv_names_the_query_set_and_rejects_an_unknown_one(tmp_path: Path) -> None:
     assert io_csv.write_queries_csv([], "spin", tmp_path).name == "queries_spin.csv"
     with pytest.raises(ValueError, match="query set"):

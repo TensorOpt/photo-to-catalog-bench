@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import io
 import json
 from collections import Counter
 from pathlib import Path
@@ -18,6 +19,7 @@ from PIL import Image
 from benchmark.config import Config, ReservedGroups
 from benchmark.datasets import prepare
 from benchmark.datasets.abo import mvr_listing_order, select_candidates_for_fetch
+from benchmark.datasets.images import encode_jpeg
 from benchmark.datasets.prepare import PrepareError, run_prepare
 from benchmark.evaluation.stats import mde_by_discordance
 from tests.unit.datasets.prepare_raw import (
@@ -315,6 +317,10 @@ def test_query_bytes_match_their_recorded_sha512_and_pixel_size(tmp_path: Path) 
             assert image.format == "JPEG" and image.mode == "RGB" and not image.info.get("progressive")
             assert (image.width, image.height) == (int(query["width"]), int(query["height"]))
             assert len(image.getexif()) == 0 and "icc_profile" not in image.info and "comment" not in image.info
+    with Image.open(out / rows["Gtiny"]["query_path"]) as image:  # quality 90 (DESIGN.md §3.6): same tables as the encoder's
+        reference = Image.open(io.BytesIO(encode_jpeg(image.convert("RGB"), 90)))
+        assert image.quantization == reference.quantization
+        assert image.quantization != Image.open(io.BytesIO(encode_jpeg(image.convert("RGB"), 75))).quantization
     with Image.open(out / rows["Galpha"]["query_path"]) as image:
         assert min(image.getpixel((10, 10))) >= 250  # transparent pixels are white, not black
 

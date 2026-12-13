@@ -16,11 +16,13 @@ from benchmark.config import Config, load_config
 from benchmark.datasets.abo import (
     FetchSelection,
     Listing,
+    MvrData,
     RenderRef,
     assign_groups,
     draw_reserved_groups,
     english_tag,
     image_is_valid,
+    listing_renders,
     mvr_listing_order,
     pick_render,
     read_image_index,
@@ -268,6 +270,25 @@ def test_spin_group_order_is_a_seeded_permutation_independent_of_input_order() -
     b = spin_group_order(11, list(reversed(groups)))
     assert a == b and sorted(a) == sorted(groups) and a != sorted(groups)
     assert spin_group_order(12, groups) != a
+
+
+def test_listing_renders_are_those_of_the_single_group_of_the_listings_own_images() -> None:
+    refs_g1, refs_g2 = (RenderRef("G1", "M", 0, 1),), (RenderRef("G2", "M", 0, 2),)
+    mvr = MvrData(
+        {"a": "G1", "b": "G2"}, frozenset(), frozenset(), {("G1", "M"): refs_g1, ("G2", "M"): refs_g2, ("G1", "N"): refs_g1}
+    )
+
+    def with_model(item: str, images: tuple[str, ...], model: str | None, spin: str | None = None) -> Listing:
+        return dataclasses.replace(listing(item, images, spin), model_id=model)
+
+    assert listing_renders(with_model("L1", ("a",), "M"), mvr) == refs_g1
+    assert listing_renders(with_model("L2", ("b",), "M"), mvr) == refs_g2
+    assert listing_renders(with_model("L3", ("z",), "M"), mvr) == ()  # no MVR group
+    assert listing_renders(with_model("L4", ("a", "b"), "M"), mvr) == ()  # two groups
+    assert listing_renders(with_model("L5", ("a",), "other"), mvr) == ()  # no renders of that model under the group
+    assert listing_renders(with_model("L6", ("a",), None), mvr) == ()  # no 3dmodel_id
+    # joined into G1 through a shared spin_id, but its own images are outside: never has renders
+    assert listing_renders(with_model("L7", ("z",), "M", spin="s"), mvr) == ()
 
 
 def test_mvr_listing_order_is_a_seeded_permutation_independent_of_input_order() -> None:

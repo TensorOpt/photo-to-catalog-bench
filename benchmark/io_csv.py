@@ -50,7 +50,13 @@ from typing import Any
 from benchmark.common.determinism import canonical_json
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import CALL_TYPES, RankedResult
-from benchmark.config import _ENV_PLACEHOLDER, _SECRET_KEY_RE, VARIANT_IDS, Config
+from benchmark.config import (
+    _ENV_PLACEHOLDER,
+    _SECRET_KEY_RE,
+    QUERY_SETS,
+    VARIANT_IDS,
+    Config,
+)
 
 logger = get_logger(__name__)
 
@@ -93,7 +99,6 @@ QUERIES_HEADER: tuple[str, ...] = (
     "query_id", "group_id", "product_id", "role", "source_path", "view_id", "env_map", "frame_index", "yaw_deg",
     "query_path", "width", "height", "bytes", "sha512",
 )  # fmt: skip
-QUERY_SETS: tuple[str, ...] = ("mvr", "spin")
 
 PRODUCT_KEYS = frozenset(
     {"product_id", "group_id", "small_galleries", "item_name", "product_type", "doc_text", "doc_capped", "lang_tags", "image_ids"}

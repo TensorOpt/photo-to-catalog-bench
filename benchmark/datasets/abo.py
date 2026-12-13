@@ -325,6 +325,17 @@ def listing_mvr_groups(listing: Listing, image_group: Mapping[str, str]) -> froz
     return frozenset(image_group[image] for image in listing.image_ids if image in image_group)
 
 
+def listing_renders(listing: Listing, mvr: MvrData) -> tuple[RenderRef, ...]:
+    """The renders a listing can yield a query from (DESIGN.md §3.2): the render rows of its ``3dmodel_id`` under
+    the one MVR group its own images are in. Empty for a listing with no group, two groups, no model, or a model
+    without renders under its group; a listing that only joined a group through a shared ``spin_id`` has none.
+    Fetch and prepare both use this, so they pick from the same renders."""
+    groups = listing_mvr_groups(listing, mvr.image_group)
+    if len(groups) != 1 or not listing.model_id:
+        return ()
+    return mvr.renders.get((next(iter(groups)), listing.model_id), ())
+
+
 def assign_groups(listings: Sequence[Listing], image_group: Mapping[str, str]) -> GroupAssignment:
     """Relevance group of every listing (``listings`` are the gallery listings, DESIGN.md §3.5).
 
@@ -496,8 +507,7 @@ def select_candidates_for_fetch(raw_dir: Path, config: Config) -> FetchSelection
     renders: list[SelectedObject] = []
     candidate_mvr_groups: set[str] = set()
     for product_id, listing in candidates.items():
-        own_group = mvr_group[product_id]
-        refs = mvr.renders.get((own_group, listing.model_id)) if own_group is not None and listing.model_id else None
+        refs = listing_renders(listing, mvr)
         if not refs:
             continue
         ref = pick_render(config.seed, product_id, refs)
