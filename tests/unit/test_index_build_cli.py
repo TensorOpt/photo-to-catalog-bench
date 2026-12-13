@@ -1,0 +1,217 @@
+"""``bench index build`` end to end with fake HTTP and the real Cohere connector (DESIGN.md §9.3, §9.6, §10.3)."""
+
+from __future__ import annotations
+
+import json
+import tomllib
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from benchmark.common.models import CallRecord, FailedAttempt
+from benchmark.io_csv import (
+    BUILD_LOG_NAME,
+    INDEX_FILE_NAME,
+    INDEX_MAP_NAME,
+    INDEX_META_NAME,
+    PROBE_LOG_NAME,
+)
+from benchmark.providers.inference import ProviderError, RateLimiter
+from scripts import index_build
+from tests.unit.index_world import (
+    PRICES_YAML,
+    ROOT,
+    build_prepared,
+    write_index_config,
+    write_prices,
+)
+from tests.unit.test_cohere_connectors import FakeHttp
+from tests.unit.verify_world import DIM as SERVER_DIM
+from tests.unit.verify_world import fake_embed_server
+
+N_PRODUCTS = 8
+
+
+@pytest.fixture(autouse=True)
+def _environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOG_TO_FILE", "0")
+    monkeypatch.setenv("COHERE_API_KEY", "test-key-not-real")
+
+
+class World:
+    """A prepared tree, its config and prices, and the fake HTTP client the command under test will use."""
+
+    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch, **config: Any) -> None:
+        self.root = root
+        self.monkeypatch = monkeypatch
+        build_prepared(root, n_products=N_PRODUCTS)
+        self.config = write_index_config(root, **{"dimension": SERVER_DIM, **config})
+        self.prices = write_prices(root)
+        self.http = FakeHttp(fake_embed_server())
+        monkeypatch.setattr(index_build, "make_http_client", lambda _config: self.http)
+
+    def serve(self, responder: Callable[[Mapping[str, Any]], dict[str, Any]]) -> None:
+        self.http.responder = responder
+
+    def args(self, *extra: str) -> list[str]:
+        return ["--config", str(self.config), "--prices", str(self.prices), *extra]
+
+    def directories(self) -> list[Path]:
+        return sorted((self.root / "indexes").glob("*")) if (self.root / "indexes").exists() else []
+
+    @property
+    def cache_file(self) -> Path:
+        return self.root / "cache" / "cache.sqlite"
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    return World(tmp_path, monkeypatch)
+
+
+def names(directory: Path) -> set[str]:
+    return {path.name for path in directory.iterdir()}
+
+
+def test_the_hatch_eval_script_is_listed() -> None:
+    scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["hatch"]["envs"]["eval"]["scripts"]
+    assert scripts["index-build"] == "python -m scripts.index_build {args}"
+
+
+def test_a_probe_without_confirm_cost_writes_only_the_probe_log_and_logs_the_estimate(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("INFO"):
+        assert index_build.main(world.args("--index", "text", "--gallery", "full")) == 0
+    (directory,) = world.directories()
+    assert names(directory) == {PROBE_LOG_NAME}
+    assert [sent.url for sent in world.http.sent] == ["https://api.cohere.com/v2/embed"] * 3  # 8 texts, batches of 3
+    assert "estimate" in caplog.text and "80 tokens" in caplog.text and "$0.00016" in caplog.text
+
+
+def test_a_build_with_confirm_cost_writes_the_index_and_a_second_run_changes_nothing(world: World) -> None:
+    assert index_build.main(world.args("--index", "text", "--gallery", "full", "--confirm-cost")) == 0
+    (directory,) = world.directories()
+    assert names(directory) == {INDEX_FILE_NAME, INDEX_MAP_NAME, INDEX_META_NAME, BUILD_LOG_NAME}
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+    n_requests = len(world.http.sent)
+    assert index_build.main(world.args("--index", "text", "--gallery", "full", "--confirm-cost")) == 0
+    assert index_build.main(world.args("--index", "text", "--gallery", "full")) == 0  # a probe of a complete index
+    assert len(world.http.sent) == n_requests
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+
+
+def test_the_requests_are_document_embeddings_with_the_index_rate_limiter(world: World) -> None:
+    assert index_build.main(world.args("--index", "text", "--gallery", "full", "--confirm-cost")) == 0
+    for sent in world.http.sent:
+        assert sent.payload["input_type"] == "search_document" and sent.payload["output_dimension"] == SERVER_DIM
+        assert sent.payload["truncate"] == "NONE"
+        assert isinstance(sent.rate_limiter, RateLimiter)  # only index build constructs one (DESIGN.md §10.3)
+
+
+def test_the_image_index_sends_the_catalog_images_in_batches_of_batch_size_image(world: World) -> None:
+    assert index_build.main(world.args("--index", "image", "--gallery", "small-mvr", "--confirm-cost")) == 0
+    images = [len(sent.payload["images"]) for sent in world.http.sent]
+    assert images == [3, 3, 2] and all("texts" not in sent.payload for sent in world.http.sent)  # 4 products, 2 images each
+    (directory,) = world.directories()
+    meta = json.loads((directory / INDEX_META_NAME).read_text())
+    assert meta["index"] == "image" and meta["gallery"] == "small-mvr" and meta["n_rows"] == 8
+    assert directory.name == f"image-small-mvr-small-embed-v5.0-pro-{meta['index_id'].rsplit('-', 1)[1]}"
+
+
+def test_missing_prices_stop_the_command_before_any_request_or_write(world: World) -> None:
+    write_prices(world.root, PRICES_YAML.replace("input: 2.0", "input: null"))
+    assert index_build.main(world.args("--index", "text", "--gallery", "full", "--confirm-cost")) == 2
+    assert world.http.sent == [] and world.directories() == [] and not world.cache_file.exists()
+
+
+def test_a_missing_prices_file_stops_the_command(world: World) -> None:
+    world.prices = world.root / "absent.yaml"
+    assert index_build.main(world.args("--index", "text", "--gallery", "full")) == 2
+    assert world.http.sent == []
+
+
+def test_a_null_output_dimension_stops_the_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(tmp_path, monkeypatch, dimension=None)
+    assert index_build.main(world.args("--index", "text", "--gallery", "full", "--confirm-cost")) == 2
+    assert world.http.sent == [] and world.directories() == []
+
+
+def test_a_null_batch_size_image_stops_the_image_index_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(tmp_path, monkeypatch, batch_image=None)
+    assert index_build.main(world.args("--index", "image", "--gallery", "full")) == 2
+    assert world.http.sent == []
+    assert index_build.main(world.args("--index", "text", "--gallery", "full")) == 0
+
+
+def test_unfinished_prepared_data_stops_the_command(world: World) -> None:
+    (world.root / "prepared" / "prepare_meta.json").unlink()
+    assert index_build.main(world.args("--index", "text", "--gallery", "full")) == 2
+    assert world.http.sent == []
+
+
+def test_a_missing_api_key_stops_the_command_before_any_request(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("COHERE_API_KEY")
+    assert index_build.main(world.args("--index", "text", "--gallery", "full", "--confirm-cost")) == 2
+    assert world.http.sent == []
+
+
+def test_a_failing_batch_exits_one_leaving_no_final_file_and_a_log(world: World) -> None:
+    inner = fake_embed_server()
+    calls: list[int] = []
+
+    def flaky(payload: Mapping[str, Any]) -> dict[str, Any]:
+        calls.append(1)
+        if len(calls) == 2:
+            record = CallRecord(
+                attempts=1, failed_attempts=(FailedAttempt(1, "http_400", 400, 3.0),), ms=None, ms_incl_retries=3.0,
+                usage=None, connection_reused=None, stale_reconnects=0, error_code="http_400", cache_status=None,
+            )  # fmt: skip
+            raise ProviderError("cohere", 400, "https://api.cohere.com/v2/embed", "bad", error_code="http_400", record=record)
+        return inner(payload)
+
+    world.serve(flaky)
+    assert index_build.main(world.args("--index", "text", "--gallery", "full", "--confirm-cost")) == 1
+    (directory,) = world.directories()
+    assert names(directory) == {BUILD_LOG_NAME}
+    assert [json.loads(line)["status"] for line in (directory / BUILD_LOG_NAME).read_text().splitlines()] == ["ok", "error"]
+    world.serve(inner)  # a rerun resumes: the first batch is cached
+    assert index_build.main(world.args("--index", "text", "--gallery", "full", "--confirm-cost")) == 0
+    assert {json.loads(line)["session"] for line in (directory / BUILD_LOG_NAME).read_text().splitlines()} == {0, 1}
+    assert len(calls) == 2 and len(world.http.sent) == 4  # one failed, one ok, then the two remaining batches
+
+
+def test_a_variant_flag_is_not_part_of_this_command(world: World) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        index_build.main(world.args("--index", "image", "--gallery", "full", "--variant", "b-dinov2"))
+    assert exit_info.value.code == 2
+    assert world.http.sent == []
+
+
+@pytest.mark.parametrize("bad", [["--index", "audio", "--gallery", "full"], ["--index", "text", "--gallery", "medium"], ["--index", "text"]])
+def test_invalid_arguments_fail_before_any_work(world: World, bad: list[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        index_build.main(world.args(*bad))
+    assert exit_info.value.code == 2
+    assert world.http.sent == [] and world.directories() == []
+
+
+def test_the_command_logs_to_index_build_in_the_configured_logs_dir(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(index_build, "setup_logging", lambda **kwargs: calls.append(kwargs))
+    assert index_build.main(world.args("--index", "text", "--gallery", "full")) == 0
+    (call,) = calls
+    assert call["name"] == "index_build" and call["log_dir"] == world.root / "logs"
+    assert len(call["timestamp"]) == len("20261214T102231Z")
+
+
+def test_the_cache_is_used_in_read_write_mode_so_a_rebuild_costs_nothing(world: World) -> None:
+    assert index_build.main(world.args("--index", "text", "--gallery", "full")) == 0  # probe: all 8 items
+    n_requests = len(world.http.sent)
+    assert index_build.main(world.args("--index", "text", "--gallery", "full", "--confirm-cost")) == 0
+    assert len(world.http.sent) == n_requests  # the probe items were cache hits
+    (directory,) = world.directories()
+    meta = json.loads((directory / INDEX_META_NAME).read_text())
+    assert meta["paid_usage"]["n_calls"] == 3 and meta["from_scratch_usage"]["n_items_by_batch_share"] == 0

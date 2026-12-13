@@ -6,10 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from benchmark.common.models import sha512_hex
+from benchmark.common.models import CatalogImage, sha512_hex
+from benchmark.config import ConfigError, load_config
 from benchmark.datasets.prepared import (
+    GALLERIES,
+    SMALL_MVR,
+    SMALL_SPIN,
     PreparedDataError,
+    check_doc_caps,
     load_query_image,
+    read_catalog_images,
     read_prepare_meta,
     read_products,
     read_queries,
@@ -108,3 +114,46 @@ def test_read_products_rejects_a_row_that_is_not_a_product(tmp_path: Path, line:
     (prepared / "products.jsonl").write_text(line + "\n")
     with pytest.raises(PreparedDataError, match="line 1"):
         read_products(prepared)
+
+
+def test_gallery_names_are_the_three_of_the_design() -> None:
+    assert GALLERIES == ("full", SMALL_MVR, SMALL_SPIN) == ("full", "small-mvr", "small-spin")
+
+
+def test_read_catalog_images_returns_the_rows_in_file_order(tmp_path: Path) -> None:
+    from benchmark.io_csv import write_catalog_images_csv
+
+    rows = [
+        {"image_id": "i2", "product_id": "P2", "resolution": "small", "path": "catalog_small/i2.jpg", "width": 5, "height": 6, "bytes": 7, "sha512": "ab"},
+        {"image_id": "i1", "product_id": "P1", "resolution": "original", "path": "catalog_512/i1.jpg", "width": 1, "height": 2, "bytes": 3, "sha512": "cd"},
+    ]  # fmt: skip
+    write_catalog_images_csv(rows, tmp_path)
+    assert read_catalog_images(tmp_path) == [
+        CatalogImage("i1", "P1", "original", "catalog_512/i1.jpg", 1, 2, 3, "cd"),
+        CatalogImage("i2", "P2", "small", "catalog_small/i2.jpg", 5, 6, 7, "ab"),
+    ]
+
+
+def test_read_catalog_images_requires_a_readable_table(tmp_path: Path) -> None:
+    with pytest.raises(PreparedDataError, match="catalog_images.csv"):
+        read_catalog_images(tmp_path)
+    (tmp_path / "catalog_images.csv").write_text("image_id,product_id\nx,y\n")
+    with pytest.raises(PreparedDataError, match="catalog_images.csv"):
+        read_catalog_images(tmp_path)
+    (tmp_path / "catalog_images.csv").write_text(
+        "image_id,product_id,resolution,path,width,height,bytes,sha512\nx,y,small,p,wide,1,2,z\n"
+    )
+    with pytest.raises(PreparedDataError, match="catalog_images.csv"):
+        read_catalog_images(tmp_path)
+
+
+def test_check_doc_caps_compares_both_caps_with_the_config() -> None:
+    config = load_config(Path(__file__).resolve().parents[2] / "config.yaml")
+    meta = {"settings": {"doc_char_cap": config.dataset.doc_char_cap, "doc_byte_cap": config.dataset.doc_byte_cap}}
+    check_doc_caps(meta, config)
+    for setting in ("doc_char_cap", "doc_byte_cap"):
+        stale = {"settings": {**meta["settings"], setting: meta["settings"][setting] + 1}}
+        with pytest.raises(ConfigError, match=setting):
+            check_doc_caps(stale, config)
+    with pytest.raises(ConfigError, match="prepare_meta.json has no integer settings.doc_char_cap"):
+        check_doc_caps({"settings": {}}, config)

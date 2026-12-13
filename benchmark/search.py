@@ -41,6 +41,21 @@ def assert_faiss_threads(faiss_threads: int) -> None:
         )
 
 
+def normalise_rows(matrix: np.ndarray) -> None:
+    """L2-normalise every row of the 2-D float32 ``matrix`` in place (DESIGN.md §4.1).
+
+    Catalog vectors are normalised client-side before indexing, whatever the API returns. A row with a zero
+    or non-finite norm cannot be normalised and raises ``ValueError``.
+    """
+    if matrix.ndim != 2 or matrix.dtype != np.float32:
+        raise ValueError(f"expected a 2-D float32 matrix, got {matrix.ndim}-D {matrix.dtype}")
+    norms = np.linalg.norm(matrix, axis=1)
+    bad = np.flatnonzero(~np.isfinite(norms) | (norms <= 0.0))
+    if bad.size:
+        raise ValueError(f"row {int(bad[0])} has norm {float(norms[bad[0]])} and cannot be normalised")
+    matrix /= norms[:, None]
+
+
 def _check_ids(name: str, ids: Sequence[str], index: faiss.IndexFlatIP) -> None:
     if len(ids) != index.ntotal:
         raise ValueError(f"{name} has {len(ids)} entries but the index holds {index.ntotal} rows.")

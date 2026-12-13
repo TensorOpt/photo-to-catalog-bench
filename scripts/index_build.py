@@ -1,0 +1,83 @@
+"""``bench index build``: embed a gallery into a FAISS index (DESIGN.md §4.8, §5.5, §9.3, §9.6).
+
+PAID: the cost probe embeds 100 items, and a build embeds every item not yet in the cache. The owner runs it; agents
+never do (CLAUDE.md, Guardrails).
+
+Without ``--confirm-cost`` it embeds a seeded sample of 100 items through the cache, logs them to ``probe_log.jsonl``,
+logs a token and dollar estimate for the whole index and exits. With ``--confirm-cost`` it builds the index into
+``indexes/<index_id>/``; a directory that already holds a complete matching index is left untouched. It needs prices for
+the embedding model before any request, writes only below ``paths.index_dir`` and the cache, and logs to
+``logs/index_build_{ts}.log``. Exits 1 when a batch fails (the cache keeps what was stored; run it again to resume), 2
+for a config, price or prepared-data problem found before a paid call.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from benchmark.common.cache import DiskCache
+from benchmark.common.logging_setup import get_logger, setup_logging
+from benchmark.config import ConfigError, load_config, load_prices
+from benchmark.datasets.prepared import GALLERIES
+from benchmark.index import (
+    INDEX_KINDS,
+    IndexBuildError,
+    IndexIntegrityError,
+    build_index,
+    existing_index,
+    make_cohere_embedder,
+    plan_build,
+)
+from scripts._verify_cli import (
+    DEFAULT_CONFIG,
+    DEFAULT_PRICES,
+    make_http_client,
+    utc_now,
+)
+
+logger = get_logger(__name__)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--index", required=True, choices=INDEX_KINDS, help="the text index (A, A+R, C) or the image index (B)")
+    parser.add_argument("--gallery", required=True, choices=GALLERIES, help="the gallery to index")
+    parser.add_argument("--confirm-cost", action="store_true", help="build the index; without it, probe and print the estimate")
+    parser.add_argument("--config", default=DEFAULT_CONFIG, help="path of config.yaml")
+    parser.add_argument("--prices", default=DEFAULT_PRICES, help="path of prices.yaml (required: the budget guard needs prices)")
+    args = parser.parse_args(argv)
+    started = utc_now()
+    try:
+        config = load_config(args.config)
+        prices = load_prices(args.prices)
+    except FileNotFoundError as exc:  # raised by the loaders for a missing file; any other one is a bug
+        logger.error("file not found: %s", exc.filename)
+        return 2
+    except ConfigError as exc:
+        logger.error("%s", exc)
+        return 2
+    setup_logging(log_dir=config.paths.logs_dir, timestamp=started.strftime("%Y%m%dT%H%M%SZ"), name="index_build")
+    try:
+        plan = plan_build(config, prices, index=args.index, gallery=args.gallery)  # every check, before any request
+        if existing_index(plan) is not None:
+            logger.info("index %s is complete and matches the current settings; nothing to do", plan.settings.index_id)
+            return 0
+        http = make_http_client(config)
+        cache = DiskCache(config.paths.cache_file)
+        try:
+            build_index(plan, make_cohere_embedder(config, http, cache, index=args.index), confirm_cost=args.confirm_cost)
+        finally:
+            http.close()
+            cache.close()
+    except ConfigError as exc:  # includes PreparedDataError and a missing API key
+        logger.error("%s", exc)
+        return 2
+    except (IndexBuildError, IndexIntegrityError) as exc:
+        logger.error("%s", exc)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

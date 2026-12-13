@@ -77,6 +77,20 @@ class Product:
 
 
 @dataclass(frozen=True)
+class CatalogImage:
+    """One row of ``catalog_images.csv`` (DESIGN.md §3.7); ``path`` is relative to ``data/prepared/``."""
+
+    image_id: str
+    product_id: str
+    resolution: str  # small | original
+    path: str
+    width: int
+    height: int
+    bytes: int
+    sha512: str
+
+
+@dataclass(frozen=True)
 class FailedAttempt:
     """One failed attempt of an API call (``failed_attempts`` in DESIGN.md §10.4)."""
 

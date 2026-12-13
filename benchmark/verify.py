@@ -30,7 +30,7 @@ from benchmark.config import (
     Prices,
     RerankConfig,
 )
-from benchmark.datasets.prepared import QueryRow
+from benchmark.datasets.prepared import QueryRow, check_doc_caps, recorded_int
 from benchmark.io_csv import write_bytes_atomic
 from benchmark.providers.inference import (
     IMAGE_TOKEN_FIELD,
@@ -185,27 +185,11 @@ def select_rerank(seed: int, products: Sequence[Product], queries: Sequence[Quer
 # --- the rerank guard -----------------------------------------------------------------------------------
 
 
-def _recorded_int(meta: Mapping[str, Any], *path: str) -> int:
-    value: Any = meta
-    for name in path:
-        value = value.get(name) if isinstance(value, Mapping) else None
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ConfigError(f"prepare_meta.json has no integer {'.'.join(path)}: run `bench data prepare` again")
-    return value
-
-
 def check_rerank_guard(meta: Mapping[str, Any], config: Config) -> None:
     """``ConfigError`` unless ``prepare_meta.json`` agrees with the config on both caps and its longest document
     plus ``models.rerank.query_budget_tokens`` fits ``max_tokens_per_doc`` (DESIGN.md §3.2)."""
-    for setting in ("doc_char_cap", "doc_byte_cap"):
-        recorded = _recorded_int(meta, "settings", setting)
-        configured = getattr(config.dataset, setting)
-        if recorded != configured:
-            raise ConfigError(
-                f"prepare_meta.json recorded {setting} = {recorded} but dataset.{setting} is {configured}: "
-                "the prepared data is older than the config, run `bench data prepare` again"
-            )
-    longest = _recorded_int(meta, "max_doc_text_bytes")
+    check_doc_caps(meta, config)
+    longest = recorded_int(meta, "max_doc_text_bytes")
     budget = config.models.rerank.query_budget_tokens
     limit = config.models.rerank.max_tokens_per_doc
     if longest + budget > limit:

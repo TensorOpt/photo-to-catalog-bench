@@ -8,13 +8,26 @@ from __future__ import annotations
 
 import csv
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
-from benchmark.common.models import ImageQuery, Product, sha512_hex
-from benchmark.config import QUERY_SETS, ConfigError
-from benchmark.io_csv import PREPARE_META_NAME, PRODUCTS_NAME, QUERY_ROLES, queries_name
+from benchmark.common.models import CatalogImage, ImageQuery, Product, sha512_hex
+from benchmark.config import QUERY_SETS, Config, ConfigError
+from benchmark.io_csv import (
+    CATALOG_IMAGES_NAME,
+    PREPARE_META_NAME,
+    PRODUCTS_NAME,
+    QUERY_ROLES,
+    queries_name,
+)
+
+#: The galleries (DESIGN.md §3.2): ``full``, and the two small ones a product can list in ``small_galleries``.
+GALLERY_FULL = "full"
+SMALL_MVR = "small-mvr"
+SMALL_SPIN = "small-spin"
+GALLERIES = (GALLERY_FULL, SMALL_MVR, SMALL_SPIN)
 
 
 class PreparedDataError(ConfigError):
@@ -111,3 +124,54 @@ def load_query_image(prepared_dir: Path, row: QueryRow) -> ImageQuery:
             "run `bench data prepare` again"
         )
     return ImageQuery(row.query_id, data, row.sha512)
+
+
+def read_catalog_images(prepared_dir: Path) -> list[CatalogImage]:
+    """Every row of ``catalog_images.csv``, in file order (sorted by ``product_id, image_id, resolution``)."""
+    path = prepared_dir / CATALOG_IMAGES_NAME
+    try:
+        handle = path.open(newline="", encoding="utf-8")
+    except FileNotFoundError:
+        raise PreparedDataError(f"{path} does not exist: run `bench data prepare` first") from None
+    with handle:
+        try:
+            return [
+                CatalogImage(
+                    image_id=row["image_id"],
+                    product_id=row["product_id"],
+                    resolution=row["resolution"],
+                    path=row["path"],
+                    width=int(row["width"]),
+                    height=int(row["height"]),
+                    bytes=int(row["bytes"]),
+                    sha512=row["sha512"],
+                )
+                for row in csv.DictReader(handle)
+            ]
+        except (KeyError, ValueError) as exc:
+            raise PreparedDataError(
+                f"{path} is not a catalog image table ({type(exc).__name__}: {exc}): run `bench data prepare` again"
+            ) from exc
+
+
+def recorded_int(meta: Mapping[str, Any], *path: str) -> int:
+    """The integer at ``path`` in ``prepare_meta.json``; ``ConfigError`` when it is missing or not an integer."""
+    value: Any = meta
+    for name in path:
+        value = value.get(name) if isinstance(value, Mapping) else None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"prepare_meta.json has no integer {'.'.join(path)}: run `bench data prepare` again")
+    return value
+
+
+def check_doc_caps(meta: Mapping[str, Any], config: Config) -> None:
+    """``ConfigError`` unless ``prepare_meta.json`` records the same ``doc_char_cap`` and ``doc_byte_cap`` as the
+    config: the prepared documents are older than the config (DESIGN.md §3.2)."""
+    for setting in ("doc_char_cap", "doc_byte_cap"):
+        recorded = recorded_int(meta, "settings", setting)
+        configured = getattr(config.dataset, setting)
+        if recorded != configured:
+            raise ConfigError(
+                f"prepare_meta.json recorded {setting} = {recorded} but dataset.{setting} is {configured}: "
+                "the prepared data is older than the config, run `bench data prepare` again"
+            )

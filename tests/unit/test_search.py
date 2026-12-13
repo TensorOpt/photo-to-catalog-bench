@@ -16,6 +16,7 @@ from benchmark.search import (
     apply_faiss_threads,
     assert_faiss_threads,
     fetch_ranked,
+    normalise_rows,
 )
 
 QUERY = np.array([1.0, 0.0], dtype=np.float32)
@@ -355,3 +356,35 @@ def test_image_product_searcher_rejects_duplicate_image_ids() -> None:
         ImageProductSearcher(
             _index(_unit([0.1, 0.2])), ["a", "a"], ["p", "q"], initial_k=10, overfetch=4
         )
+
+
+# --- client-side L2 normalisation of catalog vectors (DESIGN.md §4.1) ---------------------------------
+
+
+def test_normalise_rows_gives_unit_rows_in_place_and_keeps_directions() -> None:
+    matrix = np.array([[3.0, 4.0], [0.0, 2.0], [1e-3, 0.0]], dtype=np.float32)
+    normalise_rows(matrix)
+    assert np.allclose(np.linalg.norm(matrix, axis=1), 1.0, rtol=0.0, atol=1e-6)
+    assert np.allclose(matrix, [[0.6, 0.8], [0.0, 1.0], [1.0, 0.0]], rtol=0.0, atol=1e-6)
+
+
+def test_a_vector_of_norm_3_ranks_like_its_unit_norm_version() -> None:
+    unit = _unit([0.1, 0.5, 1.0, 1.4])
+    scaled = unit * np.array([[3.0], [0.5], [7.0], [1.0]], dtype=np.float32)
+    normalise_rows(scaled)
+    assert [d.doc_id for d in fetch_ranked(_index(scaled), list("abcd"), QUERY, 4, 4, keep_tie_group=False)] == list("abcd")
+    assert np.allclose(scaled, unit, rtol=0.0, atol=1e-6)
+
+
+@pytest.mark.parametrize("bad", [0.0, float("nan"), float("inf")])
+def test_normalise_rows_refuses_a_row_it_cannot_normalise(bad: float) -> None:
+    matrix = np.array([[1.0, 0.0], [bad, 0.0] if bad == 0.0 else [bad, bad]], dtype=np.float32)
+    with pytest.raises(ValueError, match="row 1"):
+        normalise_rows(matrix)
+
+
+def test_normalise_rows_needs_a_2d_float32_matrix() -> None:
+    with pytest.raises(ValueError, match="2-D float32"):
+        normalise_rows(np.ones(3, dtype=np.float32))
+    with pytest.raises(ValueError, match="2-D float32"):
+        normalise_rows(np.ones((2, 3), dtype=np.float64))

@@ -19,6 +19,11 @@ sorted as the contract says:
 - :func:`write_exclusions_csv`        -> ``exclusions.csv``
 - :func:`write_prepare_meta`          -> ``prepare_meta.json``
 
+and the id map and metadata of an index directory (DESIGN.md §4.8, §10.4), written by ``bench index build``:
+
+- :func:`write_index_map_csv`         -> ``index_map.csv``
+- :func:`write_index_meta`            -> ``index_meta.json``
+
 Serialisation rules (byte-stable files, DESIGN.md §10.1):
 
 - CSVs are UTF-8, comma-separated, ``\\n`` line ends, header present, written with :mod:`csv`.
@@ -513,6 +518,7 @@ def _redact_secrets(node: Any, *, secret: bool = False) -> Any:
 
 #: File names of prepared files that later commands read (DESIGN.md §3.7); the one home of writers and readers.
 PRODUCTS_NAME = "products.jsonl"
+CATALOG_IMAGES_NAME = "catalog_images.csv"
 
 #: Roles of a query (DESIGN.md §3.3, §3.7).
 ROLE_MEASURED, ROLE_WARMUP, ROLE_SMOKE = "measured", "warmup", "smoke"
@@ -540,7 +546,7 @@ def write_products_jsonl(products: Iterable[Product], output_dir: str | Path) ->
 def write_catalog_images_csv(rows: Iterable[Mapping[str, Any]], output_dir: str | Path) -> Path:
     """Write ``catalog_images.csv`` sorted by ``product_id, image_id, resolution``."""
     ordered = sorted(rows, key=lambda row: (row["product_id"], row["image_id"], row["resolution"]))
-    return _write_table(CATALOG_IMAGES_HEADER, ordered, "catalog_images.csv", output_dir)
+    return _write_table(CATALOG_IMAGES_HEADER, ordered, CATALOG_IMAGES_NAME, output_dir)
 
 
 def write_exclusions_csv(rows: Iterable[Mapping[str, Any]], output_dir: str | Path) -> Path:
@@ -571,3 +577,28 @@ def write_prepare_meta(meta: Mapping[str, Any], output_dir: str | Path) -> Path:
     """Write ``prepare_meta.json``: sorted keys, indented, no NaN, ending with a newline."""
     text = json.dumps(meta, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
     return _write_atomic(output_dir, PREPARE_META_NAME, text + "\n")
+
+
+# --- index directories (DESIGN.md §4.8, §10.4) --------------------------------------------------
+
+
+#: File names of an index directory (DESIGN.md §9.3); the one home of the build and of the loader. ``index.faiss`` is
+#: written by the index module itself (FAISS writes it), the logs are appended there.
+INDEX_FILE_NAME = "index.faiss"
+INDEX_MAP_NAME = "index_map.csv"
+INDEX_META_NAME = "index_meta.json"
+BUILD_LOG_NAME = "build_log.jsonl"
+PROBE_LOG_NAME = "probe_log.jsonl"
+
+INDEX_MAP_HEADER: tuple[str, ...] = ("row_idx", "entry_id", "product_id")
+
+
+def write_index_map_csv(rows: Iterable[Mapping[str, Any]], output_dir: str | Path) -> Path:
+    """Write ``index_map.csv`` in the order given (the row order of the FAISS index, DESIGN.md §4.8)."""
+    return _write_table(INDEX_MAP_HEADER, rows, INDEX_MAP_NAME, output_dir)
+
+
+def write_index_meta(meta: Mapping[str, Any], output_dir: str | Path) -> Path:
+    """Write ``index_meta.json``: sorted keys, indented, no NaN, ending with a newline."""
+    text = json.dumps(meta, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    return _write_atomic(output_dir, INDEX_META_NAME, text + "\n")

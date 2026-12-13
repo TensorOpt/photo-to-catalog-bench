@@ -20,7 +20,7 @@ from PIL import Image
 
 from benchmark.common.determinism import canonical_json
 from benchmark.common.logging_setup import get_logger
-from benchmark.common.models import Product
+from benchmark.common.models import CatalogImage, Product
 from benchmark.config import CatalogImages as CatalogImagesConfig
 from benchmark.config import Config
 from benchmark.datasets.abo import (
@@ -80,6 +80,7 @@ from benchmark.datasets.layout import (
     raw_path,
     spin_frame_key,
 )
+from benchmark.datasets.prepared import SMALL_MVR, SMALL_SPIN
 from benchmark.evaluation.stats import mde_by_discordance
 from benchmark.io_csv import (
     PREPARE_META_NAME,
@@ -120,9 +121,6 @@ REASON_NO_QUERY_LISTING = "no_query_listing"
 REASON_NO_SPIN_QUERY = "no_spin_query"
 #: Reason of a ``spin_frame`` row for a frame the leakage check rejected (DESIGN.md §3.4, §3.7).
 REASON_PHASH_MATCH = "phash_match"
-#: The galleries a product can belong to besides ``full`` (DESIGN.md §3.2).
-SMALL_MVR = "small-mvr"
-SMALL_SPIN = "small-spin"
 MVR_QUERY_SET = "mvr"
 SPIN_QUERY_SET = "spin"
 
@@ -148,20 +146,6 @@ class Exclusion:
     entity: str  # product | image | group | render | spin_frame
     id: str
     reason: str
-
-
-@dataclass(frozen=True)
-class CatalogImage:
-    """One row of ``catalog_images.csv``; ``path`` is relative to ``data/prepared/``."""
-
-    image_id: str
-    product_id: str
-    resolution: str  # small | original
-    path: str
-    width: int
-    height: int
-    bytes: int
-    sha512: str
 
 
 @dataclass(frozen=True)

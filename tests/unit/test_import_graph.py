@@ -85,6 +85,15 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
     "benchmark.config": ("benchmark.common",),
     "benchmark.io_csv": ("benchmark.common", "benchmark.config"),
     "benchmark.search": ("benchmark.common",),
+    # The index build and loader (DESIGN.md §9.2): above the providers, which only it constructs a RateLimiter for.
+    "benchmark.index": (
+        "benchmark.common",
+        "benchmark.config",
+        "benchmark.io_csv",
+        "benchmark.providers",
+        "benchmark.search",
+        "benchmark.datasets.prepared",
+    ),
     "benchmark.providers": ("benchmark.common", "benchmark.config", "benchmark.providers"),
     "benchmark.evaluation": (
         "benchmark.common",
@@ -209,6 +218,7 @@ _CLEAN_MAP: dict[str, set[str]] = {
     "benchmark.config": {"benchmark.common.models"},
     "benchmark.io_csv": {"benchmark.config"},
     "benchmark.search": {"benchmark.common.models"},
+    "benchmark.index": {"benchmark.providers.inference", "benchmark.search", "benchmark.datasets.prepared"},
     "benchmark.providers.inference": {"benchmark.config", "benchmark.common.models"},
     "benchmark.evaluation.metrics": {"benchmark.config"},
     "benchmark.evaluation.stats": {"benchmark.config", "benchmark.io_csv"},
@@ -239,6 +249,9 @@ def test_checker_accepts_a_clean_map() -> None:
         ("benchmark.report.tables", "benchmark.evaluation.stats"),
         ("benchmark.config", "scripts._cli"),
         ("benchmark.search", "scripts.run"),
+        ("benchmark.index", "benchmark.datasets.prepare"),
+        ("benchmark.index", "benchmark.evaluation.stats"),
+        ("benchmark.providers.inference", "benchmark.index"),
     ],
 )
 def test_checker_flags_a_planted_direct_violation(module: str, planted_import: str) -> None:
