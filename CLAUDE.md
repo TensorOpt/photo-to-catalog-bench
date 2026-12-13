@@ -25,7 +25,7 @@ photo-to-catalog-bench measures how well three ways of finding a catalog product
 Delete each line below once it stops being true, and this section when it is empty.
 
 - Only the package skeleton and the `bench cache` commands exist; the other `bench` commands are not implemented. List each script under Commands when its task adds it.
-- Section 2 data checks (items 1 to 6) ran and are in `docs/data-notes.md`; they found that MVR renders are only inside `archives/abo-benchmark-material.tar` (`DESIGN.md` section 3.1 needs a decision before `bench data fetch`). Items 7 to 10 (API checks) have not run. Pipeline code that depends on unconfirmed API facts waits until they pass (`DESIGN.md` section 2).
+- Section 2 data checks (items 1 to 6) ran and are in `docs/data-notes.md`; MVR renders are only inside `archives/abo-benchmark-material.tar`, and the owner chose `Range` reads into it, with the mechanism (member index by a parallel resynchronised header walk) specified in `DESIGN.md` section 3.1. Items 7 to 10 (API checks) have not run. Pipeline code that depends on unconfirmed API facts waits until they pass (`DESIGN.md` section 2).
 
 ## Workflow
 
