@@ -8,8 +8,8 @@ One file, one table ``cache(namespace, key, value)``, one entry per item. The pi
   are zlib-compressed canonical JSON. A corrupt stored value or database fails fast.
 - :func:`_serve_cached` implements the four :class:`CacheMode` values and the per-item
   granularity: only the misses reach the client, results come back aligned to the input.
-- :class:`CachingEmbedder` and :class:`CachingRerankClient` decorate the ``Embedder`` and
-  ``RerankClient`` protocols. Failed or refused results are never stored: a client that raises
+- :class:`CachingEmbedder`, :class:`CachingImageEmbedder` and :class:`CachingRerankClient` decorate
+  the ``Embedder``, ``ImageEmbedder`` and ``RerankClient`` protocols. Failed or refused results are never stored: a client that raises
   stores nothing (DESIGN.md §5.9).
 
 The mode is a constructor argument chosen by the command; no flag or config key sets it
@@ -40,7 +40,7 @@ import numpy as np
 
 from benchmark.common.determinism import canonical_json, derive_rng
 from benchmark.common.logging_setup import get_logger
-from benchmark.common.protocols import Embedder, RerankClient
+from benchmark.common.protocols import Embedder, ImageEmbedder, RerankClient
 
 logger = get_logger(__name__)
 
@@ -463,6 +463,65 @@ class CachingEmbedder(Embedder):
             )
 
         # A fresh vector is served from its stored form too, so a miss and a hit are bit-identical.
+        encoded = _serve_cached(self._cache, self._mode, self._scope.namespace, requests, compute)
+        return [decode_vector(item) for item in encoded]
+
+
+class CachingImageEmbedder(ImageEmbedder):
+    """Serve cached image vectors, send only the misses to the inner embedder (DESIGN.md §5.9).
+
+    One entry per image, keyed by the SHA-512 of the exact bytes sent and by ``input_type``
+    (``query`` or ``document``), never by a path. The ``embed_image`` scope holds the rest.
+    """
+
+    def __init__(
+        self,
+        inner: ImageEmbedder,
+        cache: DiskCache,
+        *,
+        mode: CacheMode,
+        scope: CacheScope,
+        read_call: CallReader | None = None,
+    ) -> None:
+        if scope.call_type != "embed_image":
+            raise ValueError(f"CachingImageEmbedder needs an embed_image scope, got {scope.call_type!r}")
+        self._inner, self._cache, self._mode, self._scope = inner, cache, CacheMode(mode), scope
+        self._read_call = read_call
+        self.id = inner.id
+
+    @property
+    def dim(self) -> int:
+        return self._inner.dim
+
+    def counters(self) -> dict[str, int]:
+        """Delegate the cost counters; cache hits cost the provider nothing and are not counted."""
+        return dict(cast(_Countable, self._inner).counters())
+
+    def embed_image_documents(self, images: Sequence[bytes]) -> list[list[float]]:
+        return self._embed(images, "document", self._inner.embed_image_documents)
+
+    def embed_image_queries(self, images: Sequence[bytes]) -> list[list[float]]:
+        return self._embed(images, "query", self._inner.embed_image_queries)
+
+    def _embed(
+        self,
+        images: Sequence[bytes],
+        input_type: str,
+        embed: Callable[[Sequence[bytes]], list[list[float]]],
+    ) -> list[list[float]]:
+        requests = [
+            self._scope.request({"image_sha512": hashlib.sha512(image).hexdigest()}, {"input_type": input_type})
+            for image in images
+        ]
+
+        def compute(indexes: list[int]) -> Computed:
+            vectors = embed([images[index] for index in indexes])
+            return Computed(
+                [encode_vector(vector) for vector in vectors],
+                self._read_call() if self._read_call else None,
+            )
+
+        # As for text, a fresh vector is served from its stored form, so a miss and a hit are bit-identical.
         encoded = _serve_cached(self._cache, self._mode, self._scope.namespace, requests, compute)
         return [decode_vector(item) for item in encoded]
 

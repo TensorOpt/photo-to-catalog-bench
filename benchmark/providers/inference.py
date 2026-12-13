@@ -28,9 +28,11 @@ Probe findings (Python 3.13.18, OpenSSL 3.x, 2026-12-12; ``scratch/``):
 
 from __future__ import annotations
 
+import base64
 import email.utils
 import http.client
 import json
+import math
 import os
 import re
 import selectors
@@ -45,9 +47,18 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
+from benchmark.common.cache import CacheScope, CallMeta
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import CallRecord, FailedAttempt
-from benchmark.config import HttpConfig
+from benchmark.common.protocols import Embedder, ImageEmbedder, RerankClient
+from benchmark.config import (
+    ConfigError,
+    EmbedConfig,
+    HttpConfig,
+    ProxyConfig,
+    RerankConfig,
+    Secret,
+)
 
 logger = get_logger(__name__)
 
@@ -684,3 +695,352 @@ def _walk(value: Mapping[str, Any], path: Sequence[str]) -> Mapping[str, Any] | 
         node = node[key]
     return node if isinstance(node, Mapping) else None
 
+
+
+# --- Cohere connectors (DESIGN.md §4.1, §4.3, §10.3) -----------------------------------------
+
+#: ``input_type`` of the callers' ``query`` / ``document`` wording (DESIGN.md §4.1).
+_INPUT_TYPES: Mapping[str, str] = {"query": "search_query", "document": "search_document"}
+
+#: Usage field billing a text batch (``meta.billed_units``).
+_TEXT_TOKEN_FIELD = "input_tokens"
+
+#: unconfirmed until DESIGN.md §2 item 7: the request field holding image data URLs.
+_IMAGE_INPUT_FIELD = "images"
+#: unconfirmed until DESIGN.md §2 item 7: the data URL prefix (prepared images are JPEG, §3.6).
+_IMAGE_DATA_URL_PREFIX = "data:image/jpeg;base64,"
+#: unconfirmed until DESIGN.md §2 item 7: the usage field billing an image batch.
+_IMAGE_TOKEN_FIELD = "image_tokens"
+
+#: unconfirmed until DESIGN.md §2 item 8: the ``meta.billed_units`` field of each billing unit.
+_RERANK_BILLED_FIELD: Mapping[str, str] = {"tokens": "input_tokens", "search_units": "search_units"}
+
+
+def _image_inputs(images: Sequence[bytes]) -> dict[str, Any]:
+    """The image part of an embed request body: base64 data URLs.
+
+    The one place that knows the image request shape, unconfirmed until DESIGN.md §2 item 7.
+    """
+    return {
+        _IMAGE_INPUT_FIELD: [_IMAGE_DATA_URL_PREFIX + base64.b64encode(image).decode("ascii") for image in images]
+    }
+
+
+def _number(value: Any) -> float | None:
+    """``value`` as a float if it is a JSON number (not a bool), else ``None``."""
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+class _CohereConnector:
+    """Shared Cohere plumbing: URL, bearer auth, timeout, counters and the last call's metadata.
+
+    Every request goes through ``HttpClient.post_json``; the latency in the ``CallRecord`` is the
+    only timing (DESIGN.md §5.3). The API key is read from its :class:`Secret` on the first call
+    and never logged.
+    """
+
+    provider = "cohere"
+
+    def __init__(
+        self,
+        http: HttpClient,
+        *,
+        base_url: str,
+        api_path: str,
+        api_key: Secret,
+        model_id: str,
+        timeout_s: float,
+        via_proxy: bool,
+        rate_limiter: RateLimiter | None,
+    ) -> None:
+        self._http = http
+        self._base_url = base_url.rstrip("/")
+        self._api_path = api_path
+        self._url = self._base_url + api_path
+        self._api_key = api_key
+        self._bearer: str | None = None
+        self._model_id = model_id
+        self._timeout_s = timeout_s
+        self._via_proxy = via_proxy
+        self._rate_limiter = rate_limiter
+        # Cost cross-check counters (the house ones); the build log and calls_{ts}.jsonl are the
+        # source of truth for spend (DESIGN.md §10.3).
+        self._n_calls = 0
+        self._n_docs = 0
+        self._n_tokens = 0
+        self._last_call: CallMeta | None = None
+
+    def counters(self) -> dict[str, int]:
+        """The cost cross-check counters ``n_calls``, ``n_docs``, ``n_tokens`` (DESIGN.md §10.3)."""
+        return {"n_calls": self._n_calls, "n_docs": self._n_docs, "n_tokens": self._n_tokens}
+
+    def read_call(self) -> CallMeta | None:
+        """Raw usage and returned model ID of the most recent API call, ``None`` before the first.
+
+        A caching decorator reads it right after one inner call, so that call must be one API
+        request: pass at most one batch (``batch_size_text`` or ``batch_size_image``) per call.
+        """
+        return self._last_call
+
+    def _post(self, payload: Mapping[str, Any], *, n_docs: int) -> JsonResponse:
+        if self._bearer is None:
+            self._bearer = f"Bearer {self._api_key.value()}"
+        response = self._http.post_json(
+            self._url,
+            payload,
+            headers={"Authorization": self._bearer},
+            provider=self.provider,
+            timeout_s=self._timeout_s,
+            via_proxy=self._via_proxy,
+            usage_path=("meta", "billed_units"),
+            rate_limiter=self._rate_limiter,
+        )
+        self._n_calls += 1
+        self._n_docs += n_docs
+        # unconfirmed until DESIGN.md §2 items 7 and 8: the responses are not documented to carry a model ID.
+        returned = response.body.get("model")
+        self._last_call = CallMeta(response.record.usage, returned if isinstance(returned, str) else None)
+        return response
+
+    def _invalid(self, response: JsonResponse, message: str) -> ProviderError:
+        """An ``invalid_response`` error for a call that succeeded at HTTP level (DESIGN.md §5.6)."""
+        return ProviderError(
+            self.provider, 200, self._url, message, error_code="invalid_response", record=response.record
+        )
+
+    def _billed(self, response: JsonResponse, field_name: str) -> float:
+        """The number under ``meta.billed_units.<field_name>``, or ``invalid_response``."""
+        usage = response.record.usage
+        value = _number(usage.get(field_name)) if usage is not None else None
+        if value is None:
+            raise self._invalid(response, f"meta.billed_units has no numeric {field_name!r}: {usage!r}")
+        return value
+
+
+class CohereEmbedder(_CohereConnector, Embedder, ImageEmbedder):
+    """Cohere ``/v2/embed``: text and image embeddings, L2-normalised client-side (DESIGN.md §4.1).
+
+    ``input_type`` is ``search_query`` for queries and ``search_document`` for catalog entries,
+    for images too (as far as DESIGN.md §2 item 7 confirms). Every vector is checked against
+    ``output_dimension`` (``invalid_response`` on a mismatch) and normalised to unit length, so
+    catalog and query vectors never depend on what the API returns. Image tokens are the batch's
+    ``meta.billed_units`` image field, informational for the counters; the raw usage is what the
+    run records (DESIGN.md §5.4).
+    """
+
+    def __init__(
+        self,
+        config: EmbedConfig,
+        http: HttpClient,
+        *,
+        timeout_s: float,
+        via_proxy: bool = False,
+        rate_limiter: RateLimiter | None = None,
+    ) -> None:
+        if config.embedding_type != "float":
+            raise ConfigError(f"models.embed.embedding_type must be 'float', got {config.embedding_type!r}")
+        super().__init__(
+            http,
+            base_url=config.base_url,
+            api_path="/v2/embed",
+            api_key=config.api_key,
+            model_id=config.model_id,
+            timeout_s=timeout_s,
+            via_proxy=via_proxy,
+            rate_limiter=rate_limiter,
+        )
+        self._config = config
+        self.id = config.model_id
+
+    @property
+    def dim(self) -> int:
+        if self._config.output_dimension is None:
+            raise ConfigError("models.embed.output_dimension is null; set it in config.yaml")
+        return self._config.output_dimension
+
+    def cache_scope(self, call_type: str, proxy: ProxyConfig) -> CacheScope:
+        """The cache scope of this connector's ``embed_text`` or ``embed_image`` calls (DESIGN.md §5.9)."""
+        if call_type not in ("embed_text", "embed_image"):
+            raise ValueError(f"expected call type 'embed_text' or 'embed_image', got {call_type!r}")
+        return CacheScope(
+            call_type=call_type,
+            provider=self.provider,
+            api_path=self._api_path,
+            base_url=self._base_url,
+            model_id=self._model_id,
+            params={
+                "output_dimension": self._config.output_dimension,
+                "embedding_types": [self._config.embedding_type],
+                "truncate": self._config.truncate,
+            },
+            proxy_layer=proxy.layer,
+            proxy_epoch=proxy.epoch,
+        )
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        return self._embed_texts(texts, "document")
+
+    def embed_queries(self, texts: Sequence[str]) -> list[list[float]]:
+        return self._embed_texts(texts, "query")
+
+    def embed_image_documents(self, images: Sequence[bytes]) -> list[list[float]]:
+        return self._embed_images(images, "document")
+
+    def embed_image_queries(self, images: Sequence[bytes]) -> list[list[float]]:
+        return self._embed_images(images, "query")
+
+    def _embed_texts(self, texts: Sequence[str], kind: str) -> list[list[float]]:
+        return self._embed_batched(
+            texts, kind, self._config.batch_size_text, lambda batch: {"texts": list(batch)}, _TEXT_TOKEN_FIELD
+        )
+
+    def _embed_images(self, images: Sequence[bytes], kind: str) -> list[list[float]]:
+        if not images:
+            return []
+        batch_size = self._config.batch_size_image
+        if batch_size is None:
+            raise ConfigError("models.embed.batch_size_image is null; set it from DESIGN.md §2 item 7")
+        return self._embed_batched(images, kind, batch_size, _image_inputs, _IMAGE_TOKEN_FIELD)
+
+    def _embed_batched(
+        self,
+        items: Sequence[Any],
+        kind: str,
+        batch_size: int,
+        inputs: Callable[[Sequence[Any]], dict[str, Any]],
+        token_field: str,
+    ) -> list[list[float]]:
+        vectors: list[list[float]] = []
+        for start in range(0, len(items), batch_size):
+            batch = items[start : start + batch_size]
+            payload: dict[str, Any] = {
+                "model": self._model_id,
+                **inputs(batch),
+                "input_type": _INPUT_TYPES[kind],
+                "embedding_types": [self._config.embedding_type],
+                "truncate": self._config.truncate,
+            }
+            if self._config.output_dimension is not None:
+                payload["output_dimension"] = self._config.output_dimension
+            response = self._post(payload, n_docs=len(batch))
+            vectors.extend(self._normalised_vectors(response, expected=len(batch)))
+            self._n_tokens += int(self._billed(response, token_field))
+        return vectors
+
+    def _normalised_vectors(self, response: JsonResponse, *, expected: int) -> list[list[float]]:
+        embeddings = response.body.get("embeddings")
+        rows = embeddings.get(self._config.embedding_type) if isinstance(embeddings, Mapping) else None
+        if not isinstance(rows, list):
+            raise self._invalid(response, f"response has no embeddings.{self._config.embedding_type} list")
+        if len(rows) != expected:
+            raise self._invalid(response, f"expected {expected} vectors, got {len(rows)}")
+        want = self._config.output_dimension
+        vectors: list[list[float]] = []
+        for position, row in enumerate(rows):
+            if not isinstance(row, list) or not row or not all(_number(x) is not None for x in row):
+                raise self._invalid(response, f"vector {position} is not a non-empty list of numbers")
+            if want is None:
+                want = len(row)  # verify commands: no dimension requested, the first vector sets it
+            if len(row) != want:
+                raise self._invalid(response, f"vector {position} has length {len(row)}, expected {want}")
+            array = np.asarray(row, dtype=np.float64)
+            norm = float(np.linalg.norm(array))
+            if not math.isfinite(norm) or norm <= 0.0:
+                raise self._invalid(response, f"vector {position} cannot be normalised (norm {norm})")
+            vectors.append((array / norm).tolist())
+        return vectors
+
+
+class CohereReranker(_CohereConnector, RerankClient):
+    """Cohere ``/v2/rerank``: one score per document, realigned to the input order (DESIGN.md §4.3).
+
+    Requests a score for every document (``top_n = len(documents)``), places each score at its
+    input ``index`` and raises ``invalid_response`` for a missing, duplicate or out-of-range index.
+    With ``billing_unit`` set, every response must report that unit in ``meta.billed_units``.
+    """
+
+    def __init__(
+        self,
+        config: RerankConfig,
+        http: HttpClient,
+        *,
+        timeout_s: float,
+        via_proxy: bool = False,
+        rate_limiter: RateLimiter | None = None,
+    ) -> None:
+        super().__init__(
+            http,
+            base_url=config.base_url,
+            api_path="/v2/rerank",
+            api_key=config.api_key,
+            model_id=config.model_id,
+            timeout_s=timeout_s,
+            via_proxy=via_proxy,
+            rate_limiter=rate_limiter,
+        )
+        self._config = config
+
+    def cache_scope(self, proxy: ProxyConfig) -> CacheScope:
+        """The cache scope of this connector's ``rerank`` calls (DESIGN.md §5.9)."""
+        return CacheScope(
+            call_type="rerank",
+            provider=self.provider,
+            api_path=self._api_path,
+            base_url=self._base_url,
+            model_id=self._model_id,
+            params={"max_tokens_per_doc": self._config.max_tokens_per_doc},
+            proxy_layer=proxy.layer,
+            proxy_epoch=proxy.epoch,
+        )
+
+    def rerank_scores(self, query: str, documents: Sequence[str]) -> list[float]:
+        if not documents:
+            return []
+        response = self._post(
+            {
+                "model": self._model_id,
+                "query": query,
+                "documents": list(documents),
+                "top_n": len(documents),
+                "max_tokens_per_doc": self._config.max_tokens_per_doc,
+            },
+            n_docs=len(documents),
+        )
+        self._check_billing_unit(response)
+        return self._realigned_scores(response, n_documents=len(documents))
+
+    def _check_billing_unit(self, response: JsonResponse) -> None:
+        unit = self._config.billing_unit
+        if unit is None:
+            return  # the verify commands run before DESIGN.md §2 item 8 sets it (§9.6)
+        if unit not in _RERANK_BILLED_FIELD:
+            raise ValueError(f"unknown rerank billing unit {unit!r}; expected one of {sorted(_RERANK_BILLED_FIELD)}")
+        field_name = _RERANK_BILLED_FIELD[unit]
+        usage = response.record.usage
+        if usage is None or _number(usage.get(field_name)) is None:
+            raise self._invalid(
+                response, f"billing_unit {unit!r} expects meta.billed_units.{field_name}, got {usage!r}"
+            )
+
+    def _realigned_scores(self, response: JsonResponse, *, n_documents: int) -> list[float]:
+        results = response.body.get("results")
+        if not isinstance(results, list):
+            raise self._invalid(response, "response has no results list")
+        scores: list[float | None] = [None] * n_documents
+        for item in results:
+            index = item.get("index") if isinstance(item, Mapping) else None
+            score = _number(item.get("relevance_score")) if isinstance(item, Mapping) else None
+            if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < n_documents:
+                raise self._invalid(response, f"result index {index!r} is not in 0..{n_documents - 1}")
+            if scores[index] is not None:
+                raise self._invalid(response, f"result index {index} appears twice")
+            if score is None or not math.isfinite(score):
+                raise self._invalid(response, f"result {index} has no finite relevance_score")
+            scores[index] = score
+        missing = [index for index, score in enumerate(scores) if score is None]
+        if missing:
+            raise self._invalid(
+                response,
+                f"no score for input indices {missing[:10]} ({len(missing)} of {n_documents} documents unscored)",
+            )
+        return [score for score in scores if score is not None]

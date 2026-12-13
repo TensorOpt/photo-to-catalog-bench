@@ -5,7 +5,7 @@
   copied from the house), plus ``ImageEmbedder`` and ``Captioner`` for this benchmark.
 
 Pipelines depend on these, never on a provider's wire format. Signatures are kept minimal; the
-tasks that implement the connectors may refine them. The Protocols are ``@runtime_checkable`` so
+tasks that implement the connectors may refine them (``ImageEmbedder`` states the input type). The Protocols are ``@runtime_checkable`` so
 tests can use ``isinstance`` (it checks method presence only; rely on mypy for the rest).
 """
 
@@ -67,13 +67,19 @@ class Embedder(Protocol):
 
 @runtime_checkable
 class ImageEmbedder(Protocol):
-    """An image-embedding connector: one vector per image, aligned to the input."""
+    """An image-embedding connector: one vector per image, aligned to the input.
+
+    The caller states whether the images are queries or catalog documents (DESIGN.md §4.1), as the
+    text ``Embedder`` does with ``embed_queries`` and ``embed_documents``: the provider's
+    ``input_type`` differs, so the same image embeds differently.
+    """
 
     id: str
 
     @property
     def dim(self) -> int: ...
-    def embed_images(self, images: Sequence[bytes]) -> list[list[float]]: ...
+    def embed_image_documents(self, images: Sequence[bytes]) -> list[list[float]]: ...
+    def embed_image_queries(self, images: Sequence[bytes]) -> list[list[float]]: ...
 
 
 @runtime_checkable

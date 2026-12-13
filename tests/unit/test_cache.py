@@ -21,6 +21,7 @@ from benchmark.common.cache import (
     CacheMode,
     CacheScope,
     CachingEmbedder,
+    CachingImageEmbedder,
     CachingRerankClient,
     CallMeta,
     DiskCache,
@@ -29,7 +30,7 @@ from benchmark.common.cache import (
     encode_vector,
     verify_cache,
 )
-from benchmark.common.protocols import Embedder, RerankClient
+from benchmark.common.protocols import Embedder, ImageEmbedder, RerankClient
 from benchmark.config import load_config
 from scripts import cache_purge, cache_stats, cache_verify
 
@@ -73,6 +74,39 @@ class StubEmbedder(Embedder):
         return {"n_calls": len(self.sent)}
 
 
+class StubImageEmbedder(ImageEmbedder):
+    def __init__(self, *, dim: int = 4, tokens_per_item: int = 100) -> None:
+        self.id = "stub-image"
+        self._dim = dim
+        self._tokens_per_item = tokens_per_item
+        self.sent: list[tuple[str, list[bytes]]] = []
+        self.fail = False
+        self.last_usage: Mapping[str, Any] | None = None
+
+    @property
+    def dim(self) -> int:
+        return self._dim
+
+    def embed_image_documents(self, images: Sequence[bytes]) -> list[list[float]]:
+        return self._embed(images, "document")
+
+    def embed_image_queries(self, images: Sequence[bytes]) -> list[list[float]]:
+        return self._embed(images, "query")
+
+    def _embed(self, images: Sequence[bytes], kind: str) -> list[list[float]]:
+        self.sent.append((kind, list(images)))
+        if self.fail:
+            raise RuntimeError("provider error")
+        self.last_usage = {"image_tokens": self._tokens_per_item * len(images)}
+        return [
+            [b / 255.0 / 3.0 for b in hashlib.sha256(kind.encode() + b"|" + image).digest()[: self._dim]]
+            for image in images
+        ]
+
+    def counters(self) -> dict[str, int]:
+        return {"n_calls": len(self.sent)}
+
+
 class StubReranker(RerankClient):
     def __init__(self) -> None:
         self.sent: list[tuple[str, list[str]]] = []
@@ -107,6 +141,10 @@ def embed_scope(**overrides: Any) -> CacheScope:
         "params": {"dimensions": 1024, "embedding_types": ["float"], "truncate": "NONE"},
     }
     return CacheScope(**{**fields, **overrides})
+
+
+def image_scope(**overrides: Any) -> CacheScope:
+    return embed_scope(call_type="embed_image", **overrides)
 
 
 def rerank_scope(**overrides: Any) -> CacheScope:
@@ -148,6 +186,22 @@ def make_reranker(
             mode=mode,
             scope=rerank_scope(),
             pointwise=pointwise,
+            read_call=lambda: CallMeta(inner.last_usage, "returned-model"),
+        ),
+        inner,
+    )
+
+
+def make_image_embedder(
+    cache: DiskCache, mode: CacheMode, scope: CacheScope | None = None
+) -> tuple[CachingImageEmbedder, StubImageEmbedder]:
+    inner = StubImageEmbedder()
+    return (
+        CachingImageEmbedder(
+            inner,
+            cache,
+            mode=mode,
+            scope=scope or image_scope(),
             read_call=lambda: CallMeta(inner.last_usage, "returned-model"),
         ),
         inner,
@@ -569,6 +623,112 @@ def test_reader_usage_and_model_id_land_in_the_stored_value(cache: DiskCache) ->
     rerank_entry = cache.get_many("rerank/rerank-v5.0-pro", [raw_rows(cache)[-1][1]])
     assert all(e["model_id_returned"] == "returned-model" for e in rerank_entry.values())
 
+
+
+# --- image embedder ----------------------------------------------------------------------------
+
+IMAGES = [b"\xff\xd8 image %d" % i for i in range(6)]
+
+
+def test_image_key_is_the_sha512_of_the_bytes_and_the_input_type(cache: DiskCache) -> None:
+    wrapped, _ = make_image_embedder(cache, CacheMode.READ_WRITE)
+    wrapped.embed_image_queries([IMAGES[0]])
+    wrapped.embed_image_documents([IMAGES[0]])
+    entries = stored_entries(cache)
+    assert {e["request"]["params"]["input_type"] for e in entries} == {"query", "document"}
+    for entry in entries:
+        assert entry["request"]["inputs"] == {"image_sha512": hashlib.sha512(IMAGES[0]).hexdigest()}
+        assert IMAGES[0].decode("latin-1") not in str(entry["request"])  # never the bytes, never a path
+    expected = {
+        cache_key(image_scope().request({"image_sha512": hashlib.sha512(IMAGES[0]).hexdigest()}, {"input_type": kind}))
+        for kind in ("query", "document")
+    }
+    assert {key for _, key, _ in raw_rows(cache)} == expected
+
+
+def test_query_and_document_images_do_not_share_entries(cache: DiskCache) -> None:
+    wrapped, inner = make_image_embedder(cache, CacheMode.READ_WRITE)
+    as_query = wrapped.embed_image_queries([IMAGES[0]])
+    as_document = wrapped.embed_image_documents([IMAGES[0]])
+    assert [kind for kind, _ in inner.sent] == ["query", "document"]
+    assert len(raw_rows(cache)) == 2
+    assert vector_bytes(as_query[0]) != vector_bytes(as_document[0])
+
+
+def test_cached_image_hit_is_served_without_a_call(cache: DiskCache) -> None:
+    wrapped, inner = make_image_embedder(cache, CacheMode.READ_WRITE)
+    first = wrapped.embed_image_queries(IMAGES[:3])
+    inner.sent.clear()
+    second = wrapped.embed_image_queries(IMAGES[:3])
+    assert inner.sent == []
+    assert [vector_bytes(v) for v in first] == [vector_bytes(v) for v in second]
+
+
+def test_image_partial_hit_sends_only_the_misses_in_order(cache: DiskCache) -> None:
+    wrapped, inner = make_image_embedder(cache, CacheMode.READ_WRITE)
+    wrapped.embed_image_documents([IMAGES[1], IMAGES[3]])
+    inner.sent.clear()
+    result = wrapped.embed_image_documents(IMAGES)
+    assert inner.sent == [("document", [IMAGES[0], IMAGES[2], IMAGES[4], IMAGES[5]])]
+    assert len(result) == 6
+
+
+def test_identical_bytes_share_one_entry(cache: DiskCache) -> None:
+    wrapped, inner = make_image_embedder(cache, CacheMode.READ_WRITE)
+    wrapped.embed_image_queries([IMAGES[0], IMAGES[0], IMAGES[1]])
+    assert inner.sent == [("query", [IMAGES[0], IMAGES[1]])]
+    assert len(raw_rows(cache)) == 2
+
+
+def test_image_read_only_miss_raises_and_never_calls(cache: DiskCache) -> None:
+    wrapped, inner = make_image_embedder(cache, CacheMode.READ_ONLY)
+    with pytest.raises(CacheMissError):
+        wrapped.embed_image_queries([IMAGES[0]])
+    assert inner.sent == []
+
+
+def test_image_write_only_sends_everything_and_stores(cache: DiskCache) -> None:
+    read_write, _ = make_image_embedder(cache, CacheMode.READ_WRITE)
+    read_write.embed_image_queries([IMAGES[0]])
+    write_only, inner_w = make_image_embedder(cache, CacheMode.WRITE_ONLY)
+    write_only.embed_image_queries([IMAGES[0], IMAGES[0]])
+    assert inner_w.sent == [("query", [IMAGES[0], IMAGES[0]])]
+    assert len(raw_rows(cache)) == 1
+
+
+def test_a_failed_image_call_stores_nothing(cache: DiskCache) -> None:
+    wrapped, inner = make_image_embedder(cache, CacheMode.READ_WRITE)
+    inner.fail = True
+    with pytest.raises(RuntimeError):
+        wrapped.embed_image_queries([IMAGES[0]])
+    assert raw_rows(cache) == []
+
+
+def test_image_entry_stores_reader_usage_and_model_id(cache: DiskCache) -> None:
+    wrapped, _ = make_image_embedder(cache, CacheMode.READ_WRITE)
+    wrapped.embed_image_documents(IMAGES[:2])
+    for entry in stored_entries(cache):
+        assert entry["model_id_returned"] == "returned-model"
+        assert entry["batch"] == {"batch_id": entry["batch"]["batch_id"], "batch_size": 2, "usage": {"image_tokens": 200}}
+
+
+def test_image_embedder_delegates_id_dim_and_counters(cache: DiskCache) -> None:
+    wrapped, _ = make_image_embedder(cache, CacheMode.READ_WRITE)
+    wrapped.embed_image_queries([IMAGES[0]])
+    assert wrapped.id == "stub-image" and wrapped.dim == 4
+    assert wrapped.counters() == {"n_calls": 1}
+    assert isinstance(wrapped, ImageEmbedder)
+
+
+def test_image_embedder_scope_must_be_embed_image(cache: DiskCache) -> None:
+    with pytest.raises(ValueError, match="embed_image"):
+        CachingImageEmbedder(StubImageEmbedder(), cache, mode=CacheMode.OFF, scope=embed_scope())
+
+
+def test_image_empty_input_returns_empty_without_a_call(cache: DiskCache) -> None:
+    wrapped, inner = make_image_embedder(cache, CacheMode.READ_WRITE)
+    assert wrapped.embed_image_queries([]) == []
+    assert inner.sent == []
 
 # --- rerank ------------------------------------------------------------------------------------
 
