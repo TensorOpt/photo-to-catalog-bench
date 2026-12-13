@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.33, ready for implementation after the section 2 checks
+Status: design v2.8.34, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.34
+
+- "The listing itself is in that group" (3.2) means through its own images; a listing that joined an MVR group through a shared `spin_id` (3.5) is relevant and belongs to that group's small gallery, but never yields an MVR query (fetch never downloads renders for it).
 
 ### Changes in v2.8.33
 
@@ -414,7 +418,7 @@ Each selected render is then fetched with one `Range` read of `[data_offset, dat
 
 All systems search the **same set of products**.
 
-- **Product identity:** a listing's `product_id` is `<item_id>@<domain_name>` (for example `B084LLQH9N@amazon.ca`); `item_id` alone is not unique, since one `item_id` can be listed in several marketplaces (section 2 item 4). A listing has renders for a group when its `3dmodel_id` field names a 3D model whose render rows in `abo-mvr.csv` carry that group's `group_id` and the listing itself is in that group (3.5); a listing with renders but no MVR group never yields an MVR query.
+- **Product identity:** a listing's `product_id` is `<item_id>@<domain_name>` (for example `B084LLQH9N@amazon.ca`); `item_id` alone is not unique, since one `item_id` can be listed in several marketplaces (section 2 item 4). A listing has renders for a group when its `3dmodel_id` field names a 3D model whose render rows in `abo-mvr.csv` carry that group's `group_id` and the listing's own images are in that group (3.5); a listing with renders but no MVR group, or one that joined the group only through a shared `spin_id`, never yields an MVR query (the latter is still relevant and in the group's small gallery).
 - **Inclusion:** every listing that has at least one valid catalog image (validity rule below) and an English `item_name` (language rule below), and whose images do not span two MVR groups (3.5). Listings that fail any test are excluded for all systems, so the galleries stay identical.
 - **Language rule.** For each text field that carries language tags, pick one tag per field: `en_US` if present, else the alphabetically first tag starting with `en_` (so `en_GB` before `en_IN`), else a bare `en`. A field with no English tag is left out of the document. For a field with several values under the winning tag (`bullet_point`, and any other multi-valued field), take all values under that tag in source order, clean each as below, and drop empty values and exact duplicates of the cleaned values. Fields without language tags are used as they are; `product_type` and `model_number` are lists of `{"value": ...}` without tags, whose values are used in source order. `products.jsonl` records the winning tag per field (3.7).
 - **Two gallery sizes,** selected by config:
