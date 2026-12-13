@@ -161,3 +161,7 @@ Copied from the docstring of `benchmark/providers/inference.py` (Python 3.13.18,
 ### Downloads of this probe (2026-12-12)
 
 All free public reads. Downloaded files: 112,153,955 bytes (metadata and READMEs 106,134,062 bytes, the 200 sampled images 5,915,902 bytes, the 2 PNGs and 3 short-side images, `index.html` 48,296). Range reads of tar headers: about 21.7 MB (80 x 262,144 bytes for the sampling, plus 512-byte header hops). Bucket listing XML: about 315 MB (1,391,751 keys at about 225 bytes). Total about 450 MB. The largest single file downloaded was `spins/metadata/spins.csv.gz` (7,737,458 bytes); `listings/listings.json.gz`, `listings.json` and all archives were not downloaded. Image objects fetched: 205 (170 small sample, 2 small PNGs, 3 small short-side checks, 15 originals, 15 spin frames).
+
+### pHash on synthetic patterns (2026-12-13)
+
+`imagehash` 4.3.2, Pillow as pinned in the environment, `imagehash.phash(img, hash_size=8, highfreq_factor=4)` on RGB images (no network, no real data). Smooth random patterns (an 8 x 6 random colour grid upsampled bicubically, saved as JPEG): the same pattern at 64 x 48 and at 128 x 96 has a Hamming distance of 0 to 4 (5 seeds), two different patterns 26 to 42. The spin tests use this to build leaking and clean frames against the default threshold of 8 (`dataset.spin.phash_max_distance`); the real distribution of distances between spin frames and catalog images is not known until the data is fetched.

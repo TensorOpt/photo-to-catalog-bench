@@ -20,7 +20,7 @@ import lzma
 import math
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,7 +28,7 @@ from PIL import Image
 
 from benchmark.common.determinism import derive_rng
 from benchmark.common.logging_setup import get_logger
-from benchmark.config import Config
+from benchmark.config import Config, SpinConfig
 
 logger = get_logger(__name__)
 
@@ -42,6 +42,9 @@ SPIN_GROUP_ORDER_PURPOSE = "spin_group_order"
 #: Prepare's own picks (DESIGN.md §3.3): the order of a group's listings, and the draw of the reserved groups.
 MVR_LISTING_ORDER_PURPOSE = "mvr_listing_order"
 RESERVED_GROUPS_PURPOSE = "reserved_groups"
+#: Prepare's own spin picks (DESIGN.md §3.4): the order of a group's spin products, and of a product's frames.
+SPIN_PRODUCT_ORDER_PURPOSE = "spin_product_order"
+SPIN_FRAME_ORDER_PURPOSE = "spin_frame_order"
 #: Frames of a spin sequence are 5 degrees apart per azimuth index (DESIGN.md §3.4).
 DEGREES_PER_AZIMUTH_STEP = 5
 _RENDER_PATH = re.compile(r"(?:train|test)/(?P<model>[^/]+)/render/(?P<env>\d+)/render_(?P<view>\d+)\.jpg")
@@ -405,6 +408,55 @@ def spin_group_order(seed: int, group_ids: Iterable[str]) -> list[str]:
     return [ordered[int(index)] for index in permutation]
 
 
+def spin_yaw_deg(frame: SpinFrame) -> int:
+    """The yaw of a spin frame in degrees: ``5 x azimuth`` (DESIGN.md §3.4)."""
+    return DEGREES_PER_AZIMUTH_STEP * frame.frame_index
+
+
+def frames_in_yaw_window(frames: Sequence[SpinFrame], spin: SpinConfig) -> tuple[SpinFrame, ...]:
+    """The frames with ``yaw_min_deg <= yaw_deg <= yaw_max_deg``, in the order given (DESIGN.md §3.4)."""
+    return tuple(frame for frame in frames if spin.yaw_min_deg <= spin_yaw_deg(frame) <= spin.yaw_max_deg)
+
+
+def spin_ids_in_two_mvr_groups(listings: Iterable[Listing], image_group: Mapping[str, str]) -> frozenset[str]:
+    """The ``spin_id``s shared by gallery listings of two different MVR groups; their listings are never spin
+    query products (DESIGN.md §3.4)."""
+    groups_of_spin: dict[str, set[str]] = {}
+    for listing in listings:
+        if listing.spin_id is not None:
+            groups_of_spin.setdefault(listing.spin_id, set()).update(listing_mvr_groups(listing, image_group))
+    return frozenset(spin_id for spin_id, groups in groups_of_spin.items() if len(groups) > 1)
+
+
+def spin_walk(seed: int, spin_group_ids: Iterable[str], validation_groups: Collection[str]) -> list[str]:
+    """The spin groups in walk order: :func:`spin_group_order` over all of them, validation-split groups
+    skipped after the draw (DESIGN.md §3.4)."""
+    skipped = set(validation_groups)
+    return [group for group in spin_group_order(seed, spin_group_ids) if group not in skipped]
+
+
+def fetched_spin_slice(walk: Sequence[str], spin: SpinConfig) -> list[str]:
+    """The first ``ceil(fetch_oversample x max_queries)`` groups of the walk: what fetch downloaded frames
+    for and all prepare may read (DESIGN.md §3.1, §3.4)."""
+    return list(walk[: math.ceil(spin.fetch_oversample * spin.max_queries)])
+
+
+def spin_product_order(seed: int, group_id: str, product_ids: Iterable[str]) -> list[str]:
+    """The order in which prepare tries a group's spin products (DESIGN.md §3.4): a permutation drawn from
+    ``derive_rng(seed, "spin_product_order", group_id)`` over the product IDs sorted ascending."""
+    ordered = sorted(set(product_ids))
+    permutation = derive_rng(seed, SPIN_PRODUCT_ORDER_PURPOSE, group_id).permutation(len(ordered))
+    return [ordered[int(index)] for index in permutation]
+
+
+def spin_frame_order(seed: int, product_id: str, frames: Iterable[SpinFrame]) -> list[SpinFrame]:
+    """The order in which prepare tries a product's eligible frames (DESIGN.md §3.4): a permutation drawn
+    from ``derive_rng(seed, "spin_frame_order", product_id)`` over the frames sorted by frame index."""
+    ordered = sorted(frames, key=lambda frame: frame.frame_index)
+    permutation = derive_rng(seed, SPIN_FRAME_ORDER_PURPOSE, product_id).permutation(len(ordered))
+    return [ordered[int(index)] for index in permutation]
+
+
 def mvr_listing_order(seed: int, group_id: str, product_ids: Iterable[str]) -> list[str]:
     """The order in which prepare tries a group's listings for its query (DESIGN.md §3.3): a permutation
     drawn from ``derive_rng(seed, "mvr_listing_order", group_id)`` over the product IDs sorted ascending."""
@@ -486,7 +538,6 @@ def select_candidates_for_fetch(raw_dir: Path, config: Config) -> FetchSelection
     full_original = config.defaults.catalog_images.full == "original"
 
     candidates: dict[str, Listing] = {}
-    mvr_group: dict[str, str | None] = {}
     for listing in listings:
         if listing.english_name is None:
             continue
@@ -498,7 +549,6 @@ def select_candidates_for_fetch(raw_dir: Path, config: Config) -> FetchSelection
         if not images.valid_ids(listing):
             continue
         candidates[listing.product_id] = listing
-        mvr_group[listing.product_id] = next(iter(own), None)
     group_of = assign_groups(list(candidates.values()), mvr.image_group).group_of
     members: dict[str, list[str]] = {}
     for product_id, group in group_of.items():
@@ -518,21 +568,14 @@ def select_candidates_for_fetch(raw_dir: Path, config: Config) -> FetchSelection
     frames: list[SelectedObject] = []
     if spin.max_queries > 0:
         spin_listings = [listing for listing in candidates.values() if listing.spin_id]
-        walk = [
-            group
-            for group in spin_group_order(config.seed, {group_of[listing.product_id] for listing in spin_listings})
-            if group not in mvr.validation_groups
-        ]
-        spin_groups = tuple(walk[: math.ceil(spin.fetch_oversample * spin.max_queries)])
+        walk = spin_walk(config.seed, {group_of[listing.product_id] for listing in spin_listings}, mvr.validation_groups)
+        spin_groups = tuple(fetched_spin_slice(walk, spin))
         spin_index = read_spin_index(raw_dir / "spins" / "metadata" / "spins.csv.gz")
-        mvr_groups_of_spin: dict[str, set[str]] = {}
-        for listing in spin_listings:
-            if mvr_group[listing.product_id] is not None:
-                mvr_groups_of_spin.setdefault(str(listing.spin_id), set()).add(str(mvr_group[listing.product_id]))
+        shared_by_two = spin_ids_in_two_mvr_groups(spin_listings, mvr.image_group)
         selected = set(spin_groups)
         for listing in spin_listings:
             spin_id = str(listing.spin_id)
-            if group_of[listing.product_id] not in selected or len(mvr_groups_of_spin.get(spin_id, ())) > 1:
+            if group_of[listing.product_id] not in selected or spin_id in shared_by_two:
                 continue  # not in the oversampled slice, or never a spin query product (DESIGN.md §3.4)
             if spin_id not in spin_index:
                 raise ValueError(f"{listing.product_id} has spin_id {spin_id}, which spins.csv.gz does not list")
@@ -541,8 +584,7 @@ def select_candidates_for_fetch(raw_dir: Path, config: Config) -> FetchSelection
                     "spin_frame", f"spins/original/{frame.path}", f"spins/original/{frame.path}", listing.product_id,
                     image_id=frame.image_id, frame_index=frame.frame_index,
                 )
-                for frame in spin_index[spin_id]
-                if spin.yaw_min_deg <= DEGREES_PER_AZIMUTH_STEP * frame.frame_index <= spin.yaw_max_deg
+                for frame in frames_in_yaw_window(spin_index[spin_id], spin)
             ]  # fmt: skip
 
     original_products: set[str] = set()

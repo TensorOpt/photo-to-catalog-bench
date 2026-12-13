@@ -689,7 +689,7 @@ def _parse_dataset(b: _Block) -> DatasetConfig:
         yaw_min_deg=spin_block.take("yaw_min_deg", _float(ge=0, le=180)),
         yaw_max_deg=spin_block.take("yaw_max_deg", _float(ge=0, le=180)),
         phash_max_distance=spin_block.take("phash_max_distance", _int(ge=0)),
-        max_queries=spin_block.take("max_queries", _int(ge=1)),
+        max_queries=spin_block.take("max_queries", _int(ge=0)),  # 0 turns the spin set off (DESIGN.md §3.4)
         fetch_oversample=spin_block.take("fetch_oversample", _float(ge=1)),
     )
     spin_block.done()

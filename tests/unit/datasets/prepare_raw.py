@@ -13,6 +13,7 @@ import gzip
 import io
 import json
 import lzma
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,11 +27,15 @@ ORIENTATION = 274
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def make_config(tmp_path: Path, *, full: str = "small", small: str = "small", **dataset: Any) -> Config:
+def make_config(
+    tmp_path: Path, *, full: str = "small", small: str = "small", spin: Mapping[str, Any] | None = None, **dataset: Any
+) -> Config:
     """``config.yaml`` pointed at ``tmp_path/data``. The group minimums default to nothing reserved and no
-    minimum, so a tiny fixture can run; the query tests pass their own."""
+    minimum, so a tiny fixture can run; the query tests pass their own. The spin set is off unless ``spin``
+    (``dataset.spin`` fields, for example ``{"max_queries": 5}``) turns it on."""
     base = load_config(REPO_ROOT / "config.yaml")
-    dataset = {"reserved_groups": ReservedGroups(0, 0), "min_usable_groups": 0} | dataset
+    spin_config = dataclasses.replace(base.dataset.spin, **({"max_queries": 0} | dict(spin or {})))
+    dataset = {"reserved_groups": ReservedGroups(0, 0), "min_usable_groups": 0, "spin": spin_config} | dataset
     dataset_config = dataclasses.replace(base.dataset, doc_template=REPO_ROOT / "config" / "doc_template.txt", **dataset)
     catalog = dataclasses.replace(base.defaults.catalog_images, full=full, small=small)
     return dataclasses.replace(
@@ -102,6 +107,16 @@ def listing_row(item_id: str, names: list[dict[str, str]], images: list[str], do
     return row
 
 
+def spin_frame_path(spin_id: str, azimuth: int) -> str:
+    """Below ``spins/original/``, as in ``spins.csv.gz`` (``docs/data-notes.md`` item 5)."""
+    return f"{spin_id[:2]}/{spin_id}/{spin_id}_{azimuth:02d}.jpg"
+
+
+def spin_azimuths(frames: int) -> tuple[int, ...]:
+    """The azimuth indices of a sequence: 0..71 for 72 frames, 0, 3, ..., 69 for 24 frames."""
+    return tuple(range(0, 72, 72 // frames))
+
+
 def small_path(image_id: str, extension: str = "jpg") -> str:
     return f"{image_id[:2]}/{image_id}.{extension}"
 
@@ -119,6 +134,11 @@ class Raw:
     #: (model, env, view) -> bytes of a fetched render, or ``None`` for one fetch recorded as absent; a render
     #: with no entry has no row in ``fetch_manifest.csv``
     renders: dict[tuple[str, int, int], bytes | None] = field(default_factory=dict)
+    #: ``spin_id`` -> azimuth -> bytes of a fetched frame, or ``None`` for one fetch recorded as absent. Every azimuth
+    #: listed is in ``spins.csv.gz``; fetch downloads (and the manifest lists) only those with ``yaw_window``.
+    spin_frames: dict[str, dict[int, bytes | None]] = field(default_factory=dict)
+    spin_unfetched: set[str] = field(default_factory=set)  # sequences fetch never selected: metadata only
+    yaw_window: tuple[int, int] = (45, 135)
 
     def add_small(self, image_id: str, data: bytes, extension: str = "jpg") -> None:
         self.small[image_id] = (extension, data)
@@ -175,4 +195,27 @@ class Raw:
                 "kind": "render", "key": key, "env_map": str(env), "view_id": str(view),
                 "listed_size": "" if data is None else str(len(data)), "status": "absent" if data is None else "ok",
             }  # fmt: skip
+        if self.spin_frames:
+            self._write_spins(manifest)
         write_manifest(raw / "fetch_manifest.csv", manifest)
+
+    def _write_spins(self, manifest: dict[str, dict[str, str]]) -> None:
+        lines = ["spin_id,azimuth,image_id,height,width,path"]
+        for spin_id, frames in sorted(self.spin_frames.items()):
+            for azimuth, data in sorted(frames.items()):
+                path = spin_frame_path(spin_id, azimuth)
+                lines.append(f"{spin_id},{azimuth},{spin_id}_{azimuth},48,64,{path}")
+                low, high = self.yaw_window
+                if spin_id in self.spin_unfetched or not low <= 5 * azimuth <= high:
+                    continue
+                key = f"spins/original/{path}"
+                if data is not None:
+                    (self.root / key).parent.mkdir(parents=True, exist_ok=True)
+                    (self.root / key).write_bytes(data)
+                manifest[key] = dict.fromkeys(MANIFEST_COLUMNS, "") | {
+                    "kind": "spin_frame", "key": key, "frame_index": str(azimuth),
+                    "listed_size": "" if data is None else str(len(data)), "status": "absent" if data is None else "ok",
+                }  # fmt: skip
+        (self.root / "spins" / "metadata").mkdir(parents=True, exist_ok=True)
+        text = ("\n".join(lines) + "\n").encode()
+        (self.root / "spins" / "metadata" / "spins.csv.gz").write_bytes(gzip.compress(text, mtime=0))

@@ -347,7 +347,7 @@ def test_wrong_type_rejected(tmp_path: Path, dotted: str, value: Any) -> None:
         ("dataset.min_image_side", 0),
         ("dataset.jpeg_quality", 101),
         ("dataset.reserved_groups.smoke", 0),
-        ("dataset.spin.max_queries", 0),
+        ("dataset.spin.max_queries", -1),
         ("run.max_failure_rate", -0.01),
         ("run.max_failure_rate", 1.01),
         ("run.variability.repeats", 0),
@@ -374,6 +374,7 @@ def test_out_of_range_rejected(tmp_path: Path, dotted: str, value: Any) -> None:
     ("dotted", "value"),
     [
         ("dataset.doc_byte_cap", 4),
+        ("dataset.spin.max_queries", 0),  # turns the spin set off (DESIGN.md §3.4)
         ("run.max_failure_rate", 0),
         ("run.max_failure_rate", 1),
         ("stats.alpha", 0.5),

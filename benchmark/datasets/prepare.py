@@ -1,19 +1,20 @@
 """``bench data prepare``: the shared gallery, its documents and its catalog images (DESIGN.md §3.2, §3.6, §3.7).
 
 Reads only ``data/raw/`` and writes only ``data/prepared/``. This module holds the steps for the
-gallery, its relevance groups and product documents, the MVR queries and the catalog images; the spin
-step is added to :func:`run_prepare` by its own task. Every output is sorted as DESIGN.md §3.7 says, so a
+gallery, its relevance groups and product documents, the MVR queries, the optional turntable (spin) queries
+and the catalog images. Every output is sorted as DESIGN.md §3.7 says, so a
 re-run on the same inputs with the same seed gives byte-identical files.
 """
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import imagehash
 import PIL
 from PIL import Image
 
@@ -27,8 +28,11 @@ from benchmark.datasets.abo import (
     MvrData,
     RenderRef,
     SmallImages,
+    SpinFrame,
     assign_groups,
     draw_reserved_groups,
+    fetched_spin_slice,
+    frames_in_yaw_window,
     image_is_valid,
     listing_mvr_groups,
     listing_renders,
@@ -37,6 +41,12 @@ from benchmark.datasets.abo import (
     read_image_index,
     read_listings,
     read_mvr,
+    read_spin_index,
+    spin_frame_order,
+    spin_ids_in_two_mvr_groups,
+    spin_product_order,
+    spin_walk,
+    spin_yaw_deg,
 )
 from benchmark.datasets.documents import (
     cap_text,
@@ -74,6 +84,8 @@ SOURCE_FILES = {
     "images.csv.gz": "images/metadata/images.csv.gz",
     "fetch_manifest.csv": "fetch_manifest.csv",
 }
+#: Read, and checksummed, only while the spin set is on (``dataset.spin.max_queries`` > 0, DESIGN.md §10.4).
+SPIN_SOURCE_FILES = {"spins.csv.gz": "spins/metadata/spins.csv.gz"}
 #: Reasons of ``exclusions.csv`` (DESIGN.md §3.7): products are tested in this order, one reason per listing.
 REASON_NO_ENGLISH_ITEM_NAME = "no_english_item_name"
 REASON_TWO_MVR_GROUPS = "two_mvr_groups"
@@ -82,10 +94,19 @@ REASON_INVALID = "invalid"
 REASON_ABSENT = "absent"
 #: Reason of a ``group`` row of ``exclusions.csv``: no listing of the group gave a usable render (DESIGN.md §3.3).
 REASON_NO_QUERY_LISTING = "no_query_listing"
+#: Reason of a ``spin_frame`` row for a frame the leakage check rejected (DESIGN.md §3.4): the label is ours, the
+#: design names none.
+REASON_PHASH_MATCH = "phash_match"
 #: Roles of a query (DESIGN.md §3.3, §3.7) and the galleries a product can belong to besides ``full`` (§3.2).
 ROLE_MEASURED, ROLE_WARMUP, ROLE_SMOKE = "measured", "warmup", "smoke"
 SMALL_MVR = "small-mvr"
+SMALL_SPIN = "small-spin"
 MVR_QUERY_SET = "mvr"
+SPIN_QUERY_SET = "spin"
+#: Spin frames are below ``data/raw/spins/original/`` (``SpinFrame.path`` is relative to it) and ``prepare_meta.json``
+#: records how their yaw was found (DESIGN.md §3.4, §10.4).
+SPIN_FRAME_ROOT = "spins/original"
+YAW_METHOD = "metadata"
 _SMALL_DIR = "catalog_small"
 _ORIGINAL_DIR = "catalog_512"
 
@@ -241,26 +262,33 @@ class MvrQueries:
     measured: int
 
 
-def _render_status(manifest: Mapping[str, Mapping[str, str]], raw_dir: Path, ref: RenderRef, min_side: int) -> str | None:
-    """``None`` when the render passes, else the reason of its ``exclusions.csv`` row (DESIGN.md §3.3).
+def _fetched_status(
+    manifest: Mapping[str, Mapping[str, str]], raw_dir: Path, key: str, dest: str, min_side: int, label: str
+) -> str | None:
+    """``None`` when the fetched object passes, else the reason of its ``exclusions.csv`` row (DESIGN.md §3.3, §3.4).
 
-    ``PrepareError`` when ``fetch_manifest.csv`` has no row for the render or lists it ``ok`` while the file is
-    missing: fetch has to run again.
+    ``key`` is the manifest key and ``dest`` the file below ``data/raw/``. ``PrepareError`` when
+    ``fetch_manifest.csv`` has no row for ``key`` or lists it ``ok`` while the file is missing: fetch has to run
+    again. ``label`` names the object in the message.
     """
-    row = manifest.get(ref.member_name)
+    row = manifest.get(key)
     if row is None:
-        raise PrepareError(
-            f"the render {ref.member_name} (group {ref.group_id}) is not in fetch_manifest.csv: run bench data fetch again"
-        )
+        raise PrepareError(f"{label} is not in fetch_manifest.csv: run bench data fetch again")
     status = row["status"]
     if status == "absent":
         return REASON_ABSENT
     if status != "ok":
-        raise PrepareError(f"fetch_manifest.csv: unknown status {status!r} for {ref.member_name}")
-    source = raw_dir / ref.dest
+        raise PrepareError(f"fetch_manifest.csv: unknown status {status!r} for {key}")
+    source = raw_dir / dest
     if not source.is_file():
-        raise PrepareError(f"fetch_manifest.csv lists {ref.dest} as ok but {source} is missing: run bench data fetch again")
+        raise PrepareError(f"fetch_manifest.csv lists {dest} as ok but {source} is missing: run bench data fetch again")
     return None if image_is_valid(source, min_side) else REASON_INVALID
+
+
+def _render_status(manifest: Mapping[str, Mapping[str, str]], raw_dir: Path, ref: RenderRef, min_side: int) -> str | None:
+    """:func:`_fetched_status` of a render (DESIGN.md §3.3)."""
+    label = f"the render {ref.member_name} (group {ref.group_id})"
+    return _fetched_status(manifest, raw_dir, ref.member_name, ref.dest, min_side, label)
 
 
 def _pick_queries(gallery: Gallery, raw_dir: Path, config: Config) -> tuple[dict[str, tuple[str, RenderRef]], set[Exclusion]]:
@@ -349,6 +377,143 @@ def build_mvr_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, confi
         usable=len(picked),
         reserved=len(warmup) + len(smoke),
         measured=len(picked) - len(warmup) - len(smoke),
+    )
+
+
+@dataclass(frozen=True)
+class SpinQuery:
+    """One row of ``queries_spin.csv`` (DESIGN.md §3.7); every spin query is ``measured``."""
+
+    query_id: str  # ``spin-<group_id>``
+    group_id: str
+    product_id: str
+    role: str
+    source_path: str  # the frame, below data/raw/
+    frame_index: int
+    yaw_deg: int
+    query_path: str
+    width: int
+    height: int
+    bytes: int
+    sha512: str
+
+
+@dataclass(frozen=True)
+class SpinQueries:
+    """The secondary query set and what it dropped (DESIGN.md §3.4)."""
+
+    queries: tuple[SpinQuery, ...]  # sorted by query_id
+    exclusions: tuple[Exclusion, ...]  # entity ``spin_frame`` and ``group``
+    fetched_slice_exhausted: bool  # the fetched slice ended before ``max_queries`` groups gave a query
+
+
+def _perceptual_hash(path: Path) -> Any:
+    """``imagehash.phash(img, hash_size=8, highfreq_factor=4)`` of an image file after the colour and orientation
+    normalisation of DESIGN.md §3.6 (EXIF transpose, alpha onto white, RGB), the one recipe of the leakage check."""
+    with Image.open(path) as image:
+        image.load()
+        return imagehash.phash(normalise_to_rgb(image), hash_size=8, highfreq_factor=4)
+
+
+class _LeakageCheck:
+    """The pHash leakage check of DESIGN.md §3.4: a frame leaks when its hash is within ``phash_max_distance``
+    (Hamming) of any catalog image of its product. Catalog hashes are computed once, from the ``small`` files."""
+
+    def __init__(self, gallery: Gallery, max_distance: int) -> None:
+        self._gallery = gallery
+        self._max_distance = max_distance
+        self._memo: dict[str, Any] = {}
+
+    def _catalog_hash(self, image_id: str) -> Any:
+        if image_id not in self._memo:
+            self._memo[image_id] = _perceptual_hash(self._gallery.images.file_of(image_id))
+        return self._memo[image_id]
+
+    def rejects(self, frame: Path, image_ids: Sequence[str]) -> bool:
+        frame_hash = _perceptual_hash(frame)
+        return any(frame_hash - self._catalog_hash(image_id) <= self._max_distance for image_id in image_ids)
+
+
+def build_spin_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, config: Config) -> SpinQueries:
+    """Walk the fetched slice of the seeded spin-group order and pick one query per group (DESIGN.md §3.4).
+
+    The walk is :func:`spin_walk` (validation-split groups skipped) cut to the slice fetch downloaded frames for
+    (:func:`fetched_spin_slice`); prepare reads no frame of a group outside it, and none once ``max_queries``
+    groups have a query. In a group, the spin products whose ``spin_id`` is not shared by listings of two MVR groups
+    are tried in :func:`spin_product_order`, each product's frames inside the yaw window in
+    :func:`spin_frame_order`; a frame is taken when it is valid and passes the leakage check. A rejected frame is
+    recorded as ``<product_id>:<frame_index>``; a group with no usable frame is dropped and recorded.
+
+    ``PrepareError`` when a frame it needs has no manifest row or its file is missing, or when a spin product's
+    ``spin_id`` is not in the spin metadata (fetch has to run again).
+    """
+    spin = config.dataset.spin
+    mvr = gallery.mvr
+    group_of = gallery.assignment.group_of
+    spin_listings = [listing for listing in gallery.listings.values() if listing.spin_id]
+    products_of: dict[str, list[str]] = {}
+    for listing in spin_listings:
+        products_of.setdefault(group_of[listing.product_id], []).append(listing.product_id)
+    blocked = spin_ids_in_two_mvr_groups(spin_listings, mvr.image_group)
+    fetched = fetched_spin_slice(spin_walk(config.seed, products_of, mvr.validation_groups), spin)
+    spin_index = read_spin_index(raw_dir / SPIN_SOURCE_FILES["spins.csv.gz"])
+    manifest = read_manifest(raw_dir / SOURCE_FILES["fetch_manifest.csv"])
+    leakage = _LeakageCheck(gallery, spin.phash_max_distance)
+    exclusions: set[Exclusion] = set()
+    picked: dict[str, tuple[str, SpinFrame]] = {}
+    for group in fetched:
+        if len(picked) == spin.max_queries:
+            break
+        eligible = [product for product in products_of[group] if gallery.listings[product].spin_id not in blocked]
+        found = None
+        for product_id in spin_product_order(config.seed, group, eligible):
+            listing = gallery.listings[product_id]
+            spin_id = str(listing.spin_id)
+            if spin_id not in spin_index:
+                raise PrepareError(f"{product_id} has spin_id {spin_id}, which spins.csv.gz does not list")
+            for frame in spin_frame_order(config.seed, product_id, frames_in_yaw_window(spin_index[spin_id], spin)):
+                dest = f"{SPIN_FRAME_ROOT}/{frame.path}"
+                label = f"the spin frame {dest} ({product_id}, frame {frame.frame_index})"
+                reason = _fetched_status(manifest, raw_dir, dest, dest, config.dataset.min_image_side, label)
+                if reason is None and leakage.rejects(raw_dir / dest, gallery.images.valid_ids(listing)):
+                    reason = REASON_PHASH_MATCH
+                if reason is None:
+                    found = (product_id, frame)
+                    break
+                exclusions.add(Exclusion("spin_frame", f"{product_id}:{frame.frame_index}", reason))
+            if found is not None:
+                break
+        if found is None:
+            exclusions.add(Exclusion("group", group, REASON_NO_QUERY_LISTING))
+        else:
+            picked[group] = found
+    exhausted = len(picked) < spin.max_queries
+    if exhausted:
+        logger.warning(
+            "spin set: the fetched slice of %d groups ended with %d of %d queries; raise dataset.spin.fetch_oversample "
+            "and run bench data fetch again for more (DESIGN.md §3.4)",
+            len(fetched), len(picked), spin.max_queries,
+        )  # fmt: skip
+    queries: list[SpinQuery] = []
+    for group, (product_id, frame) in sorted(picked.items()):
+        query_id = f"{SPIN_QUERY_SET}-{group}"
+        if Path(query_id).name != query_id:
+            raise PrepareError(f"group id {group!r} does not make a file name")
+        relative = f"queries/{SPIN_QUERY_SET}/{query_id}.jpg"
+        source = f"{SPIN_FRAME_ROOT}/{frame.path}"
+        data, (width, height) = _resized_jpeg(raw_dir / source, config.dataset.query_long_side, config.dataset.jpeg_quality)
+        _write_image(prepared_dir / relative, data)
+        queries.append(
+            SpinQuery(query_id, group, product_id, ROLE_MEASURED, source, frame.frame_index, spin_yaw_deg(frame), relative,
+                      width, height, len(data), hashlib.sha512(data).hexdigest())
+        )  # fmt: skip
+    _remove_unlisted(prepared_dir / "queries" / SPIN_QUERY_SET, {f"{query.query_id}.jpg" for query in queries})
+    logger.info("spin queries: %d of %d groups walked (slice of %d), %d rejected frames", len(queries), len(fetched), len(fetched),
+                sum(e.entity == "spin_frame" for e in exclusions))  # fmt: skip
+    return SpinQueries(
+        queries=tuple(queries),
+        exclusions=tuple(sorted(exclusions, key=lambda e: (e.entity, e.id, e.reason))),
+        fetched_slice_exhausted=exhausted,
     )
 
 
@@ -462,13 +627,14 @@ def prepare_catalog_images(gallery: Gallery, raw_dir: Path, prepared_dir: Path, 
     return CatalogImages(tuple(rows), re_encoded, len(set(wanted) - set(original)))
 
 
-def source_checksums(raw_dir: Path) -> dict[str, str]:
-    """SHA-256 of the raw files this step reads (``prepare_meta.json -> source_checksums``).
+def source_checksums(raw_dir: Path, *, spin: bool) -> dict[str, str]:
+    """SHA-256 of the raw files this step reads (``prepare_meta.json -> source_checksums``); the spin metadata
+    only when the spin set is on (``spin``).
 
     ``PrepareError`` naming the file when one is missing: ``bench data fetch`` has not finished.
     """
     checksums: dict[str, str] = {}
-    for name, relative in SOURCE_FILES.items():
+    for name, relative in {**SOURCE_FILES, **(SPIN_SOURCE_FILES if spin else {})}.items():
         path = raw_dir / relative
         if not path.is_file():
             raise PrepareError(f"{name} is missing ({path}): run bench data fetch first")
@@ -480,13 +646,25 @@ def source_checksums(raw_dir: Path) -> dict[str, str]:
     return checksums
 
 
-def _with_small_galleries(gallery: Gallery, queries: MvrQueries) -> Gallery:
-    """The gallery with ``small_galleries`` set: ``small-mvr`` holds every product of a group in
-    ``queries_mvr.csv``, warm-up and smoke groups included (DESIGN.md §3.2). ``small-spin`` is added by the
-    spin step, so only ``small-mvr`` is listed so far."""
-    query_groups = {query.group_id for query in queries.queries}
+def _with_small_galleries(gallery: Gallery, queries: MvrQueries, spin: SpinQueries | None) -> Gallery:
+    """The gallery with ``small_galleries`` set (DESIGN.md §3.2): ``small-mvr`` holds every product of a group in
+    ``queries_mvr.csv``, warm-up and smoke groups included; ``small-spin`` every product of a group in
+    ``queries_spin.csv`` plus those of the MVR warm-up groups. ``spin`` is ``None`` when the spin set is off,
+    and then no product lists ``small-spin``."""
+    mvr_groups = {query.group_id for query in queries.queries}
+    spin_groups = (
+        {query.group_id for query in spin.queries} | {query.group_id for query in queries.queries if query.role == ROLE_WARMUP}
+        if spin is not None
+        else set()
+    )
     products = tuple(
-        replace(product, small_galleries=(SMALL_MVR,) if product.group_id in query_groups else ()) for product in gallery.products
+        replace(
+            product,
+            small_galleries=tuple(
+                name for name, groups in ((SMALL_MVR, mvr_groups), (SMALL_SPIN, spin_groups)) if product.group_id in groups
+            ),
+        )
+        for product in gallery.products
     )
     return replace(gallery, products=products)
 
@@ -502,12 +680,14 @@ def run_prepare(config: Config) -> Mapping[str, Any]:
     catalog_config = config.defaults.catalog_images
     raw_dir = config.paths.data_dir / "raw"
     prepared_dir = config.paths.data_dir / "prepared"
-    checksums = source_checksums(raw_dir)
+    spin_on = config.dataset.spin.max_queries > 0
+    checksums = source_checksums(raw_dir, spin=spin_on)
     gallery = build_gallery(raw_dir, config)
     queries = build_mvr_queries(gallery, raw_dir, prepared_dir, config)
-    gallery = _with_small_galleries(gallery, queries)
+    spin = build_spin_queries(gallery, raw_dir, prepared_dir, config) if spin_on else None
+    gallery = _with_small_galleries(gallery, queries, spin)
     catalog = prepare_catalog_images(gallery, raw_dir, prepared_dir, config)
-    exclusions = sorted({*gallery.exclusions, *queries.exclusions}, key=lambda e: (e.entity, e.id, e.reason))
+    exclusions = sorted({*gallery.exclusions, *queries.exclusions, *(spin.exclusions if spin else ())}, key=lambda e: (e.entity, e.id, e.reason))
     excluded = {entity: sum(e.entity == entity for e in exclusions) for entity in EXCLUSION_ENTITIES}
     dataset = config.dataset
     assignment = gallery.assignment
@@ -552,6 +732,8 @@ def run_prepare(config: Config) -> Mapping[str, Any]:
         "max_doc_text_bytes": gallery.max_doc_text_bytes,
         "power_check": power_check,
     }
+    if spin is not None:
+        meta["spin"] = {"queries": len(spin.queries), "fetched_slice_exhausted": spin.fetched_slice_exhausted, "yaw_method": YAW_METHOD}
     write_products_jsonl(
         (
             {
@@ -566,6 +748,11 @@ def run_prepare(config: Config) -> Mapping[str, Any]:
     write_catalog_images_csv((vars(row) for row in catalog.rows), prepared_dir)
     write_groups_csv(({"group_id": p.group_id, "product_id": p.product_id} for p in gallery.products), prepared_dir)
     write_queries_csv((vars(query) | {"frame_index": None, "yaw_deg": None} for query in queries.queries), MVR_QUERY_SET, prepared_dir)
+    if spin is not None:
+        write_queries_csv((vars(query) | {"view_id": None, "env_map": None} for query in spin.queries), SPIN_QUERY_SET, prepared_dir)
+    else:  # the set is off: nothing of an earlier run with it on stays behind
+        (prepared_dir / f"queries_{SPIN_QUERY_SET}.csv").unlink(missing_ok=True)
+        _remove_unlisted(prepared_dir / "queries" / SPIN_QUERY_SET, set())
     write_exclusions_csv((vars(e) for e in exclusions), prepared_dir)
     write_prepare_meta(meta, prepared_dir)
     return meta
