@@ -182,6 +182,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 **Acceptance criteria.**
 - Connector tests with fake HTTP responses, no network: request bodies, usage parsing, realignment, missing index raises, wrong billed unit gives `invalid_response`, wrong vector length gives `invalid_response`.
 - A stubbed vector of norm 3 ranks like its unit-norm version.
+- Caching decorators chunk the misses at the connector's batch limit (v2.8.24): 5 misses with limit 2 give 3 inner calls with `batch_size` 2, 2 and 1, distinct `batch_id`s and per-chunk usage whose shares sum to the total; a failure on chunk 3 leaves chunks 1 and 2 stored. A null `batch_size_image` means a limit of 1, so one-image calls work (§9.6).
 
 ### M1.T7: VLM captioner connectors (TO-224)
 
