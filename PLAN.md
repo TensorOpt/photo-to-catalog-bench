@@ -378,6 +378,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - Standalone metadata wins over archive members with the same key.
 - Stop the remaining walk workers on the first failure; the resync-mismatch message names the progress files; `data_fetch` reports "config file not found" only for a missing config; explicit kind branching in `_listing_prefix`.
 - End-to-end test: `run_fetch` against the stub bucket, then `run_prepare` on its output; a prepare rerun in two subprocesses with different `PYTHONHASHSEED` gives a byte-identical `data/prepared/`.
+- Tests carried from the M2.T6 review: a stale `prepare_meta.json` is removed even when prepare fails on an early path (missing raw input, too few groups); "written last" checked by write order (spy on the atomic writer), not by mtime.
 
 **Acceptance criteria.** A zero-padded render name in `abo-mvr.csv` is found in the member index; an archive holding a different `images.csv.gz` does not replace the standalone file; a failing walk segment ends the fetch promptly with a `FetchError`; the end-to-end and two-process tests pass; suite, lint and type check pass.
 
