@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.27, ready for implementation after the section 2 checks
+Status: design v2.8.28, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.28
+
+- A call that fails still leaves a report: `last_report()` then holds the `CallMeta` of every API request that completed before the failure (their entries stay stored) and the failure itself (error code and the failed request's `CallRecord` from `ProviderError.record`); the exception still propagates. Spend from completed chunks of a failed call is therefore logged (5.5, 10.3, 10.4). `last_report()` stays on the concrete decorator classes, not in the protocols.
 
 ### Changes in v2.8.27
 
@@ -1340,7 +1344,7 @@ Extensions:
 - The house rerank cache stores one score per (query, document) pair, which assumes a pointwise reranker. Keep it (5.9); section 2 item 8 checks the assumption and defines the fallback. Under the fallback, `CachingRerankClient` must bypass `_serve_cached`'s partial-hit splitting and treat the whole request as one entry.
 - `_serve_cached` must not store failed or refused results (5.9).
 - **Connector reader.** Each connector (Cohere, VLM) has `read_call() -> CallMeta | None`, describing its most recent API request: the request's `CallRecord` (attempts, failed attempts, `ms`, `ms_incl_retries`, connection reuse, stale reconnects, raw usage, proxy `cache_status`), and `model_id_returned`. The decorators take this reader from the inner connector at construction and store the usage and `model_id_returned` in each entry (5.9); without a reader both are `null`. Because the reader describes only the most recent API request, a decorator sends the misses in chunks of at most the inner connector's batch limit, one inner call per chunk, and stores each chunk's `CallMeta` with that chunk's entries. The limits are protocol properties: `Embedder.text_batch_limit` and `ImageEmbedder.image_batch_limit` (the largest number of inputs one API request takes; 1 while `batch_size_image` is null); the decorators read them from the inner connector.
-- **Cache report.** After every public call, a decorator's `last_report()` returns a `CacheReport`: the namespace, the cache keys in input order, `n_items_total`, `n_items_cached`, `n_items_sent`, the `CallMeta` of every API request the call made (in order), and for every hit key the stored `model_id_returned`, `batch.batch_size` and `batch.usage`. The runner and the index build read latency only from the `CallRecord`s in it (5.3), fill `calls_{ts}.jsonl` and the build log from it (10.4), keep token cells filled on hits from the stored usage (5.2), and price pre-filled items from scratch (5.5).
+- **Cache report.** After every public call, a decorator's `last_report()` returns a `CacheReport`: the namespace, the cache keys in input order, `n_items_total`, `n_items_cached`, `n_items_sent`, the `CallMeta` of every API request the call made (in order), and for every hit key the stored `model_id_returned`, `batch.batch_size` and `batch.usage`. The runner and the index build read latency only from the `CallRecord`s in it (5.3), fill `calls_{ts}.jsonl` and the build log from it (10.4), keep token cells filled on hits from the stored usage (5.2), and price pre-filled items from scratch (5.5). A call that raises still sets its report: the `CallMeta` of every API request completed before the failure (their entries stay stored) and the failure (error code and the failed request's `CallRecord` from `ProviderError.record`), so spend on completed chunks is logged; the exception still propagates. Before the first call `last_report()` raises.
 - **One builder per connector.** A connector builds its request body and its cache-scope parameters from one function, so a parameter that changes the request always changes the key (5.9).
 
 **HTTP** (`HttpClient.post_json`, the house `_post_json` rebuilt as a class). Extend it to return a `CallRecord`: number of attempts, the list of failed attempts (`failed_attempts`, schema in 10.4), milliseconds of the successful attempt (timed around sending the request and reading the response only), milliseconds including retries and backoff, and the raw usage block. The house version returns only the parsed JSON and logs retries. Also:
