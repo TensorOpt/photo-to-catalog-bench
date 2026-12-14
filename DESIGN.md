@@ -1,8 +1,17 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.50, ready for implementation after the section 2 checks
+Status: design v2.8.51, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.51
+
+Shapes for v2.8.50, settled with the TO-244 review (10.4):
+- **`summary.json -> settings`:** `{"alpha": <stats.alpha>, "combined_alpha_bound": <alpha x number of families>, "families": <stats.families as configured: per family correction, metrics, contrasts>, "exploratory_contrasts": <stats.exploratory_contrasts>, "mde_warn_pp": <stats.power.mde_warn_pp>, "report": {"examples": <report.examples>, "top_product_types": <report.top_product_types>}, "families_at_run": null}`. Every family uses `stats.alpha` (there is no per-family alpha); `combined_alpha_bound` is the "at most 0.10" of 6.5. `families_at_run` holds the run snapshot's `stats.families` when they differ from the current ones, otherwise `null`.
+- **`summary.json -> flags.preregistration_changed`:** boolean, next to the existing flags.
+- **Token means:** `systems.<s>.token_means` for every system: the mean per completed query of each token or billed-unit column of `per_query_{ts}.csv` that the system's chain uses, keyed by column name (null where no completed query). This replaces the top-level `cost.token_means` of v2.8.50; the appendix shows A's and A+R's.
+- **Main section contrasts.** The main section describes the contrast x metric pairs of `settings.families`: on a confirmatory run from `contrasts.primary` and `contrasts.secondary` (with Holm verdicts), on any other run from the matching rows of `contrasts.exploratory` (effects and CIs, no verdicts). The report never hard-codes contrasts, metrics, alphas or thresholds.
+- 5.7: `session` on every record supports resume and the run diagnostics (`diagnostics.sessions`); the report does not compare latency between sessions.
 
 ### Changes in v2.8.50
 
@@ -843,7 +852,7 @@ Columns appear in this order: shared fields, caption pipeline, image pipeline, t
 - **Run directory.** `bench run` creates `runs/<run_id>/`, where `run_id` is the UTC start timestamp `YYYYMMDDTHHMMSSZ` (also used as `{ts}` in file names), and immediately writes `run_config_{ts}.json` with the house `write_run_config`: resolved config (secrets redacted; an open-weight `revision: null` stays null there), the resolved revisions and processor classes under a separate `resolved_models` key, prompt version, model IDs, embedding dimension, dataset file checksums, the `index_id` and directory of every index the run uses (main and variant, open-weight revisions resolved) with its `index_meta.json` hash, the query-set file hash, git commit, host, GPU (if used), library versions, seed, cache file path and cache mode, `rerank_billing_unit` (copied from `models.rerank.billing_unit`, 9.7; `CohereReranker` checks on each response, Pro and Fast alike, that `meta.billed_units` reports that unit and fails with `invalid_response` otherwise), `run_mode` (`measured`, `smoke`, `variability` or `replay`), `is_smoke` (true for a smoke run and for a replay of one), and `materialized: false` (schema in 10.4). This part never changes afterwards, except that a resume sets `materialized: false` when it starts (v2.8.47) and materialisation sets `materialized: true` (9.6 looks for smoke runs by these two fields).
 - **Progress log.** When a query has finished all pipelines and all calls, the runner appends one JSON line to `progress.jsonl` holding the full per-query record (5.2), its ranked lists with scores, its call records, and the L2-normalised query vectors it used (caption vector, query-image vector, and variant vectors, as base64 float32), then flushes and fsyncs. A query counts as done only once its line is written; a crash loses at most the query in flight. If the process dies mid-write, the last line may be incomplete: `--resume` and `--materialize` discard an unparseable **final** line with a warning (on resume, that query runs again), but fail at once if any earlier line is unparseable. **Warm-up queries are logged too:** each appends a line with `phase = warmup` that holds only its call records (`record`, `rankings` and `vectors` are null), so warm-up spend survives a crash, `--resume` and `--materialize`. Materialisation copies the calls of warm-up lines into `calls_{ts}.jsonl` and ignores those lines everywhere else; resume builds its skip set from non-warm-up lines only.
 - **Materialisation.** After the last query, the runner writes `per_query_{ts}.csv`, `result_{ts}.csv`, `calls_{ts}.jsonl` and `query_vectors_{ts}.npz` from `progress.jsonl` (each to a temporary name, then renamed), and adds the run diagnostics to `run_config_{ts}.json`: counts of queries, failures, refusals and retries, cache hits and misses per namespace, fresh and reused connections per host, sessions, start and end times. `n_queries` counts completed non-warm-up queries; `failures` and `refusals` count queries with a failure or a refusal in any main system; `retries` sums `attempts − 1` over non-warm-up API calls; warm-up calls are counted separately as `warmup_calls`. A replay writes its own diagnostics over its fill-in calls (`n_queries` equals the source's) and records its cache mode (`read_only`, or `read_write` with `--fill-missing-rerank`). Until then no CSV exists, so a crash never leaves a half-written CSV. `bench run --materialize <run_id>` repeats this step from an existing `progress.jsonl`.
-- **Resume.** `bench run --resume <run_id>` aborts unless the resolved config (resolved with the source run's query set, gallery and variants, as the typed config's snapshot, which holds secrets as their `${VAR}` names, as `run_config_{ts}.json` does), the `index_meta.json` hashes and the query-set file hash equal those in `run_config_{ts}.json`, and, once the open-weight models are loaded, unless their resolved revisions equal `resolved_models`. It skips query IDs already in `progress.jsonl` ((query, repeat) pairs for a variability run, 10.4), runs the latency warm-up again (measured runs only; a resumed smoke or variability run has none), and continues. Pipeline and search order are derived from `seed` and `query_id` (not from a query's position), so they do not change on resume. Each record carries `session`, so the report can check that latency did not shift between sessions.
+- **Resume.** `bench run --resume <run_id>` aborts unless the resolved config (resolved with the source run's query set, gallery and variants, as the typed config's snapshot, which holds secrets as their `${VAR}` names, as `run_config_{ts}.json` does), the `index_meta.json` hashes and the query-set file hash equal those in `run_config_{ts}.json`, and, once the open-weight models are loaded, unless their resolved revisions equal `resolved_models`. It skips query IDs already in `progress.jsonl` ((query, repeat) pairs for a variability run, 10.4), runs the latency warm-up again (measured runs only; a resumed smoke or variability run has none), and continues. Pipeline and search order are derived from `seed` and `query_id` (not from a query's position), so they do not change on resume. Each record carries `session`, which the run diagnostics summarise (`diagnostics.sessions`).
 - **Re-analysis.** `analyze` and `report` read only persisted files and never call a model.
 
 ### 5.8 Caption variability (optional)
@@ -1616,7 +1625,8 @@ Open-weight index builds log each GPU batch to `probe_log.jsonl` and `build_log.
                                          "n_completed": 0, "gpu_range": null},
                    "failures": 0, "refusals": 0, "retries": 0,
                    "latency_exclusions": {"retry": 0, "failure": 0, "refusal": 0, "cache_hit": 0},
-                   "refused_query_ids": []}},
+                   "refused_query_ids": [],
+                   "token_means": {"a_vlm_input_tokens": 0.0, "a_vlm_output_tokens": 0.0, "a_embed_tokens": 0.0}}},
  "actual_spend_usd": {"total": 0.0, "by_phase": {"warmup": 0.0, "measured": 0.0}, "gpu_seconds_total": 0.0},
  "manifest": {"...": "the manifest summary of 7.2, copied from run_config_{ts}.json"},
  "contrasts": {"primary": [], "secondary": [], "exploratory": []},
@@ -1648,7 +1658,13 @@ Open-weight index builds log each GPU batch to `probe_log.jsonl` and `build_log.
                  "top1_instability": {"value": 0.0, "ci_lo": 0.0, "ci_high": 0.0},
                  "hit1_instability": {}, "caption_text_instability": {},
                  "actual_spend_usd": 0.0},
- "flags": {"allow_high_failure_rate": false, "is_replay": false, "is_smoke": false, "confirmatory": true}}
+ "settings": {"alpha": 0.05, "combined_alpha_bound": 0.10,
+              "families": {"primary": {"correction": "holm", "metrics": ["hit@1"], "contrasts": [["B", "A"], ["C", "A"]]}, "secondary": {}},
+              "exploratory_contrasts": [["C", "B"]], "mde_warn_pp": 8,
+              "report": {"examples": {"b_over_a": 3, "a_over_b": 1, "c_over_a": 3, "a_over_c": 1}, "top_product_types": 10},
+              "families_at_run": null},
+ "flags": {"allow_high_failure_rate": false, "is_replay": false, "is_smoke": false, "confirmatory": true,
+           "preregistration_changed": false}}
 ```
 
 Empty objects and lists above stand for the same structure as their first sibling. Rules for the fields:
