@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.58, ready for implementation after the section 2 checks
+Status: design v2.8.59, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.59
+
+- `summary.json -> systems.<s>.failed_query_ids`: the sorted IDs of queries with a transport failure in the system's chain, next to `refused_query_ids`; the appendix lists both with their reason (v2.8.57). When `p95.approximate` is false, no mark is printed.
 
 ### Changes in v2.8.58
 
@@ -1679,7 +1683,7 @@ Open-weight index builds log each GPU batch to `probe_log.jsonl` and `build_log.
                                          "n_completed": 0, "gpu_range": null},
                    "failures": 0, "refusals": 0, "retries": 0,
                    "latency_exclusions": {"retry": 0, "failure": 0, "refusal": 0, "cache_hit": 0},
-                   "refused_query_ids": [],
+                   "refused_query_ids": [], "failed_query_ids": [],
                    "token_means": {"a_vlm_input_tokens": 0.0, "a_vlm_output_tokens": 0.0, "a_embed_tokens": 0.0}}},
  "actual_spend_usd": {"total": 0.0, "by_phase": {"warmup": 0.0, "measured": 0.0}, "gpu_seconds_total": 0.0},
  "manifest": {"...": "the manifest summary of 7.2, copied from run_config_{ts}.json"},
