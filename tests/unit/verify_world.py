@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -14,7 +13,7 @@ import numpy as np
 
 from benchmark.common.models import Product, sha512_hex
 from benchmark.io_csv import write_prepare_meta, write_products_jsonl, write_queries_csv
-from tests.fixture_files import FIXTURE_CONFIG
+from tests.fixture_files import dump_yaml, fixture_config_raw, set_path
 from tests.unit.test_cohere_connectors import FakeHttp
 
 DIM = 8
@@ -140,10 +139,10 @@ def make_fake_http(responder: Callable[[Mapping[str, Any]], dict[str, Any]]) -> 
 
 
 def write_config(root: Path) -> Path:
-    """The repository ``config.yaml`` with ``data_dir`` set to ``root`` (so ``root/prepared`` is read) and every
-    other directory below ``root``."""
-    text = FIXTURE_CONFIG.read_text()
-    values = {
+    """The test config (``tests/fixture_files.py``) with ``data_dir`` set to ``root`` (so ``root/prepared`` is
+    read) and every other directory below ``root``."""
+    raw = fixture_config_raw()
+    paths = {
         "data_dir": str(root),
         "index_dir": str(root / "indexes"),
         "runs_dir": str(root / "runs"),
@@ -151,11 +150,10 @@ def write_config(root: Path) -> Path:
         "logs_dir": str(root / "logs"),
         "verify_dir": str(root / "verify"),
     }
-    for key, value in values.items():
-        text, count = re.subn(rf"^(  {key}: )\S+", lambda m, v=value: m.group(1) + v, text, count=1, flags=re.MULTILINE)
-        assert count == 1, key
+    for key, value in paths.items():
+        set_path(raw, f"paths.{key}", value)
     path = root / "config.yaml"
-    path.write_text(text)
+    path.write_text(dump_yaml(raw))
     return path
 
 

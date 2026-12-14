@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,7 +23,7 @@ from benchmark.io_csv import (
     write_products_jsonl,
 )
 from benchmark.providers.inference import ProviderError
-from tests.fixture_files import FIXTURE_CONFIG
+from tests.fixture_files import dump_yaml, fixture_config_raw, set_path
 from tests.unit.test_cache import (
     StubEmbedder,
     StubImageEmbedder,
@@ -122,26 +121,26 @@ def build_prepared(
 def write_index_config(
     root: Path, *, dimension: int | None = DIM, batch_image: int | None = BATCH, rate_limit: float | None = None
 ) -> Path:
-    """The repository ``config.yaml`` with every directory below ``root`` and the settings an index build needs."""
-    text = FIXTURE_CONFIG.read_text()
-    values = {
-        "data_dir": str(root),
-        "index_dir": str(root / "indexes"),
-        "runs_dir": str(root / "runs"),
-        "cache_file": str(root / "cache" / "cache.sqlite"),
-        "logs_dir": str(root / "logs"),
-        "verify_dir": str(root / "verify"),
-        "doc_template": str(ROOT / "config" / "doc_template.txt"),
-        "output_dimension": "null" if dimension is None else str(dimension),
-        "batch_size_text": str(BATCH),
-        "batch_size_image": "null" if batch_image is None else str(batch_image),
-        "index_rate_limit_rps": "null" if rate_limit is None else str(rate_limit),
+    """The test config (``tests/fixture_files.py``) with every directory below ``root`` and the settings an index
+    build needs."""
+    raw = fixture_config_raw()
+    values: dict[str, Any] = {
+        "paths.data_dir": str(root),
+        "paths.index_dir": str(root / "indexes"),
+        "paths.runs_dir": str(root / "runs"),
+        "paths.cache_file": str(root / "cache" / "cache.sqlite"),
+        "paths.logs_dir": str(root / "logs"),
+        "paths.verify_dir": str(root / "verify"),
+        "dataset.doc_template": str(ROOT / "config" / "doc_template.txt"),
+        "models.embed.output_dimension": dimension,
+        "models.embed.batch_size_text": BATCH,
+        "models.embed.batch_size_image": batch_image,
+        "http.index_rate_limit_rps": rate_limit,
     }
-    for key, value in values.items():
-        text, count = re.subn(rf"^(\s+{key}: )[^\s#]+", lambda m, v=value: m.group(1) + v, text, count=1, flags=re.MULTILINE)
-        assert count == 1, key
+    for dotted, value in values.items():
+        set_path(raw, dotted, value)
     path = root / "config.yaml"
-    path.write_text(text)
+    path.write_text(dump_yaml(raw))
     return path
 
 

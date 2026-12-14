@@ -4,8 +4,9 @@ The render archive walk makes one 512-byte ``Range`` read per tar header, so its
 worker threads times the round trips per second of one connection, until the network or the bucket
 stops scaling. The probe measures that: for each worker count it runs that many threads, each with its
 own persistent connection and no retries, reading 512-byte blocks of the render archive for a fixed time,
-and counts the reads that succeeded and failed. The highest count without a failure whose rate is still
-the best is the value to configure.
+and counts the reads that succeeded before the deadline and the reads that failed. The rate of a level is
+its counted reads over the fixed duration, so a read still in flight at the deadline does not bias it. The highest
+count without a failure whose rate is still the best is the value to configure.
 
 The probe reads from the public bucket and writes nothing under ``data/``.
 """
@@ -19,10 +20,15 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from benchmark.common.determinism import derive_rng
 from benchmark.common.logging_setup import get_logger
 from benchmark.config import Config
-from benchmark.datasets.fetch import FetchError, list_objects, object_url
+from benchmark.datasets.fetch import (
+    FetchError,
+    archive_reader,
+    default_client_factory,
+    list_objects,
+    object_url,
+)
 from benchmark.datasets.layout import RENDER_ARCHIVE_KEY
 from benchmark.datasets.tar_index import BLOCK, ReadRange, segment_bounds
 from benchmark.providers.inference import HttpClient, ProviderError
@@ -41,17 +47,21 @@ PAUSE_S = 5.0
 
 @dataclass(frozen=True)
 class LevelResult:
-    """What one worker count achieved: successful and failed reads over ``seconds``."""
+    """What one worker count achieved: reads that succeeded within the ``window_s`` of the level, and reads that failed.
+
+    ``elapsed_s`` is the real time from the start to the last thread's end, which is longer than the window by the
+    reads still in flight at the deadline; it is not part of the rate."""
 
     workers: int
     ok: int
     failed: int
-    seconds: float
+    window_s: float
+    elapsed_s: float
 
     @property
     def rate(self) -> float:
-        """Successful reads per second."""
-        return self.ok / self.seconds if self.seconds > 0 else 0.0
+        """Reads that succeeded before the deadline, per second of the window."""
+        return self.ok / self.window_s if self.window_s > 0 else 0.0
 
 
 def probe_offset(archive_size: int, workers: int, worker: int, read_number: int) -> int:
@@ -70,14 +80,18 @@ def probe_level(
     workers: int,
     duration_s: float,
     *,
-    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> LevelResult:
     """Run ``workers`` threads for ``duration_s`` seconds, each reading blocks through its own reader.
 
     Every thread makes one read first (it opens the connection, and is not counted), then all start
-    together. A read that raises :class:`ProviderError` counts as failed, and so does a thread whose
-    first read failed (it makes no further reads). Any other exception of a reader stops the level and is
-    raised here."""
+    together. A successful read counts only when it finishes before the deadline (a read in flight at the
+    deadline is not counted, so one slow read does not under-rate the level); a read that raises
+    :class:`ProviderError` counts as failed whenever it ends, and so does a thread whose first read failed
+    (it makes no further reads). Any other exception of a reader stops the level and is raised here, and so
+    does an exception of the calling thread (an interrupt): every thread is released first. ``sleep`` is the
+    calling thread's wait for the threads to connect."""
+    clock = time.monotonic
     counts_lock = threading.Lock()
     totals = {"ok": 0, "failed": 0}
     connected = threading.Barrier(workers + 1)
@@ -105,7 +119,8 @@ def probe_level(
                 logger.debug("worker %d read at %d failed: %s", worker, first, exc)
                 failed += 1
             else:
-                ok += 1
+                if clock() <= deadline[0]:
+                    ok += 1
         with counts_lock:
             totals["ok"] += ok
             totals["failed"] += failed
@@ -125,20 +140,27 @@ def probe_level(
                 deadline[0] = 0.0
                 connected.abort()
 
+    started = clock()
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fetch-probe") as pool:
         futures = [pool.submit(guarded, worker) for worker in range(workers)]
-        # The barrier releases once every thread has made its first read; the deadline is set just before.
-        while connected.n_waiting < workers and not connected.broken:
-            time.sleep(0.01)
-        started = clock()
-        deadline[0] = 0.0 if connected.broken else started + duration_s
         try:
-            connected.wait()
-        except threading.BrokenBarrierError:
-            logger.debug("the probe of %d workers was stopped by a worker's error", workers)
+            # The barrier releases once every thread has made its first read; the deadline is set just before.
+            while connected.n_waiting < workers and not connected.broken:
+                sleep(0.01)
+            started = clock()
+            deadline[0] = 0.0 if connected.broken else started + duration_s
+            try:
+                connected.wait()
+            except threading.BrokenBarrierError:
+                logger.debug("the probe of %d workers was stopped by a worker's error", workers)
+        except BaseException:
+            # An interrupt of this thread: the pool's exit joins threads that would wait for the barrier for ever.
+            deadline[0] = 0.0
+            connected.abort()
+            raise
     for future in futures:
         future.result()
-    return LevelResult(workers=workers, ok=totals["ok"], failed=totals["failed"], seconds=clock() - started)
+    return LevelResult(workers, totals["ok"], totals["failed"], window_s=duration_s, elapsed_s=clock() - started)
 
 
 def best_level(results: Sequence[LevelResult]) -> LevelResult | None:
@@ -156,15 +178,18 @@ def run_probe(
     duration_s: float = DEFAULT_DURATION_S,
     *,
     pause_s: float = PAUSE_S,
+    client_factory: Callable[[int], HttpClient] | None = None,
 ) -> list[LevelResult]:
     """Probe each worker count against the render archive of ``config.dataset.s3_base_url`` and log one
-    line per level and the recommendation. Raises :class:`FetchError` when the archive cannot be listed."""
-    base_url = config.dataset.s3_base_url
-    http = dataclasses.replace(config.http, max_retries=0)  # a retry would hide the failure being counted
-    url = object_url(base_url, RENDER_ARCHIVE_KEY)
+    line per level and the recommendation. Raises :class:`FetchError` when the archive cannot be listed.
 
-    def new_client(number: int) -> HttpClient:
-        return HttpClient(http, rng=derive_rng(config.seed, "http_backoff", "fetch", str(number)))
+    ``client_factory`` is for tests; the default makes the fetch's clients without retries (a retry would hide
+    the failure being counted)."""
+    base_url = config.dataset.s3_base_url
+    new_client = client_factory or default_client_factory(
+        dataclasses.replace(config, http=dataclasses.replace(config.http, max_retries=0))
+    )
+    url = object_url(base_url, RENDER_ARCHIVE_KEY)
 
     lister = new_client(0)
     try:
@@ -188,11 +213,7 @@ def run_probe(
             client = new_client(number)
             with clients_lock:
                 clients.append(client)
-
-            def read_range(first: int, last: int) -> bytes:
-                return client.get_bytes(url, timeout_s=PROBE_TIMEOUT_S, byte_range=(first, last), provider="render-archive")
-
-            return read_range
+            return archive_reader(client, url, timeout_s=PROBE_TIMEOUT_S)
 
         try:
             result = probe_level(make_reader, archive_size, workers, duration_s)
@@ -201,8 +222,9 @@ def run_probe(
                 client.close()
         results.append(result)
         logger.info(
-            "fetch_workers %5d: %7.0f reads/s (%.2f per worker), %d ok, %d failed in %.1f s",
-            result.workers, result.rate, result.rate / result.workers, result.ok, result.failed, result.seconds,
+            "fetch_workers %5d: %7.0f reads/s (%.2f per worker), %d ok, %d failed in a %.1f s window (%.1f s elapsed)",
+            result.workers, result.rate, result.rate / result.workers, result.ok, result.failed, result.window_s,
+            result.elapsed_s,
         )  # fmt: skip
     best = best_level(results)
     if best is None:

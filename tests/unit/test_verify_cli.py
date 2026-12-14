@@ -114,7 +114,7 @@ def test_the_cost_is_printed_only_when_prices_are_set(world: World, capsys: pyte
 
 
 def test_prices_with_null_entries_print_no_cost(world: World, capsys: pytest.CaptureFixture[str]) -> None:
-    world.prices = FIXTURE_PRICES  # rerank prices are null in the repository file
+    world.prices = FIXTURE_PRICES  # the test prices (tests/fixture_files.py): the rerank prices are null
     world.serve(verify_rerank_pointwise, fake_rerank_server())
     assert verify_rerank_pointwise.main(world.args()) == 0
     assert "cost" not in capsys.readouterr().out.lower()

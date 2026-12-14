@@ -148,8 +148,8 @@ def test_calls_keys(tmp_path: Path) -> None:
 
 def test_run_config_is_json_with_sorted_keys(tmp_path: Path) -> None:
     from benchmark.config import load_config
+    from tests.fixture_files import FIXTURE_CONFIG
 
-    repo_root = Path(__file__).resolve().parents[2]
-    path = io_csv.write_run_config(load_config(repo_root / "config.yaml"), TS, tmp_path)
+    path = io_csv.write_run_config(load_config(FIXTURE_CONFIG), TS, tmp_path)
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert list(payload) == sorted(payload)

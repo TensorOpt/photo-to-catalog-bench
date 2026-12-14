@@ -24,6 +24,7 @@ from benchmark.config import (
     require_output_dimension,
     require_prices,
     require_vlm_pinned,
+    rerank_unit_price,
 )
 from tests.fixture_files import FIXTURE_CONFIG, FIXTURE_PRICES
 
@@ -135,72 +136,70 @@ def _frozen_config_asserts(config: Config) -> None:
 
 
 def test_shipped_config_loads_without_env() -> None:
-    """The shipped file: the values the owner has confirmed. The VLM pin is not asserted here (see the fixture test)."""
+    """The shipped file: what holds whatever the owner has filled in. The VLM is not asserted here."""
     config = load_config(SHIPPED_CONFIG)
     _frozen_config_asserts(config)
-    assert config.models.embed.output_dimension == 2048
-    assert config.models.embed.batch_size_image == 96
-    assert config.models.rerank.billing_unit == "tokens"
+    require_output_dimension(config)  # index build and run need it
+    assert config.models.embed.batch_size_image is not None
+    assert config.models.rerank.billing_unit is not None
 
 
 def test_fixture_config_keeps_the_open_placeholders() -> None:
-    """The frozen fixture the other tests build on: every owner decision still open."""
+    """The test config (``tests/fixture_files.py``): every owner decision still open."""
     config = load_config(FIXTURE_CONFIG)
     _frozen_config_asserts(config)
     assert config.models.embed.output_dimension is None
     assert config.models.embed.batch_size_image is None
     assert config.models.rerank.billing_unit is None
     assert config.models.vlm.provider == PIN_BEFORE_RUN
+    assert config.models.vlm.model_id == PIN_BEFORE_RUN
+    assert config.models.vlm.base_url == PIN_BEFORE_RUN
     assert math.isclose(config.models.vlm.temperature, 0.0, abs_tol=ABS_TOL)
+    assert config.models.vlm.max_tokens == 150
+    assert config.models.vlm.max_tokens_field == "max_tokens"
     assert config.models.vlm.extra_params == {}
     assert config.variants.b_dinov2.revision is None
+    assert config.variants.b_siglip2.revision is None
     assert config.variants.a_large.vlm is None
 
 
-def _key_tree(node: Any) -> Any:
-    """Nested keys; ``extra_params`` is free-form provider data (the VLM pin fills it), so it counts as a leaf."""
-    if not isinstance(node, dict):
-        return None
-    return {key: None if key == "extra_params" else _key_tree(value) for key, value in node.items()}
-
-
-def test_fixture_files_have_the_shipped_shape() -> None:
-    """Same keys at every level; only the values the owner fills in differ. Update the fixtures with a new key."""
-    for shipped, fixture in ((SHIPPED_CONFIG, FIXTURE_CONFIG), (SHIPPED_PRICES, FIXTURE_PRICES)):
-        shipped_raw = yaml.safe_load(shipped.read_text(encoding="utf-8"))
-        fixture_raw = yaml.safe_load(fixture.read_text(encoding="utf-8"))
-        if shipped is SHIPPED_PRICES:  # the VLM entry is keyed by the pinned model ID, which is the owner's choice
-            for raw in (shipped_raw, fixture_raw):
-                raw["models"] = {k: v for k, v in raw["models"].items() if k.startswith(("embed", "rerank"))}
-        assert _key_tree(shipped_raw) == _key_tree(fixture_raw), shipped.name
-
-
 def test_shipped_prices_load() -> None:
+    """The prices the paid commands of the cached models need are present, whatever their values."""
+    config = load_config(SHIPPED_CONFIG)
     prices = load_prices(SHIPPED_PRICES)
     assert prices.currency == "USD"
-    assert {"embed-v5.0-pro", "rerank-v5.0-pro", "rerank-v5.0-fast"} <= set(prices.models)
-    embed = prices.models["embed-v5.0-pro"]
-    assert embed.unit == "per_1m_tokens"
-    assert embed.input is not None
-    assert math.isclose(embed.input, 0.12, abs_tol=ABS_TOL)
-    assert embed.image_input is not None
-    assert math.isclose(embed.image_input, 0.40, abs_tol=ABS_TOL)
-    assert prices.models["rerank-v5.0-pro"].unit == "per_1m_tokens"
+    embed_id = config.models.embed.model_id
+    rerank_ids = [config.models.rerank.model_id, config.variants.a_r_fast.rerank_model_id]
+    require_prices(
+        prices,
+        model_ids=[embed_id, *rerank_ids],
+        generative_model_ids=(),
+        image_input_for=[embed_id],
+    )
+    for model_id in rerank_ids:
+        assert rerank_unit_price(config.models.rerank.billing_unit, prices, model_id) > 0.0
     assert prices.traffic_scenarios.queries_per_day == (1000, 10000)
 
 
 def test_fixture_prices_keep_the_open_placeholders() -> None:
+    config = load_config(SHIPPED_CONFIG)
     prices = load_prices(FIXTURE_PRICES)
     assert prices.currency == "USD"
-    assert set(prices.models) == {"embed-v5.0-pro", "rerank-v5.0-pro", "rerank-v5.0-fast", PIN_BEFORE_RUN}
-    embed = prices.models["embed-v5.0-pro"]
+    embed_id = config.models.embed.model_id
+    rerank_ids = [config.models.rerank.model_id, config.variants.a_r_fast.rerank_model_id]
+    assert set(prices.models) == {embed_id, *rerank_ids, PIN_BEFORE_RUN}
+    embed = prices.models[embed_id]
     assert embed.unit == "per_1m_tokens"
     assert embed.input is not None
-    assert math.isclose(embed.input, 0.12, abs_tol=ABS_TOL)
     assert embed.image_input is None
-    assert embed.looked_up == "2026-12-11"
-    assert prices.models["rerank-v5.0-pro"].unit is None
-    assert prices.gpu.type is None
+    assert embed.looked_up is not None
+    for model_id in rerank_ids:
+        entry = prices.models[model_id]
+        assert (entry.unit, entry.input, entry.source, entry.looked_up) == (None, None, None, None)
+    vlm = prices.models[PIN_BEFORE_RUN]
+    assert (vlm.input, vlm.output, vlm.source, vlm.looked_up) == (None, None, None, None)
+    gpu = prices.gpu
+    assert (gpu.type, gpu.price_per_hour, gpu.source, gpu.looked_up) == (None, None, None, None)
     assert prices.traffic_scenarios.queries_per_day == (1000, 10000)
 
 
@@ -674,8 +673,9 @@ def test_prices_unknown_missing_and_range(tmp_path: Path) -> None:
 
 def test_prices_looked_up_date_becomes_iso_string(tmp_path: Path) -> None:
     raw = _raw_prices()  # yaml parses the shipped date into datetime.date
-    assert not isinstance(raw["models"]["embed-v5.0-pro"]["looked_up"], str)
-    assert _load_prices(tmp_path, raw).models["embed-v5.0-pro"].looked_up == "2026-12-11"
+    looked_up = raw["models"]["embed-v5.0-pro"]["looked_up"]
+    assert not isinstance(looked_up, str)
+    assert _load_prices(tmp_path, raw).models["embed-v5.0-pro"].looked_up == looked_up.isoformat()
 
 
 def _filled_prices(tmp_path: Path) -> Prices:

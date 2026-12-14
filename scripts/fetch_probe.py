@@ -9,6 +9,7 @@ level); it writes nothing under ``data/``. Run it while no fetch is running, or 
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 
 from benchmark.common.logging_setup import get_logger, setup_logging
@@ -29,8 +30,8 @@ def _positive_int(text: str) -> int:
 
 def _positive_float(text: str) -> float:
     value = float(text)
-    if not value > 0:
-        raise argparse.ArgumentTypeError(f"must be greater than 0, got {value}")
+    if not (value > 0 and math.isfinite(value)):
+        raise argparse.ArgumentTypeError(f"must be a finite number greater than 0, got {value}")
     return value
 
 

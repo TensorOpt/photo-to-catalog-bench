@@ -66,7 +66,7 @@ def pid(i: int) -> str:
 
 
 def config_families() -> dict[str, Any]:
-    """``stats.families`` of the repository ``config.yaml`` as plain JSON data."""
+    """``stats.families`` of the test config (``tests/fixture_files.py``) as plain JSON data."""
     return json.loads(json.dumps(dataclasses.asdict(load_config(FIXTURE_CONFIG).stats.families)))
 
 

@@ -9,11 +9,12 @@ from __future__ import annotations
 import csv
 import dataclasses
 import json
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from benchmark.common.cache import (
     CacheMode,
@@ -38,6 +39,7 @@ from benchmark.runner import (
     plan_resume,
     plan_run,
 )
+from tests.fixture_files import dump_yaml, set_path
 from tests.unit.index_world import (
     ROOT,
     FakeClock,
@@ -163,19 +165,18 @@ def write_queries(
 def pinned_config(
     root: Path, *, large: bool = True, billing_unit: str = "tokens", pin_vlm: bool = True, warmup: int = 20, smoke: int = 20
 ) -> Config:
-    """The repository config on ``root``, with a pinned VLM, a billing unit, a dimension and (optionally) ``a-large``."""
+    """The test config on ``root``, with a pinned VLM, a billing unit, a dimension and (optionally) ``a-large``."""
     path = write_index_config(root)
-    text = path.read_text()
+    raw = yaml.safe_load(path.read_text())
     if pin_vlm:
         for key, value in (("provider", "openai"), ("model_id", "vlm-stub"), ("base_url", "https://vlm.example.test")):
-            text, count = re.subn(rf"^(    {key}: )PIN_BEFORE_RUN", rf"\g<1>{value}", text, count=1, flags=re.MULTILINE)
-            assert count == 1, key
-    text = text.replace("prompt_file: prompts/caption_v1.txt", f"prompt_file: {ROOT / 'prompts' / 'caption_v1.txt'}")
-    text = text.replace("reserved_groups: {warmup: 20, smoke: 20}", f"reserved_groups: {{warmup: {warmup}, smoke: {smoke}}}")
-    text = text.replace("billing_unit: null", f"billing_unit: {billing_unit}")
+            set_path(raw, f"models.vlm.{key}", value)
+    set_path(raw, "models.vlm.prompt_file", str(ROOT / "prompts" / "caption_v1.txt"))
+    set_path(raw, "dataset.reserved_groups", {"warmup": warmup, "smoke": smoke})
+    set_path(raw, "models.rerank.billing_unit", billing_unit)
     if large:
-        text = text.replace("a-large:   {model_id: null}", f"a-large:   {{model_id: {LARGE_MODEL}}}")
-    path.write_text(text)
+        set_path(raw, "variants.a-large", {"model_id": LARGE_MODEL})
+    path.write_text(dump_yaml(raw))
     return load_config(path)
 
 

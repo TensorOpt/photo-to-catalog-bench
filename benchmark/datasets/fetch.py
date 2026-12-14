@@ -320,11 +320,22 @@ def _listing_prefix(obj: SelectedObject) -> str:
     raise ValueError(f"no bucket listing holds the size of a {obj.kind!r} object ({obj.key})")
 
 
-def _default_factory(config: Config) -> Callable[[int], HttpClient]:
+def default_client_factory(config: Config) -> Callable[[int], HttpClient]:
+    """The factory of the fetch's clients: client ``number`` has its own persistent connection and seeded backoff."""
+
     def make(number: int) -> HttpClient:
         return HttpClient(config.http, rng=derive_rng(config.seed, "http_backoff", "fetch", str(number)))
 
     return make
+
+
+def archive_reader(client: HttpClient, url: str, *, timeout_s: float = FETCH_TIMEOUT_S) -> ReadRange:
+    """A ``ReadRange`` of the render archive at ``url`` over ``client``: inclusive byte ranges, one request each."""
+
+    def read_range(first: int, last: int) -> bytes:
+        return client.get_bytes(url, timeout_s=timeout_s, byte_range=(first, last), provider="render-archive")
+
+    return read_range
 
 
 # --- the command -----------------------------------------------------------------------------
@@ -352,7 +363,7 @@ def run_fetch(
     raw = raw_path(config.paths.data_dir)
     listings_dir = raw / LISTINGS_CACHE_DIR
     base_url, workers = config.dataset.s3_base_url, config.http.fetch_workers
-    clients = _Clients(client_factory or _default_factory(config), workers)
+    clients = _Clients(client_factory or default_client_factory(config), workers)
     try:
         _fetch_metadata(config, clients, raw, listings_dir)
         try:
@@ -441,12 +452,7 @@ def _render_members(
     url = object_url(base_url, RENDER_ARCHIVE_KEY)
 
     def make_reader() -> ReadRange:
-        client = clients.get()
-
-        def read_range(first: int, last: int) -> bytes:
-            return client.get_bytes(url, timeout_s=FETCH_TIMEOUT_S, byte_range=(first, last), provider="render-archive")
-
-        return read_range
+        return archive_reader(clients.get(), url)
 
     index_path = listings_dir / MEMBER_INDEX_NAME
     try:
