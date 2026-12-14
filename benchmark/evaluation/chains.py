@@ -21,7 +21,6 @@ EXCLUSION_REASONS = (REASON_FAILURE, REASON_REFUSAL, REASON_CACHE_HIT, REASON_RE
 
 #: The system a variant modifies (DESIGN.md §6.5): its automatic contrast is (variant, base).
 VARIANT_BASE: Mapping[str, str] = {"a-large": "A", "a+r-fast": "A+R", "b-dinov2": "B", "b-siglip2": "B"}
-OPEN_WEIGHT = ("b-dinov2", "b-siglip2")
 
 
 @dataclass(frozen=True)

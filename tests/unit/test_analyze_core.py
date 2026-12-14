@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from benchmark.common.determinism import derive_rng
 from benchmark.config import ConfigError, ReportExamples
 from benchmark.evaluation.analysis import (
     AnalysisError,
@@ -21,6 +22,7 @@ from benchmark.evaluation.stats import DegenerateFamilyMemberError
 from tests.unit.analyze_world import (
     analyze,
     build_run,
+    call,
     prepared,
     qid,
     settings_and_prices,
@@ -386,7 +388,7 @@ def test_product_type_breakdown_takes_the_top_types_by_count_then_name(tmp_path:
     breakdown = out.summary["by_product_type"]
     assert [(b["product_type"], b["n"]) for b in breakdown] == [("chair", 10), ("table", 10), ("desk", 5), ("lamp", 5)]
     assert set(breakdown[0]["hit@1"]) == {"A", "B", "C"}
-    assert breakdown[0]["hit@1"]["A"]["value"] is not None  # a mean with a CI, no p-value anywhere
+    assert breakdown[0]["hit@1"]["A"]["mean"] is not None  # a mean with a CI, no p-value anywhere
 
 
 def test_examples_follow_the_bucket_rule(tmp_path: Path) -> None:
@@ -405,9 +407,10 @@ def test_examples_follow_the_bucket_rule(tmp_path: Path) -> None:
         assert example["group_size"] == 1
         assert example["correct_image_path"].endswith("catalog_small/img" + str(int(example["query_id"][4:], 16)) + "a.jpg")
         assert example["query_image_path"].endswith(example["query_id"] + ".jpg")
-        wrong = example["bucket"].endswith("_over_a") or example["bucket"] == "a_over_b" and False
-        if example["bucket"].endswith("_over_a"):
-            assert by_query[example["query_id"]]["hit@1"] == 0 and wrong
+        if example["bucket"].endswith("_over_a"):  # B (or C) right and A wrong
+            assert by_query[example["query_id"]]["hit@1"] == 0
+        else:  # A right and the other system wrong
+            assert by_query[example["query_id"]]["hit@1"] == 1
 
 
 def test_examples_are_deterministic_and_skip_transport_failures_but_keep_refusals(tmp_path: Path) -> None:
@@ -427,7 +430,7 @@ def test_examples_are_deterministic_and_skip_transport_failures_but_keep_refusal
     # with room for every member, the refused query 3 (B right, A wrong) is shown with an empty A list
     settings, prices, _ = settings_and_prices(tmp_path)
     big = dataclasses.replace(settings, examples=ReportExamples(100, 100, 100, 100))
-    out = analyze_run(run, prepared(N), {}, prices, big, Flags(True, False), variability=None, analyzed_at="x")
+    out = analyze_run(run, prepared(N), {}, prices, big, Flags(True, False), variability=None)
     (refused,) = [e for e in out.summary["examples"] if e["query_id"] == qid(3)]
     assert refused["a_refused"] is True and refused["top3"]["A"] == [] and len(refused["top3"]["B"]) == 3
     ids = [e["query_id"] for e in out.summary["examples"]]
@@ -462,7 +465,7 @@ def test_documents_are_strict_json_and_have_the_designed_keys(tmp_path: Path) ->
         "variability", "flags",
     }  # fmt: skip
     assert set(out.analysis) == {
-        "run_id", "analyzed_at", "confirmatory", "flags", "stats_settings", "families", "common_subsets", "degenerate_rows",
+        "run_id", "confirmatory", "flags", "stats_settings", "families", "common_subsets", "degenerate_rows",
         "cost_tables", "observed_discordance", "caption_variability",
     }  # fmt: skip
     assert out.summary["variability"] is None and out.analysis["caption_variability"] is None
@@ -476,8 +479,11 @@ def test_documents_are_strict_json_and_have_the_designed_keys(tmp_path: Path) ->
     assert set(a["latency_ms"]["stages"]) == {"caption", "embed", "search"}
     assert set(out.summary["systems"]["A+R"]["latency_ms"]["stages"]) == {"caption", "embed", "search", "rerank"}
     assert set(out.summary["systems"]["B"]["latency_ms"]["stages"]) == {"embed", "search"}
+    for metric in ("hit@1", "hit@5", "mrr@100", "hit@100"):  # accuracy blocks say "mean", latency blocks "value"
+        assert set(a[metric]) == {"mean", "ci_lo", "ci_high"}
+    assert set(a["latency_ms"]["median"]) == {"value", "ci_lo", "ci_high"}
+    assert set(a["latency_ms"]["p95"]) == {"value", "ci_lo", "ci_high", "approximate"}
     assert a["latency_ms"]["ecdf_ms"] == sorted(a["latency_ms"]["ecdf_ms"])
-    assert out.analysis["analyzed_at"] == "2026-12-14T10:22:31Z"
 
 
 def test_a_run_without_queries_or_with_unknown_prices_is_refused(tmp_path: Path) -> None:
@@ -489,5 +495,94 @@ def test_a_run_without_queries_or_with_unknown_prices_is_refused(tmp_path: Path)
     run = build_run(N, billing_unit="search_units")
     with pytest.raises(ConfigError, match="factor of 1,000"):
         analyze_run(
-            run, prepared(N), {}, prices, settings, Flags(False, False), variability=None, analyzed_at="x"
+            run, prepared(N), {}, prices, settings, Flags(False, False), variability=None
         )
+
+
+# --- review fixes: settings record, degenerate kinds, mutants ----------------------------------------------------------
+
+
+def test_stats_settings_record_every_analyze_setting(tmp_path: Path) -> None:
+    out = analyze(build_run(N), tmp_path)
+    recorded = out.analysis["stats_settings"]
+    settings, _, config = settings_and_prices(tmp_path)
+    assert set(recorded) == {"stats", "report", "run"}
+    assert recorded["stats"]["bootstrap_B"] == config.stats.bootstrap_B
+    assert recorded["stats"]["power"]["discordance_rates"] == config.stats.power.discordance_rates
+    assert recorded["stats"]["families"]["primary"]["metrics"] == ("hit@1",)
+    assert recorded["report"] == {"examples": {"b_over_a": 3, "a_over_b": 1, "c_over_a": 3, "a_over_c": 1}, "top_product_types": 10}
+    assert recorded["run"] == {"max_failure_rate": 0.02}
+    changed = dataclasses.replace(settings, max_failure_rate=0.5, top_product_types=3)
+    other = analyze_run(build_run(N), prepared(N), {}, settings_and_prices(tmp_path)[1], changed, Flags(False, False), variability=None)
+    assert other.analysis["stats_settings"]["run"] == {"max_failure_rate": 0.5}
+    assert other.analysis["stats_settings"]["report"]["top_product_types"] == 3
+
+
+def test_degenerate_rows_list_empty_sets_and_all_zero_deltas_with_their_reason(tmp_path: Path) -> None:
+    hits = {"A": lambda i: i % 2 == 0, "C": lambda i: i % 2 == 0}  # C equals A on every query: all-zero deltas
+    run = build_run(N, hits=hits, edit=lambda i, row: row.update(a_vlm_attempts=2))  # A has no latency-eligible query
+    out = analyze(run, tmp_path, allow_degenerate=True)
+    rows = {(r["system_a"], r["system_b"], r["metric"]): r for r in out.analysis["degenerate_rows"]}
+    assert rows[("B", "A", "total_ms")]["reason"] == "empty_paired_set" and rows[("B", "A", "total_ms")]["n_common"] == 0
+    assert rows[("C", "A", "hit@1")]["reason"] == "all_zero_delta" and rows[("C", "A", "hit@1")]["n_common"] == N
+    assert ("B", "A", "hit@1") not in rows
+
+
+def test_confirmatory_needs_the_small_catalog_resolution(tmp_path: Path) -> None:
+    out = analyze(build_run(20, catalog_resolution="original"), tmp_path)
+    assert out.analysis["confirmatory"] is False and out.analysis["families"] == {}
+
+
+def test_only_calls_of_the_runs_phase_count_for_retries_and_connections(tmp_path: Path) -> None:
+    run = build_run(N)
+    warm = [
+        call(qid(0), "A", "vlm", {"prompt_tokens": 1}, phase="warmup", attempts=3, connection_reused=False, stale_reconnects=2),
+        call(qid(0), "B+C", "embed_image", {"image_tokens": 1}, phase="replay_fill", attempts=2, connection_reused=False),
+    ]
+    run = dataclasses.replace(run, calls=[*run.calls, *warm])
+    out = analyze(run, tmp_path)
+    for system in ("A", "A+R", "B", "C"):
+        block = out.summary["systems"][system]
+        assert block["retries"] == 0 and block["connection_reuse"] == {"share_fresh": 0.0, "stale_reconnects": 0}, system
+
+
+def test_call_statistics_follow_each_systems_own_calls(tmp_path: Path) -> None:
+    run = build_run(12, variants=("a-large", "a+r-fast"))
+    extra = [
+        call(qid(0), "A", "vlm", {"prompt_tokens": 1}, attempts=3),  # A's chain: A, A+R and a+r-fast see it
+        call(qid(0), "A+R", "rerank", {"input_tokens": 1}, attempts=2, connection_reused=False),
+        call(qid(0), "a+r-fast", "rerank", {"input_tokens": 1}, attempts=4, stale_reconnects=1),
+        call(qid(0), "a-large", "vlm", {"prompt_tokens": 1}, attempts=5),
+        call(qid(0), "B+C", "embed_image", {"image_tokens": 1}, attempts=6),
+    ]
+    out = analyze(dataclasses.replace(run, calls=[*run.calls, *extra]), tmp_path)
+    s = out.summary["systems"]
+    assert [s[k]["retries"] for k in ("A", "A+R", "a+r-fast", "a-large", "B", "C")] == [2, 3, 5, 4, 5, 5]
+    assert s["A+R"]["connection_reuse"]["share_fresh"] == pytest.approx(1 / 38)  # 12 queries x (2 A calls + 1 rerank) + 2 extra calls, one fresh
+    assert s["a+r-fast"]["connection_reuse"]["stale_reconnects"] == 1
+    assert s["A"]["connection_reuse"]["stale_reconnects"] == 0  # the Fast call is not A's
+
+
+def test_example_selection_pins_the_example_order_label(tmp_path: Path) -> None:
+    run = build_run(N)
+    out = analyze(run, tmp_path)
+    members = sorted(qid(i) for i in range(N) if i % 4 != 0 and i % 2 == 1)  # B right, A wrong
+    order = derive_rng(20261212, "example_order", "b_over_a").permutation(len(members))
+    expected = [members[int(i)] for i in order][:3]
+    assert [e["query_id"] for e in out.summary["examples"] if e["bucket"] == "b_over_a"] == expected
+
+
+def test_inconsistent_inputs_are_analysis_errors_not_tracebacks(tmp_path: Path) -> None:
+    run = build_run(N)
+    run.per_query[0]["a_vlm_input_tokens"] = None
+    with pytest.raises(AnalysisError, match="a_vlm_input_tokens is empty"):
+        analyze(run, tmp_path)
+    bad_call = build_run(N)
+    bad_call = dataclasses.replace(bad_call, calls=[call(qid(0), "A", "vlm", {"prompt_tokens": 1}, model_id="stranger")])
+    with pytest.raises(AnalysisError, match="not a model of the run"):
+        analyze(bad_call, tmp_path)
+    no_paths = prepared(N)
+    no_paths = dataclasses.replace(no_paths, query_paths={})
+    settings, prices, _ = settings_and_prices(tmp_path)
+    with pytest.raises(AnalysisError, match="not in the prepared data"):
+        analyze_run(build_run(N), no_paths, {}, prices, settings, Flags(False, False), variability=None)

@@ -8,15 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from benchmark.analyze import analyze, load_index_metas, load_run
-from benchmark.config import ConfigError, load_config, load_prices
+from benchmark.analyze import load_index_metas, load_run, load_variability
+from benchmark.config import ConfigError, load_config
 from benchmark.datasets.prepared import read_groups, read_queries
-from benchmark.evaluation.analysis import AnalysisError, Flags
+from benchmark.evaluation.analysis import AnalysisError
 from benchmark.io_csv import update_run_config, write_groups_csv
 from scripts.analyze import main
 from tests.unit.runner_world import RunWorld, build_run_world, write_run_prices
 
-STAMP = "2026-12-14T10:22:31Z"
 OUTPUTS = ("metrics_", "comparison_", "latency_comparison_", "analysis_")
 
 
@@ -68,13 +67,13 @@ def test_analyze_writes_the_five_files_and_modifies_no_run_file(tmp_path: Path) 
 
 def test_analyze_twice_gives_byte_identical_files(tmp_path: Path) -> None:
     world = _world(tmp_path)
-    world.run()
+    world.run(variants=("a-large", "a+r-fast"))
     run_dir = world.only_run()
-    config, prices = load_config(tmp_path / "config.yaml"), load_prices(tmp_path / "prices.yaml")
-    analyze(config, prices, run_dir.name, variability_run_id=None, flags=Flags(False, False), analyzed_at=STAMP)
+    assert main(_args(world, run_dir.name)) == 0
     first = _digests(run_dir)
-    analyze(config, prices, run_dir.name, variability_run_id=None, flags=Flags(False, False), analyzed_at=STAMP)
+    assert main(_args(world, run_dir.name)) == 0  # a real second invocation, a later start time and all
     assert _digests(run_dir) == first
+    assert "analyzed_at" not in (run_dir / next(n for n in first if n.startswith("analysis_"))).read_text()
 
 
 def test_a_failed_and_a_refused_query_become_misses_in_the_files(tmp_path: Path) -> None:
@@ -174,3 +173,85 @@ def test_missing_prices_file_and_missing_price_are_refused(tmp_path: Path) -> No
     assert main([*_args(world, run_dir.name)[:-2], "--prices", str(tmp_path / "nope.yaml")]) == 2
     (tmp_path / "prices.yaml").write_text((tmp_path / "prices.yaml").read_text().replace("image_input: 4.0, ", ""))
     assert main(_args(world, run_dir.name)) == 2
+
+
+def test_inconsistent_run_files_exit_2_with_a_logged_error_not_a_traceback(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    world = _world(tmp_path)
+    world.run()
+    run_dir = world.only_run()
+    per_query = next(run_dir.glob("per_query_*.csv"))
+    lines = per_query.read_text().splitlines()
+    header = lines[0].split(",")
+    assert "a_vlm_input_tokens" in header
+    # blank a usage cell of a completed query: the cost of that query would silently be zero
+    import csv
+    import io
+
+    rows = list(csv.reader(io.StringIO(per_query.read_text())))
+    column = rows[0].index("a_vlm_input_tokens")
+    rows[1][column] = ""
+    buffer = io.StringIO()
+    csv.writer(buffer, lineterminator="\n").writerows(rows)
+    per_query.write_text(buffer.getvalue())
+    caplog.set_level("ERROR")
+    assert main(_args(world, run_dir.name)) == 2
+    assert any("a_vlm_input_tokens is empty" in r.getMessage() for r in caplog.records if r.levelname == "ERROR")
+
+
+def test_a_variability_run_that_is_not_materialised_is_refused(tmp_path: Path) -> None:
+    world = _world(tmp_path)
+    world.run()
+    run_dir = world.only_run()
+    var_dir = tmp_path / "runs" / "20261215T000000Z"
+    var_dir.mkdir()
+    base = json.loads(next(run_dir.glob("run_config_*.json")).read_text())
+    base.update(run_mode="variability", variability_of=run_dir.name, run_id=var_dir.name, materialized=False)
+    (var_dir / f"run_config_{var_dir.name}.json").write_text(json.dumps(base))
+    run = load_run(load_config(tmp_path / "config.yaml"), run_dir.name)
+    with pytest.raises(ConfigError, match="not materialised"):
+        load_variability(load_config(tmp_path / "config.yaml"), run, var_dir.name)
+    assert main(_args(world, run_dir.name, "--variability-run", var_dir.name)) == 2
+
+
+# --- which index belongs to which variant (DESIGN.md §10.4) ---------------------------------------------------------
+
+
+def _index(root: Path, name: str, meta: dict[str, object]) -> dict[str, str]:
+    directory = root / name
+    directory.mkdir()
+    data = json.dumps(meta).encode()
+    (directory / "index_meta.json").write_bytes(data)
+    return {"index_id": name, "directory": str(directory), "index_meta_sha256": hashlib.sha256(data).hexdigest()}
+
+
+def _config_with(indexes: list[dict[str, str]], variants: list[str]) -> dict[str, object]:
+    return {
+        "run_id": "R", "variants": variants, "indexes": indexes,
+        "config": {
+            "models": {"embed": {"model_id": "embed-v5.0-pro"}},
+            "variants": {"b-dinov2": {"hf_model": "facebook/dinov2-large"}, "b-siglip2": {"hf_model": "google/siglip2-so400m-patch14-384"}},
+        },
+    }  # fmt: skip
+
+
+def test_each_variant_image_index_has_one_owner_and_each_variant_one_index(tmp_path: Path) -> None:
+    text = _index(tmp_path, "text", {"index": "text", "model_id": "embed-v5.0-pro"})
+    image = _index(tmp_path, "image", {"index": "image", "model_id": "embed-v5.0-pro"})
+    dino = _index(tmp_path, "dino", {"index": "image", "model_id": "facebook/dinov2-large"})
+    sig = _index(tmp_path, "sig", {"index": "image", "model_id": "google/siglip2-so400m-patch14-384"})
+    metas = load_index_metas(_config_with([text, image, dino], ["b-dinov2"]))
+    assert list(metas) == ["text", "image", "image__b-dinov2"]
+    assert metas["image__b-dinov2"]["model_id"] == "facebook/dinov2-large"
+    assert metas["image"]["model_id"] == "embed-v5.0-pro"
+    both = load_index_metas(_config_with([text, image, dino, sig], ["b-dinov2", "b-siglip2"]))
+    assert set(both) == {"text", "image", "image__b-dinov2", "image__b-siglip2"}
+    with pytest.raises(AnalysisError, match="belongs to 0 active variants"):  # an index of a variant that is not active
+        load_index_metas(_config_with([text, image, sig], ["b-dinov2"]))
+    stranger = _index(tmp_path, "stranger", {"index": "image", "model_id": "nobody/model"})
+    with pytest.raises(AnalysisError, match="belongs to 0 active variants"):
+        load_index_metas(_config_with([text, image, stranger], []))
+    with pytest.raises(AnalysisError, match="names no index of its model"):  # an active variant without an index
+        load_index_metas(_config_with([text, image], ["b-dinov2"]))
+    dino2 = _index(tmp_path, "dino2", {"index": "image", "model_id": "facebook/dinov2-large", "x": 1})
+    with pytest.raises(AnalysisError, match="two indexes for image__b-dinov2"):
+        load_index_metas(_config_with([text, image, dino, dino2], ["b-dinov2"]))

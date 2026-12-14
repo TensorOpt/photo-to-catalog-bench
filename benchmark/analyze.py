@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from benchmark.common.logging_setup import get_logger
-from benchmark.config import Config, ConfigError, Prices
+from benchmark.config import OPEN_WEIGHT_VARIANTS, Config, ConfigError, Prices
+from benchmark.datasets.layout import prepared_path
 from benchmark.datasets.prepared import (
     read_groups,
     read_prepare_meta,
@@ -39,6 +40,7 @@ from benchmark.io_csv import (
     INDEX_META_NAME,
     ROLE_MEASURED,
     ROLE_SMOKE,
+    RUN_MODE_VARIABILITY,
     read_calls_jsonl,
     read_per_query_csv,
     read_results_csv,
@@ -73,7 +75,7 @@ def load_run(config: Config, run_id: str) -> RunInputs:
     """The materialised files of run ``run_id``; ``ConfigError`` for a variability run or one not materialised."""
     run_dir = _run_dir(config, run_id)
     run_config, timestamp = _run_config(run_dir)
-    if run_config["run_mode"] == "variability":
+    if run_config["run_mode"] == RUN_MODE_VARIABILITY:
         raise ConfigError(f"run {run_id} is a variability run: pass it as --variability-run, not --run")
     if run_config["materialized"] is not True:
         raise ConfigError(f"run {run_id} is not materialised: run `bench run --materialize {run_id}` first")
@@ -93,7 +95,7 @@ def load_run(config: Config, run_id: str) -> RunInputs:
 
 def load_prepared(config: Config, run: RunInputs) -> PreparedInputs:
     """``groups.csv``, ``products.jsonl`` and the run's query paths from ``data/prepared/``."""
-    prepared = config.paths.data_dir / "prepared"
+    prepared = prepared_path(config.paths.data_dir)
     read_prepare_meta(prepared)  # a prepare that did not finish leaves none
     role = ROLE_SMOKE if run.run_config["is_smoke"] else ROLE_MEASURED
     queries = read_queries(prepared, run.run_config["query_set"], role)
@@ -112,6 +114,7 @@ def load_index_metas(run_config: Mapping[str, Any]) -> dict[str, dict[str, Any]]
     """
     snapshot = run_config["config"]
     embed_model = snapshot["models"]["embed"]["model_id"]
+    active = [v for v in run_config["variants"] if v in OPEN_WEIGHT_VARIANTS]
     metas: dict[str, dict[str, Any]] = {}
     for record in run_config["indexes"]:
         path = Path(record["directory"]) / INDEX_META_NAME
@@ -127,13 +130,18 @@ def load_index_metas(run_config: Mapping[str, Any]) -> dict[str, dict[str, Any]]
         elif meta["model_id"] == embed_model:
             key = "image"
         else:
-            owners = [v for v in run_config["variants"] if snapshot["variants"][v].get("hf_model") == meta["model_id"]]
+            owners = [v for v in active if snapshot["variants"][v]["hf_model"] == meta["model_id"]]
             if len(owners) != 1:
-                raise AnalysisError(f"index {record['index_id']} (model {meta['model_id']}) belongs to no active variant")
+                raise AnalysisError(
+                    f"index {record['index_id']} (model {meta['model_id']}) belongs to {len(owners)} active variants, expected exactly one"
+                )
             key = f"image__{owners[0]}"
         if key in metas:
             raise AnalysisError(f"run {run_config['run_id']} lists two indexes for {key}")
         metas[key] = meta
+    for variant in active:
+        if f"image__{variant}" not in metas:
+            raise AnalysisError(f"run {run_config['run_id']} uses {variant} but names no index of its model")
     return metas
 
 
@@ -142,6 +150,8 @@ def load_variability(config: Config, run: RunInputs, variability_run_id: str) ->
     run_dir = _run_dir(config, variability_run_id)
     var_config, timestamp = _run_config(run_dir)
     check_variability_run(var_config, run.run_config["run_id"])
+    if var_config.get("materialized") is not True:
+        raise ConfigError(f"variability run {variability_run_id} is not materialised")
     try:
         return VariabilityInputs(
             run_config=var_config,
@@ -173,7 +183,6 @@ def analyze(
     *,
     variability_run_id: str | None,
     flags: Flags,
-    analyzed_at: str,
 ) -> list[Path]:
     """Analyse run ``run_id`` and write its files; returns the paths written (DESIGN.md §9.3)."""
     run = load_run(config, run_id)
@@ -186,7 +195,7 @@ def analyze(
         examples=config.report.examples,
         top_product_types=config.report.top_product_types,
     )
-    output = analyze_run(run, prepared, metas, prices, settings, flags, variability=variability, analyzed_at=analyzed_at)
+    output = analyze_run(run, prepared, metas, prices, settings, flags, variability=variability)
     paths = write_outputs(output, run.timestamp, _run_dir(config, run_id))
     logger.info("analysed run %s: %d queries, confirmatory=%s", run_id, len(run.per_query), output.analysis["confirmatory"])
     return paths

@@ -61,6 +61,13 @@ def _product(products: Mapping[str, Product], product_id: str, where: str) -> Pr
         raise ExampleError(f"{where}: product {product_id!r} is not in products.jsonl") from None
 
 
+def _lookup(table: Mapping[str, Any], key: str, what: str) -> Any:
+    try:
+        return table[key]
+    except KeyError:
+        raise ExampleError(f"{what}: {key!r} is not in the prepared data") from None
+
+
 def bucket_members(
     rows: Sequence[Mapping[str, Any]], hit1: Mapping[str, Mapping[str, float]]
 ) -> dict[str, list[str]]:
@@ -122,7 +129,7 @@ def select_examples(
     examples = []
     for bucket, query_id in chosen:
         row = by_query[query_id]
-        relevant = groups[row["group_id"]]
+        relevant = _lookup(groups, row["group_id"], f"the group of query {query_id}")
         shown = {
             product_id: image_path(product_id)
             for system in SHOWN_SYSTEMS
@@ -133,7 +140,7 @@ def select_examples(
             {
                 "query_id": query_id,
                 "bucket": bucket,
-                "query_image_path": query_paths[query_id],
+                "query_image_path": _lookup(query_paths, query_id, "the query image path of an example"),
                 "a_caption": row["a_caption"] or "",
                 "a_refused": bool(row["a_refused"]),
                 "top3": {

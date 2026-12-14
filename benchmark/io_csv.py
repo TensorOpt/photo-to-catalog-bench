@@ -66,6 +66,7 @@ from benchmark.common.models import CALL_TYPES, Product, RankedResult
 from benchmark.config import (
     _ENV_PLACEHOLDER,
     _SECRET_KEY_RE,
+    OPEN_WEIGHT_VARIANTS,
     QUERY_SETS,
     VARIANT_IDS,
     Config,
@@ -239,7 +240,7 @@ def _variant_columns(variant_id: str) -> tuple[str, ...]:
         return tuple(prefix + c[len("a_") :] for c in PER_QUERY_CAPTION if c.startswith("a_"))
     if variant_id == "a+r-fast":
         return tuple(prefix + s for s in A_RERANK_FAST_SUFFIXES)
-    if variant_id in ("b-dinov2", "b-siglip2"):
+    if variant_id in OPEN_WEIGHT_VARIANTS:
         return tuple(prefix + s for s in OPEN_WEIGHT_SUFFIXES)
     raise ValueError(f"unknown variant {variant_id!r}; expected one of {VARIANT_IDS}")
 
@@ -297,6 +298,10 @@ CALL_KEYS: frozenset[str] = frozenset(
 PHASE_WARMUP, PHASE_MEASURED, PHASE_SMOKE, PHASE_VARIABILITY, PHASE_REPLAY_FILL = (
     "warmup", "measured", "smoke", "variability", "replay_fill"
 )  # fmt: skip
+#: The ``run_mode`` of ``run_config_{ts}.json`` (DESIGN.md §5.7); the one home.
+RUN_MODE_MEASURED, RUN_MODE_SMOKE, RUN_MODE_VARIABILITY, RUN_MODE_REPLAY = "measured", "smoke", "variability", "replay"
+#: The modes ``bench analyze --run`` takes; a variability run goes to ``--variability-run``.
+ANALYZED_RUN_MODES: tuple[str, ...] = (RUN_MODE_MEASURED, RUN_MODE_SMOKE, RUN_MODE_REPLAY)
 CALL_PHASES: tuple[str, ...] = (PHASE_WARMUP, PHASE_MEASURED, PHASE_SMOKE, PHASE_VARIABILITY, PHASE_REPLAY_FILL)
 
 
@@ -365,6 +370,12 @@ def _write_atomic(output_dir: str | Path, filename: str, text: str) -> Path:
     path = write_bytes_atomic(output_dir, filename, text.encode("utf-8"))
     logger.info("wrote %s", path)
     return path
+
+
+def _write_json_document(document: Mapping[str, Any], filename: str, output_dir: str | Path) -> Path:
+    """Write a JSON artifact: sorted keys, indented, no NaN (``ValueError``), ending with a newline."""
+    text = json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    return _write_atomic(output_dir, filename, text + "\n")
 
 
 def _table_text(header: Sequence[str], rows: Iterable[Sequence[str]]) -> str:
@@ -643,8 +654,7 @@ PREPARE_META_NAME = "prepare_meta.json"
 
 def write_prepare_meta(meta: Mapping[str, Any], output_dir: str | Path) -> Path:
     """Write ``prepare_meta.json``: sorted keys, indented, no NaN, ending with a newline."""
-    text = json.dumps(meta, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
-    return _write_atomic(output_dir, PREPARE_META_NAME, text + "\n")
+    return _write_json_document(meta, PREPARE_META_NAME, output_dir)
 
 
 # --- index directories (DESIGN.md §4.8, §10.4) --------------------------------------------------
@@ -668,8 +678,7 @@ def write_index_map_csv(rows: Iterable[Mapping[str, Any]], output_dir: str | Pat
 
 def write_index_meta(meta: Mapping[str, Any], output_dir: str | Path) -> Path:
     """Write ``index_meta.json``: sorted keys, indented, no NaN, ending with a newline."""
-    text = json.dumps(meta, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
-    return _write_atomic(output_dir, INDEX_META_NAME, text + "\n")
+    return _write_json_document(meta, INDEX_META_NAME, output_dir)
 
 
 # --- readers of run files (DESIGN.md §5.2, §10.4) ----------------------------------------------
@@ -806,8 +815,7 @@ def read_variability_csv(path: str | Path) -> list[dict[str, Any]]:
 
 def write_analysis_json(analysis: Mapping[str, Any], timestamp: str, output_dir: str | Path) -> Path:
     """Write ``analysis_{ts}.json``: strict JSON (no NaN), sorted keys, indented, ending with a newline."""
-    text = json.dumps(analysis, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
-    return _write_atomic(output_dir, f"analysis_{timestamp}.json", text + "\n")
+    return _write_json_document(analysis, f"analysis_{timestamp}.json", output_dir)
 
 
 SUMMARY_NAME = "summary.json"
@@ -815,5 +823,4 @@ SUMMARY_NAME = "summary.json"
 
 def write_summary_json(summary: Mapping[str, Any], output_dir: str | Path) -> Path:
     """Write ``summary.json``: strict JSON (``allow_nan=False``, a missing value is ``null``), sorted keys, indented."""
-    text = json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
-    return _write_atomic(output_dir, SUMMARY_NAME, text + "\n")
+    return _write_json_document(summary, SUMMARY_NAME, output_dir)

@@ -123,6 +123,7 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.common",
         "benchmark.config",
         "benchmark.io_csv",
+        "benchmark.datasets.layout",
         "benchmark.datasets.prepared",
         "benchmark.evaluation",
     ),

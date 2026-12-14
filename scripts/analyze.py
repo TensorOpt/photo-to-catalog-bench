@@ -30,7 +30,6 @@ logger = get_logger(__name__)
 
 EXIT_REFUSED = 2
 _TIMESTAMP = "%Y%m%dT%H%M%SZ"
-_STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -60,7 +59,6 @@ def main(argv: list[str] | None = None) -> int:
             args.run,
             variability_run_id=args.variability_run,
             flags=Flags(args.allow_high_failure_rate, args.allow_degenerate),
-            analyzed_at=started.strftime(_STAMP),
         )
     except FileNotFoundError as exc:
         logger.error("file not found: %s", exc.filename)

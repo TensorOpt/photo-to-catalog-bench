@@ -71,9 +71,11 @@ def run_config(
     gallery: str = "full",
     billing_unit: str = "tokens",
     run_id: str = "20261214T102229Z",
+    catalog_resolution: str = "small",
 ) -> dict[str, Any]:
     snapshot: dict[str, Any] = {
-        "defaults": {"catalog_images": {"full": "small", "small": "small"}},
+        "defaults": {"catalog_images": {"full": catalog_resolution, "small": "small"}},
+        "run": {"max_failure_rate": 0.02, "variability": {"n_queries": 100, "repeats": 3}},
         "models": {
             "embed": {"provider": "cohere", "model_id": "embed-v5.0-pro"},
             "rerank": {"provider": "cohere", "model_id": "rerank-v5.0-pro"},
@@ -245,5 +247,4 @@ def analyze(
         settings,
         Flags(allow_high_failure_rate, allow_degenerate),
         variability=variability,
-        analyzed_at="2026-12-14T10:22:31Z",
     )

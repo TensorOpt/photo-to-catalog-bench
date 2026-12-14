@@ -10,7 +10,7 @@ import pytest
 
 from benchmark.common.usage import vlm_tokens
 from benchmark.config import ConfigError
-from benchmark.evaluation.analysis import VariabilityInputs
+from benchmark.evaluation.analysis import AnalysisError, VariabilityInputs
 from benchmark.evaluation.cost import (
     actual_spend,
     call_cost,
@@ -210,8 +210,9 @@ def test_indexing_cost_lands_in_the_summary_under_the_index_names(tmp_path: Path
 # --- caption variability --------------------------------------------------------------------------------------------
 
 
-def _variability(repeats: list[dict[str, Any]], rankings: dict[str, dict[str, list[tuple[str, float]]]], calls: list[dict[str, Any]] | None = None) -> VariabilityInputs:
+def _variability(repeats: list[dict[str, Any]], rankings: dict[str, dict[str, list[tuple[str, float]]]], calls: list[dict[str, Any]] | None = None, *, configured: int = 3) -> VariabilityInputs:
     config = run_config(run_mode="variability")
+    config["config"]["run"]["variability"]["repeats"] = configured
     config.update(run_id="20261214T120000Z", variability_of="20261214T102229Z")
     return VariabilityInputs(config, repeats, rankings, calls or [])
 
@@ -250,14 +251,20 @@ def test_variability_shares_on_a_hand_built_run(tmp_path: Path) -> None:
     assert out.summary["systems"]["A"]["latency_ms"]["n_latency_eligible"] == N  # and its calls out of every table
 
 
-def test_variability_rejects_incomplete_or_foreign_runs(tmp_path: Path) -> None:
-    rows = [_vrow(0, 0, "a"), _vrow(0, 1, "a"), _vrow(1, 0, "b")]  # query 1 lacks repeat 1
-    with pytest.raises(ValueError, match="lacks some of the repeats"):
+def test_variability_rejects_incomplete_foreign_and_misconfigured_runs(tmp_path: Path) -> None:
+    rows = [_vrow(0, 0, "a"), _vrow(0, 1, "a"), _vrow(0, 2, "a"), _vrow(1, 0, "b"), _vrow(1, 1, "b")]  # query 1 lacks repeat 2
+    with pytest.raises(AnalysisError, match="does not have exactly the repeats"):
         analyze(build_run(N), tmp_path, variability=_variability(rows, {}))
-    with pytest.raises(ValueError, match="not a query of the analysed run"):
-        analyze(build_run(N), tmp_path, variability=_variability([_vrow(99, 0, "a")], {}))
-    with pytest.raises(ValueError, match="repeats"):
-        analyze(build_run(N), tmp_path, variability=_variability([_vrow(0, 1, "a")], {}))
+    with pytest.raises(AnalysisError, match="not a query of the analysed run"):
+        analyze(build_run(N), tmp_path, variability=_variability([_vrow(99, r, "a") for r in range(3)], {}))
+    # R is the variability run's own configured repeats: an extra repeat 3 is as wrong as a missing one
+    four = [_vrow(0, r, "a") for r in range(4)]
+    with pytest.raises(AnalysisError, match="does not have exactly the repeats"):
+        analyze(build_run(N), tmp_path, variability=_variability(four, {}))
+    assert analyze(build_run(N), tmp_path, variability=_variability(four, {}, configured=4)).summary["variability"]["repeats"] == 4
+    short = [_vrow(0, r, "a") for r in range(2)]  # two repeats written, three configured
+    with pytest.raises(AnalysisError, match="does not have exactly the repeats"):
+        analyze(build_run(N), tmp_path, variability=_variability(short, {}))
 
 
 def test_check_variability_run_validates_mode_and_source() -> None:

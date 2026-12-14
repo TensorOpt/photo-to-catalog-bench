@@ -24,8 +24,8 @@ from benchmark.config import (
     rerank_unit_price,
     token_price,
 )
+from benchmark.io_csv import RUN_MODE_SMOKE
 from benchmark.pipelines import A_LARGE, A_R_FAST
-from benchmark.runner import RUN_MODE_SMOKE
 
 logger = get_logger(__name__)
 

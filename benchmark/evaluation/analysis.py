@@ -18,6 +18,7 @@ from typing import Any
 
 from benchmark.common.models import Product
 from benchmark.config import (
+    OPEN_WEIGHT_VARIANTS,
     SYSTEM_IDS,
     VARIANT_IDS,
     ConfigError,
@@ -29,7 +30,6 @@ from benchmark.config import (
 from benchmark.evaluation import cost as costs
 from benchmark.evaluation.chains import (
     EXCLUSION_REASONS,
-    OPEN_WEIGHT,
     VARIANT_BASE,
     chain_of,
     exclusion_reason,
@@ -38,7 +38,7 @@ from benchmark.evaluation.chains import (
     is_refused,
     retry_ok,
 )
-from benchmark.evaluation.examples import select_examples
+from benchmark.evaluation.examples import ExampleError, select_examples
 from benchmark.evaluation.metrics import metrics_row
 from benchmark.evaluation.stats import (
     Comparator,
@@ -51,14 +51,18 @@ from benchmark.evaluation.stats import (
     mde_by_discordance,
 )
 from benchmark.evaluation.variability import variability_shares
-from benchmark.io_csv import PHASE_MEASURED, PHASE_SMOKE
+from benchmark.io_csv import (
+    ANALYZED_RUN_MODES,
+    PHASE_MEASURED,
+    PHASE_SMOKE,
+    RUN_MODE_MEASURED,
+    RUN_MODE_REPLAY,
+)
 
 ACCURACY_METRICS = ("hit@1", "hit@5", "mrr@100")
 DESCRIPTIVE_METRICS = (*ACCURACY_METRICS, "hit@100")
 METRIC_TOTAL, METRIC_TOTAL_RETRIES, METRIC_SEARCH = "total_ms", "total_ms_incl_retries", "search_ms"
 COST_METRIC = "cost_per_1000_usd"
-RUN_MODES = ("measured", "smoke", "replay")
-RUN_MODE_VARIABILITY = "variability"
 #: The systems whose failure rate decides the failure limit (DESIGN.md §5.6).
 MAIN_SYSTEMS = SYSTEM_IDS
 #: Calls of a system's own chain, by the ``system`` field of ``calls_{ts}.jsonl`` (DESIGN.md §10.4).
@@ -161,7 +165,7 @@ def is_confirmatory(run_config: Mapping[str, Any]) -> bool:
     """Only a measured MVR run, or a replay of one, on the ``full`` gallery at ``small`` resolution (DESIGN.md §6.5)."""
     resolution = run_config["config"]["defaults"]["catalog_images"]["full"]
     return (
-        run_config["run_mode"] in ("measured", "replay")
+        run_config["run_mode"] in (RUN_MODE_MEASURED, RUN_MODE_REPLAY)
         and not run_config["is_smoke"]
         and run_config["query_set"] == "mvr"
         and run_config["gallery"] == "full"
@@ -198,7 +202,10 @@ def build_metrics(
                 ranking: list[str] = []
             else:
                 ranking = [product_id for product_id, _ in listed]
-            metric_row = metrics_row(system, query_id, ranking, relevant)
+            try:
+                metric_row = metrics_row(system, query_id, ranking, relevant)
+            except (TypeError, ValueError) as exc:  # a ranking the metrics refuse: an upstream bug, never scored
+                raise AnalysisError(str(exc)) from exc
             metric_rows.append(metric_row)
             by_system[system][query_id] = {m: float(metric_row[m]) for m in DESCRIPTIVE_METRICS}
     return metric_rows, by_system
@@ -320,6 +327,12 @@ def _interval(comparator: Comparator, values: Sequence[float], quantile: float |
     return {"value": ci.estimate, "ci_lo": ci.ci_lo, "ci_high": ci.ci_high}
 
 
+def _mean_block(comparator: Comparator, values: Sequence[float]) -> dict[str, float | None]:
+    """``{mean, ci_lo, ci_high}`` of an accuracy metric (the keys of DESIGN.md §10.4)."""
+    interval = _interval(comparator, values, None)
+    return {"mean": interval["value"], "ci_lo": interval["ci_lo"], "ci_high": interval["ci_high"]}
+
+
 def _p95(comparator: Comparator, values: Sequence[float]) -> dict[str, Any]:
     return {**_interval(comparator, values, 0.95), "approximate": True}
 
@@ -353,7 +366,7 @@ def _latency_block(comparator: Comparator, rows: Sequence[Row], system: str) -> 
 
 def _call_stats(system: str, calls: Sequence[Row], phase: str) -> tuple[dict[str, Any], int]:
     """``(connection_reuse, retries)`` over the API calls of ``system``'s own chain in ``phase`` (DESIGN.md §10.4)."""
-    if system in OPEN_WEIGHT:
+    if system in OPEN_WEIGHT_VARIANTS:
         return {"share_fresh": None, "stale_reconnects": 0}, 0
     labels = CHAIN_CALL_SYSTEMS[system]
     chain_calls = [c for c in calls if c["phase"] == phase and c["system"] in labels and c["call"] != "local_embed"]
@@ -375,7 +388,7 @@ def _cost_block(
     prices: Prices,
 ) -> tuple[dict[str, Any], dict[str, float]]:
     """The ``cost_per_1000_usd`` block and the per-query cost x 1,000 of the completed queries."""
-    if system in OPEN_WEIGHT:
+    if system in OPEN_WEIGHT_VARIANTS:
         seconds = costs.gpu_seconds(rows, system)
         per_query = costs.gpu_lower_bound_per_1000(list(seconds.values()), prices)
         block: dict[str, Any] = {
@@ -390,7 +403,10 @@ def _cost_block(
             },
         }
         return block, {}
-    per_query_cost = costs.query_costs(rows, system, models, prices)
+    try:
+        per_query_cost = costs.query_costs(rows, system, models, prices)
+    except ValueError as exc:
+        raise AnalysisError(str(exc)) from exc
     totals = {q: sum(parts.values()) * costs.QUERIES_PER_1000 for q, parts in per_query_cost.items()}
     names = sorted({name for parts in per_query_cost.values() for name in parts})
     if not names:  # no completed query: name the components the system uses, all null
@@ -426,7 +442,7 @@ def _system_block(
 ) -> tuple[dict[str, Any], dict[str, float]]:
     phase = PHASE_SMOKE if run.run_config["is_smoke"] else PHASE_MEASURED
     qids = [r["query_id"] for r in rows]
-    block: dict[str, Any] = {m: _interval(comparator, [metrics[q][m] for q in qids], None) for m in DESCRIPTIVE_METRICS}
+    block: dict[str, Any] = {m: _mean_block(comparator, [metrics[q][m] for q in qids]) for m in DESCRIPTIVE_METRICS}
     block["latency_ms"] = _latency_block(comparator, rows, system)
     reuse, retries = _call_stats(system, run.calls, phase)
     block["connection_reuse"] = reuse
@@ -504,7 +520,7 @@ def _product_type_breakdown(
             "product_type": product_type,
             "n": len(by_type[product_type]),
             "hit@1": {
-                system: _interval(comparator, [metrics[system][q]["hit@1"] for q in by_type[product_type]], None)
+                system: _mean_block(comparator, [metrics[system][q]["hit@1"] for q in by_type[product_type]])
                 for system in ("A", "B", "C")
             },
         }
@@ -521,7 +537,6 @@ def analyze_run(
     flags: Flags,
     *,
     variability: VariabilityInputs | None,
-    analyzed_at: str,
 ) -> AnalysisOutput:
     """Analyse a materialised run (DESIGN.md §6, §10.4).
 
@@ -532,7 +547,7 @@ def analyze_run(
     ``AnalysisError`` for run files that contradict each other.
     """
     config = run.run_config
-    if config["run_mode"] not in RUN_MODES:
+    if config["run_mode"] not in ANALYZED_RUN_MODES:
         raise ConfigError(f"run {config['run_id']} is a {config['run_mode']} run; analyze --run takes measured, smoke and replay runs")
     rows = list(run.per_query)
     if not rows:
@@ -617,7 +632,7 @@ def analyze_run(
     cost_contrasts = []
     seen: set[tuple[str, str]] = set()
     for a, b in all_pairs:
-        if (a, b) in seen or a in OPEN_WEIGHT or b in OPEN_WEIGHT:
+        if (a, b) in seen or a in OPEN_WEIGHT_VARIANTS or b in OPEN_WEIGHT_VARIANTS:
             continue
         seen.add((a, b))
         maps = {s: {q: {COST_METRIC: v} for q, v in per_query_costs[s].items()} for s in (a, b)}
@@ -673,19 +688,25 @@ def analyze_run(
     }
 
     hit1 = {s: {q: v["hit@1"] for q, v in metrics[s].items()} for s in ("A", "B", "C")}
-    bucket_sizes, examples = select_examples(
-        rows,
-        hit1,
-        run.rankings,
-        groups=prepared.groups,
-        products=prepared.products,
-        query_paths=prepared.query_paths,
-        catalog_image_dir=prepared.catalog_image_dir,
-        quotas=settings.examples,
-        seed=config["seed"],
-    )
+    try:
+        bucket_sizes, examples = select_examples(
+            rows,
+            hit1,
+            run.rankings,
+            groups=prepared.groups,
+            products=prepared.products,
+            query_paths=prepared.query_paths,
+            catalog_image_dir=prepared.catalog_image_dir,
+            quotas=settings.examples,
+            seed=config["seed"],
+        )
+    except ExampleError as exc:
+        raise AnalysisError(str(exc)) from exc
 
-    spend = costs.actual_spend(run.calls, models, prices)
+    try:
+        spend = costs.actual_spend(run.calls, models, prices)
+    except ValueError as exc:
+        raise AnalysisError(str(exc)) from exc
     indexing = {}
     for key in sorted(index_metas):
         variant = key.removeprefix("image__") if key.startswith("image__") else None
@@ -694,20 +715,28 @@ def analyze_run(
     variability_block: dict[str, Any] | None = None
     if variability is not None:
         relevant = {r["query_id"]: prepared.groups[r["group_id"]] for r in rows}
-        variability_block = variability_shares(
-            variability.run_config["run_id"],
-            variability.rows,
-            variability.rankings,
-            relevant,
-            variability.calls,
-            models,
-            prices,
-            comparator,
-        )
+        try:
+            repeats = variability.run_config["config"]["run"]["variability"]["repeats"]
+        except (KeyError, TypeError) as exc:
+            raise AnalysisError(f"the variability run's config has no run.variability.repeats ({exc})") from exc
+        try:
+            variability_block = variability_shares(
+                variability.run_config["run_id"],
+                variability.rows,
+                variability.rankings,
+                relevant,
+                variability.calls,
+                models,
+                prices,
+                comparator,
+                repeats,
+            )
+        except ValueError as exc:
+            raise AnalysisError(str(exc)) from exc
 
     summary_flags = {
         "allow_high_failure_rate": flags.allow_high_failure_rate,
-        "is_replay": config["run_mode"] == "replay",
+        "is_replay": config["run_mode"] == RUN_MODE_REPLAY,
         "is_smoke": is_smoke,
         "confirmatory": confirmatory,
     }
@@ -742,21 +771,27 @@ def analyze_run(
         {"system_a": e["system_a"], "system_b": e["system_b"], "metric": e["metric"], "n_common": e["n_common"]}
         for e in [*accuracy_entries, *latency_entries]
     ]
+    all_rows: list[ComparisonResult | LatencyComparisonResult] = [*accuracy, *latency_rows]
     analysis: dict[str, Any] = {
         "run_id": config["run_id"],
-        "analyzed_at": analyzed_at,
         "confirmatory": confirmatory,
         "flags": {
             "allow_high_failure_rate": flags.allow_high_failure_rate,
             "allow_degenerate": flags.allow_degenerate,
         },
-        "stats_settings": _stats_settings(settings.stats),
+        "stats_settings": _stats_settings(settings),
         "families": families,
         "common_subsets": common_subsets,
         "degenerate_rows": [
-            {"system_a": e["system_a"], "system_b": e["system_b"], "metric": e["metric"], "n_common": e["n_common"]}
-            for e in [*accuracy_entries, *latency_entries]
-            if e["n_common"] == 0
+            {
+                "system_a": r.system_a,
+                "system_b": r.system_b,
+                "metric": r.metric,
+                "n_common": r.n_common,
+                "reason": r.note,
+            }
+            for r in all_rows
+            if r.note is not None
         ],
         "cost_tables": {
             "systems": {s: system_blocks[s]["cost_per_1000_usd"] for s in systems},
@@ -774,7 +809,16 @@ def analyze_run(
     )
 
 
-def _stats_settings(stats: StatsConfig) -> dict[str, Any]:
-    """The ``stats`` block of ``config.yaml`` as plain data (the analysis file records what it ran with)."""
-    return asdict(stats)
+def _stats_settings(settings: Settings) -> dict[str, Any]:
+    """Every analyze setting taken from the current config, as plain data in the layout of ``config.yaml``.
+
+    The ``stats`` block (power settings included), ``report.examples``, ``report.top_product_types`` and
+    ``run.max_failure_rate``: the output is a pure function of the run, the prepared data, the index metadata, the prices
+    and these settings (DESIGN.md §10.4).
+    """
+    return {
+        "stats": asdict(settings.stats),
+        "report": {"examples": asdict(settings.examples), "top_product_types": settings.top_product_types},
+        "run": {"max_failure_rate": settings.max_failure_rate},
+    }
 

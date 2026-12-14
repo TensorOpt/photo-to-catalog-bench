@@ -83,6 +83,7 @@ from benchmark.datasets.layout import (
 from benchmark.datasets.prepared import SMALL_MVR, SMALL_SPIN
 from benchmark.evaluation.stats import mde_by_discordance
 from benchmark.io_csv import (
+    CATALOG_SMALL_DIR,
     PREPARE_META_NAME,
     ROLE_MEASURED,
     ROLE_SMOKE,
@@ -131,7 +132,7 @@ def query_id_of(query_set: str, group_id: str) -> str:
     return f"{query_set}-{digest[:16]}"
 #: ``prepare_meta.json`` records how the yaw of a spin frame was found (DESIGN.md §3.4, §10.4).
 YAW_METHOD = "metadata"
-_SMALL_DIR = "catalog_small"
+_SMALL_DIR = CATALOG_SMALL_DIR
 _ORIGINAL_DIR = "catalog_512"
 
 

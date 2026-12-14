@@ -41,9 +41,9 @@ from benchmark.config import (
 )
 from benchmark.datasets.prepared import GALLERIES, GALLERY_FULL
 from benchmark.index import IndexIntegrityError
+from benchmark.io_csv import RUN_MODE_MEASURED
 from benchmark.pipelines import A_LARGE
 from benchmark.runner import (
-    RUN_MODE_MEASURED,
     SMOKE_QUERY_SET,
     ProgressLogError,
     ProxyCacheHitError,

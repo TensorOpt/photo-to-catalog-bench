@@ -17,9 +17,9 @@ from benchmark.config import ConfigError, Prices
 from benchmark.evaluation.cost import RunModels, actual_spend
 from benchmark.evaluation.metrics import hit_at_k
 from benchmark.evaluation.stats import Comparator
+from benchmark.io_csv import RUN_MODE_VARIABILITY
 
 REPEAT_VARIANT = re.compile(r"^A-rep(\d+)$")
-RUN_MODE_VARIABILITY = "variability"
 
 
 def check_variability_run(variability_config: Mapping[str, Any], run_id: str) -> None:
@@ -47,30 +47,32 @@ def variability_shares(
     models: RunModels,
     prices: Prices,
     comparator: Comparator,
+    repeats: int,
 ) -> dict[str, Any]:
     """The ``variability`` block of ``summary.json``.
 
     ``rows`` are the rows of ``variability_{ts}.csv``, ``rankings`` the ``A-rep<k>`` lists of its ``result_{ts}.csv``,
-    ``relevant`` the relevant set of every sampled query (from the source run). Every sampled query must have every
-    repeat; ``ValueError`` otherwise, or for a query outside ``relevant``.
+    ``relevant`` the relevant set of every sampled query (from the source run), ``repeats`` the run's configured number of
+    repeats ``R``. Every sampled query must have exactly the repeats ``0..R-1``; ``ValueError`` otherwise, or for a query
+    outside ``relevant``.
     """
-    repeats = sorted({row["repeat"] for row in rows})
-    if not repeats or repeats != list(range(len(repeats))):
-        raise ValueError(f"variability run {variability_run_id}: repeats {repeats} are not 0, 1, 2, ...")
+    expected = list(range(repeats))
+    if repeats < 1:
+        raise ValueError(f"variability run {variability_run_id}: repeats must be at least 1, got {repeats}")
     by_query: dict[str, dict[int, Mapping[str, Any]]] = {}
     for row in rows:
         by_query.setdefault(row["query_id"], {})[row["repeat"]] = row
     queries = sorted(by_query)
     flags: dict[str, list[float]] = {"top1": [], "hit1": [], "caption": []}
     for query_id in queries:
-        if sorted(by_query[query_id]) != repeats:
-            raise ValueError(f"variability run {variability_run_id}: query {query_id} lacks some of the repeats {repeats}")
+        if sorted(by_query[query_id]) != expected:
+            raise ValueError(f"variability run {variability_run_id}: query {query_id} does not have exactly the repeats {expected}")
         if query_id not in relevant:
             raise ValueError(f"variability run {variability_run_id}: query {query_id} is not a query of the analysed run")
         top1: list[str | None] = []
         hits: list[int] = []
         captions: list[str | None] = []
-        for repeat in repeats:
+        for repeat in expected:
             row = by_query[query_id][repeat]
             failed = row["error"] is not None or row["refused"] is True
             ranking = [] if failed else [p for p, _ in rankings.get(f"A-rep{repeat}", {}).get(query_id, ())]
@@ -85,7 +87,7 @@ def variability_shares(
     return {
         "variability_run_id": variability_run_id,
         "n_queries": len(queries),
-        "repeats": len(repeats),
+        "repeats": repeats,
         "top1_instability": _share(flags["top1"], comparator),
         "hit1_instability": _share(flags["hit1"], comparator),
         "caption_text_instability": _share(flags["caption"], comparator),

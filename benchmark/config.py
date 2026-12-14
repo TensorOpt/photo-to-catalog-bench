@@ -28,6 +28,7 @@ from typing import Any, TypeVar
 import yaml
 
 from benchmark.common.determinism import freeze
+from benchmark.common.usage import VLM_PROVIDERS
 
 T = TypeVar("T")
 
@@ -46,6 +47,8 @@ _SECRET_KEY_RE = re.compile(r"(api_key|token|secret|password|credential)", re.IG
 
 SYSTEM_IDS = ("A", "A+R", "B", "C")
 VARIANT_IDS = ("a-large", "a+r-fast", "b-dinov2", "b-siglip2")
+#: The variants that run a local open-weight model (DESIGN.md §4.6); the one home.
+OPEN_WEIGHT_VARIANTS = ("b-dinov2", "b-siglip2")
 FAMILY_METRICS = ("hit@1", "hit@5", "mrr@100", "total_ms")
 
 
@@ -643,7 +646,7 @@ def _read_yaml(path: str | Path) -> Mapping[str, Any]:
 
 # --- config sections -------------------------------------------------------------------------
 
-_VLM_PROVIDERS = ("openai", "anthropic", "gemini", PIN_BEFORE_RUN)
+_VLM_PROVIDERS = (*VLM_PROVIDERS, PIN_BEFORE_RUN)
 _MAX_TOKENS_FIELDS = ("max_tokens", "max_completion_tokens")
 #: The ``meta.billed_units`` field of each rerank billing unit, the one home of the unit names
 #: (``models.rerank.billing_unit``). unconfirmed until DESIGN.md §2 item 8.

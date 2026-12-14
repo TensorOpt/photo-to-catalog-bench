@@ -49,6 +49,7 @@ from benchmark.common.determinism import canonical_json, derive_rng
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import ImageQuery, RankedResult, ScoredDoc
 from benchmark.config import (
+    OPEN_WEIGHT_VARIANTS,
     QUERY_SETS,
     SYSTEM_IDS,
     VARIANT_IDS,
@@ -86,6 +87,8 @@ from benchmark.io_csv import (
     ROLE_MEASURED,
     ROLE_SMOKE,
     ROLE_WARMUP,
+    RUN_MODE_MEASURED,
+    RUN_MODE_SMOKE,
     per_query_header,
     queries_name,
     update_run_config,
@@ -100,7 +103,6 @@ from benchmark.pipelines import (
     A_R_FAST,
     CAPTION_PIPELINE,
     IMAGE_PIPELINE,
-    STANDALONE_VARIANTS,
     CaptionClient,
     CaptionPipeline,
     ImageEmbedClient,
@@ -136,8 +138,6 @@ MEASURED_CACHE_MODE = CacheMode.WRITE_ONLY
 #: The cache mode of a smoke run, which may read what an earlier one stored (DESIGN.md §5.9).
 SMOKE_CACHE_MODE = CacheMode.READ_WRITE
 PROGRESS_NAME = "progress.jsonl"
-RUN_MODE_MEASURED = "measured"
-RUN_MODE_SMOKE = "smoke"
 #: The first session of a run; a resume continues with the next number (DESIGN.md §5.7).
 FIRST_SESSION = 0
 #: The error code of a VLM that stopped at ``max_tokens`` without visible text (DESIGN.md §5.6).
@@ -147,7 +147,6 @@ SMOKE_QUERY_SET = "mvr"
 #: ``derive_rng`` purpose of the order of the measured queries (DESIGN.md §5.3).
 PURPOSE_QUERY_ORDER = "query_order"
 
-_OPEN_WEIGHT_VARIANTS = tuple(variant for variant in STANDALONE_VARIANTS if variant != A_LARGE)
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _RUN_ID_FORMAT = "%Y%m%dT%H%M%SZ"
 _STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -488,7 +487,7 @@ def check_variants(config: Config, variants: Sequence[str]) -> tuple[str, ...]:
     for variant in variants:
         if variant not in VARIANT_IDS:
             raise ConfigError(f"unknown variant {variant!r}; expected one of {VARIANT_IDS}")
-        if variant in _OPEN_WEIGHT_VARIANTS:
+        if variant in OPEN_WEIGHT_VARIANTS:
             raise ConfigError(f"variant {variant} is open-weight: the run has no local image pipeline for it")
         if variant == A_LARGE and not config.variants.a_large.configured:
             raise ConfigError("variants.a-large.model_id is null: set it in config.yaml to run the a-large variant")

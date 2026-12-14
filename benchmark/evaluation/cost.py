@@ -14,6 +14,7 @@ from typing import Any
 
 from benchmark.common.usage import IMAGE_TOKEN_FIELD, TEXT_TOKEN_FIELD, vlm_tokens
 from benchmark.config import (
+    OPEN_WEIGHT_VARIANTS,
     RERANK_BILLED_FIELD,
     ConfigError,
     Prices,
@@ -21,7 +22,7 @@ from benchmark.config import (
     rerank_unit_price,
     token_price,
 )
-from benchmark.evaluation.chains import OPEN_WEIGHT, has_error, is_refused
+from benchmark.evaluation.chains import has_error, is_refused
 from benchmark.io_csv import variant_prefix
 
 SECONDS_PER_HOUR = 3600.0
@@ -90,7 +91,7 @@ def check_prices(models: RunModels, prices: Prices) -> None:
         model_ids=[models.embed_id, *models.rerank_ids],
         generative_model_ids=models.vlm_ids,
         image_input_for=[models.embed_id],
-        gpu=any(v in OPEN_WEIGHT for v in models.variants),
+        gpu=any(v in OPEN_WEIGHT_VARIANTS for v in models.variants),
     )
     for rerank_id in models.rerank_ids:
         rerank_unit_price(models.billing_unit, prices, rerank_id)  # raises on a unit that does not match
