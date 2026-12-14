@@ -44,6 +44,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M6.T2 | TO-242 | Statistics: house `Comparator` with five extensions | M1.T2 | signed off |
 | M6.T3 | TO-243 | `bench analyze` | M5.T2, M6.T1, M6.T2 | signed off |
 | M6.T4 | TO-244 | `bench report` | M6.T3 | signed off |
+| M6.T5 | TO-257 | M6 audit fixes: replay drift, report settings and contents, DRY | M6.T1 to M6.T4, M5.T5, M4.T3 | todo |
 | M7.T1 | TO-245 | Build the `small-mvr` and `full` indexes (paid) | M3.T2, M4.T2 | todo |
 | M7.T2 | TO-246 | Pin the VLM, its settings and prices (owner) | M1.T7, M3.T2 | todo |
 | M7.T3 | TO-247 | Smoke run and end-to-end check (paid) | M7.T1, M7.T2, M5.T3, M6.T4 | todo |
@@ -575,6 +576,23 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - `examples.html` with inline thumbnails; `assets/` copies; plots (Hit@1 and Hit@5 with CIs, latency ECDF, cost per 1,000) as PNG and SVG; `--related-run` links.
 
 **Acceptance criteria.** On a fixture `summary.json`: the report never reads run files; no p-value appears for exploratory rows; empty top-3 lists render as "no result"; the report directory works without `data/`.
+
+---
+
+### M6.T5: M6 audit fixes: replay drift, report settings and contents, DRY (TO-257)
+
+**Context.** The M6 milestone audit found that a replay made with a changed config was priced, seeded and classified from the new config although every input came from the source run, plus report content DESIGN asks for but the report does not show, two hard-coded settings, and knowledge kept in more than one place (DESIGN.md "Changes in v2.8.57", §5.9, §6.6, §7.1, §7.2, §10.4).
+
+**Dependencies.** M6.T1 to M6.T4, M5.T5, M4.T3 (lands first: same modules).
+
+**Tasks.**
+- Replay refuses config drift in `models`, `defaults`, `dataset`, `variants`, `seed` and the prompt hash; only `search` may differ.
+- `summary.json -> settings` gains `ci_level` and `power_target`; the report reads them.
+- Report: excluded and refused query IDs with their reason per system in the appendix; `p95.approximate` read; open-weight token cells "n/a"; `has_cache_hits` noted; related runs in the appendix under "Results for variants"; §5.2 order of systems and stages; no "-0 ms"; combined alpha with two decimals.
+- DRY: main system lists, the "B+C" call label, the 0/1 metrics, the bucket IDs, the "failed or refused per main system" rule, `A_R_FAST`/`A_LARGE`, and the column-to-price mapping each get one home.
+- Import-graph rules for every `benchmark.datasets.*` module and `benchmark.verify`; a chain test from analyze's real `summary.json` into `report`; CLAUDE.md Status names `bench report`.
+
+**Acceptance criteria.** A replay whose config differs from its source in a refused section exits 2 before any work and names the sections, and a `search`-only change replays; report tests with `ci_level` 0.90 and `power_target` 0.85 show those values and no literal "95%" or "80%" remains in `benchmark/report`; the appendix lists each excluded and refused query ID with its reason and related runs appear only there; the import-graph test covers every `benchmark` module; a real measured stub run goes through `analyze` and `report` in one test.
 
 ---
 
