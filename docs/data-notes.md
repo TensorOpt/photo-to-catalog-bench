@@ -379,3 +379,25 @@ From Anthropic's documentation, read 2026-12-14 (`/docs/en/build-with-claude/thi
 - **Token limit field:** `max_tokens` (the connector always sends it for Anthropic; `max_tokens_field` applies to OpenAI-compatible providers only).
 
 Not stated in the documentation, to be confirmed by the 20 smoke captions: that `anthropic-version: 2023-06-01` is still accepted for this model; that `usage.input_tokens` includes the image tokens; that the 20 captions are non-empty within 150 tokens.
+
+## `small-mvr` indexes built (2026-12-14)
+
+Built on the owner's machine with `embed-v5.0-pro`, `output_dimension: 2048`, under `http.index_rate_limit_per_min: {text: 1800, image: 360}` (`DESIGN.md` §5.5). Each build was preceded by its 100-item cost probe; both builds ended with exit 0, every call `ok` on the first attempt (no retry, no 429), and a rerun of each command reported the index complete and matching the settings (the integrity check of `DESIGN.md` §4.8).
+
+| | text | image (`small`) |
+|---|---:|---:|
+| Directory | `text-small-mvr-embed-v5.0-pro-6e8c6956` | `image-small-mvr-small-embed-v5.0-pro-12239c08` |
+| Rows | 7,075 | 45,596 |
+| Distinct items embedded | 7,038 | 36,826 |
+| Calls (probe included) | 76 | 386 |
+| Tokens paid = from scratch | 1,025,002 | 2,190,484 |
+| Cost at `prices.yaml` | $0.123 | $0.876 |
+| Probe estimate | 1,009,740 tokens, $0.121 | 2,203,670 tokens, $0.881 |
+| Wall time of the build | 238 s | 6,148 s |
+
+- **Tokens per catalog image:** 59.5 on average (2,190,484 image tokens / 36,826 images of the `small` resolution, long side 256 px), reported in `meta.billed_units.image_tokens`. The Embed v4 assumption of about 334 tokens per image does not hold for Embed 5 Pro. For the about 330,000 distinct images of the `full` gallery this gives about 20M tokens, about $8; the `full` probe replaces this figure.
+- **Tokens per document:** 145.6 on average (1,025,002 / 7,038).
+- **Greyscale JPEGs are accepted:** 574 of the 36,826 distinct images embedded are mode `L` (counted with Pillow from the prepared files of the index map); none failed.
+- **Explicit `output_dimension: 2048`** is accepted for text and image inputs.
+- **A 96-image request** took 1.2 s at the median and 12.9 s at most, inside the 30 s timeout.
+- **Pacing:** one request per 3.2 s (text) and per 16 s (image); no rate limit error from Cohere at these settings.
