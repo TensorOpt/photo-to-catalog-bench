@@ -1,8 +1,19 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.51, ready for implementation after the section 2 checks
+Status: design v2.8.52, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.52
+
+Settled with TO-240:
+- `replay` logs to `logs/replay_{ts}.log`. `--confirm-cost` without `--fill-missing-rerank` is an invalid combination (9.3).
+- The failure limit is checked by `run` and `analyze`; `replay` never exits non-zero for it.
+- A stage that failed in the source keeps its empty `r_billed` and `r_billed_live`; every other replayed rerank has `r_billed_live` 0.0 unless a fill-in call was made for it.
+- `calls_{ts}.jsonl` of a replay holds the source's lines in their original order, unchanged, followed by the `replay_fill` lines. A `replay_fill` line is written for each live request only; its `n_items_total` is the number of documents that request scored.
+- The fill-in estimate counts unique missing cache keys (a later query reuses an earlier query's fill-in), priced per slot at the source run's mean `r_billed` per document under token billing, and at one search unit per started block of 100 documents per live request under search-unit billing.
+- Diagnostics of a replay: `n_queries`, `failures` and `refusals` from the replayed records; `retries`, `cache`, `connections` from the `replay_fill` calls; one session.
+- Config drift between the replay's config and the source's: a warning, except a different rerank `billing_unit` or embedding dimension, which is a config error. Indexes are checked against their recorded `index_meta.json` (hash, rows, dimension, gallery, model), never re-derived from `data/prepared/`.
 
 ### Changes in v2.8.51
 
@@ -1164,7 +1175,7 @@ bench cache purge --namespace <ns>
 bench cache verify [--sample N]
 ```
 
-- **Invalid combinations fail at once** with a config error: `--query-set`, `--gallery` or `--variant` with `--variability`, `--resume` or `--materialize` (they take all three from the source run; otherwise `--query-set` and `--gallery` default to `defaults.query_set` and `defaults.gallery`); `index build --index text` with any `--variant`; `index build` with `--variant a-large` or `a+r-fast` (they need no index); `--variant a-large` while `variants.a-large.model_id` is null; `--gallery small-spin` with `--query-set mvr` or the reverse; `--smoke` with `--query-set spin` or `--gallery small-spin`; `--confirm-cost` or `--estimate-from` with `--smoke` or `--materialize`; `analyze` on a run with an untestable family member without `--allow-degenerate` (6.5); `analyze --run` given a run whose `run_mode` is `variability` (it belongs in `--variability-run`); `replay --run` given a variability run or a run with `materialized: false`.
+- **Invalid combinations fail at once** with a config error: `--query-set`, `--gallery` or `--variant` with `--variability`, `--resume` or `--materialize` (they take all three from the source run; otherwise `--query-set` and `--gallery` default to `defaults.query_set` and `defaults.gallery`); `index build --index text` with any `--variant`; `index build` with `--variant a-large` or `a+r-fast` (they need no index); `--variant a-large` while `variants.a-large.model_id` is null; `--gallery small-spin` with `--query-set mvr` or the reverse; `--smoke` with `--query-set spin` or `--gallery small-spin`; `--confirm-cost` or `--estimate-from` with `--smoke` or `--materialize`; `replay --confirm-cost` without `--fill-missing-rerank`; `analyze` on a run with an untestable family member without `--allow-degenerate` (6.5); `analyze --run` given a run whose `run_mode` is `variability` (it belongs in `--variability-run`); `replay --run` given a variability run or a run with `materialized: false`.
 - `--variant` (repeatable) adds that variant to every query in the same pass, so variants are paired with the main systems on the same queries; scheduling is in 5.1 (`a+r-fast` inside the caption pipeline, the others as their own pipelines). The latency warm-up (5.3) runs every active pipeline, variants included, so local GPU kernels are warm before the first measured query. Variant indexes must be built first (`index build --variant`).
 - The verify commands exit non-zero when their check fails (`passed` or `pointwise_passed` false), after writing their JSON file and printing the summary. A proxy cache hit (`is_proxy_cache_hit`, 5.3) on any verify request aborts the command with exit 1 before any JSON file is written.
 - Index directories are named `<index>-<gallery>-<resolution>-<model>-<cfg8>`, where `<model>` has every `/` replaced by `--` (`facebook--dinov2-large`) and `<cfg8>` is the first 8 hex characters of the SHA-256 of the canonical JSON of every index-relevant setting (model ID and revision, dimension, input type, `doc_char_cap`, `doc_byte_cap`, the template hash, preprocessing, gallery). Example: `image-full-small-embed-v5.0-pro-3fa2c19e`; text indexes omit the resolution.
@@ -1179,7 +1190,7 @@ bench cache verify [--sample N]
 | `run` (all modes) | `data/prepared/` (never `groups.csv`), `indexes/`, cache, `prices.yaml` (budget guard) | `runs/<ts>/`: `run_config_{ts}.json`, `progress.jsonl`, then `per_query_{ts}.csv`, `result_{ts}.csv`, `calls_{ts}.jsonl`, `query_vectors_{ts}.npz` (variability runs: `variability_{ts}.csv` instead of the per-query and vector files, 5.8); `logs/run_{ts}.log`; cache entries |
 | `verify cross-modal` | `data/prepared/products.jsonl`, `queries_mvr.csv` and its query images, `prices.yaml` if set; cache off | `verify/cross_modal_{ts}.json`; `logs/verify_cross_modal_{ts}.log`; a Markdown summary on stdout |
 | `verify rerank-pointwise` | `data/prepared/products.jsonl` and `queries_mvr.csv`, `prices.yaml` if set; cache off | `verify/rerank_pointwise_{ts}.json`; `logs/verify_rerank_pointwise_{ts}.log`; a Markdown summary on stdout |
-| `replay` | source run, `data/prepared/`, `indexes/`, cache (read only; read and write with `--fill-missing-rerank`, which also reads `prices.yaml`) | a new `runs/<ts>/` with the same files as `run`; cache entries only with `--fill-missing-rerank` |
+| `replay` | source run, `data/prepared/`, `indexes/`, cache (read only; read and write with `--fill-missing-rerank`, which also reads `prices.yaml`) | a new `runs/<ts>/` with the same files as `run`; cache entries only with `--fill-missing-rerank`; `logs/replay_{ts}.log` |
 | `analyze` | materialised run files, `data/prepared/groups.csv`, `products.jsonl` and the run's `queries_<query_set>.csv` (query image paths for the examples), the `index_meta.json` files named in `run_config_{ts}.json`, `prices.yaml`, optional variability run | in the run directory: `metrics_{ts}.csv`, `comparison_{ts}.csv`, `latency_comparison_{ts}.csv`, `analysis_{ts}.json` (common subset sizes, degenerate rows, families, Holm results, cost tables, observed discordance, caption variability), `summary.json`; `logs/analyze_{ts}.log` |
 | `report` | `summary.json` and the example images in `data/prepared/` | `runs/<ts>/report/` (rewritten whole): `report.md`, `examples.html`, `assets/` (copies of the example images), `plots/*.png`, `plots/*.svg`; `logs/report_{ts}.log` |
 | `cache *` | cache | cache (purge only); `stats` and `verify` print a Markdown summary on stdout |
@@ -1549,6 +1560,7 @@ Everything for one run lives in `runs/<run_id>/`, where `run_id` is the house UT
 | `logs/index_build_{ts}.log` | `index build` | House logging (in `paths.logs_dir`); includes the probe's cost estimate. |
 | `logs/analyze_{ts}.log` | `analyze` | House logging (in `paths.logs_dir`). |
 | `logs/report_{ts}.log` | `report` | House logging (in `paths.logs_dir`). |
+| `logs/replay_{ts}.log` | `replay` | House logging (in `paths.logs_dir`). |
 
 **`calls_{ts}.jsonl`**, one object per API call:
 
