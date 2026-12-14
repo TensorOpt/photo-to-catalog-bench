@@ -27,6 +27,7 @@ measured again: the new run directory carries the source run's timings, usage, f
 from __future__ import annotations
 
 import csv
+import itertools
 import math
 import re
 import shutil
@@ -711,31 +712,34 @@ def execute_replay(
     try:
         write_run_config(config, run_id, temporary, extra=_run_config_extra(plan, run_id, environment))
         completed_at = stamp(now())
-        calls_by_query: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        warmup_groups: list[tuple[str, list[dict[str, Any]]]] = []
-        for call in source.calls:
-            if call["phase"] == PHASE_WARMUP:
-                if warmup_groups and warmup_groups[-1][0] == call["query_id"]:
-                    warmup_groups[-1][1].append(call)
-                else:
-                    warmup_groups.append((call["query_id"], [call]))
-            else:
-                calls_by_query[call["query_id"]].append(call)
+        by_id = {query.record["query_id"]: query for query in plan.queries}
         header = set(per_query_header(source.variants))
+        # One line per run of consecutive source calls of the same query and kind, in the source's own order, so the
+        # copied calls come out line for line as they went in (DESIGN.md §5.9); a resumed source interleaves warm-up
+        # and measured lines.
+        groups: list[tuple[str, bool, list[dict[str, Any]]]] = []
+        measured_group: dict[str, list[dict[str, Any]]] = {}
+        for (query_id, is_warmup), calls in itertools.groupby(
+            source.calls, key=lambda call: (call["query_id"], call["phase"] == PHASE_WARMUP)
+        ):
+            if not is_warmup and query_id in measured_group:  # an earlier replay's fill-in rows sit at the end of its file
+                measured_group[query_id].extend(calls)
+                continue
+            group = list(calls)
+            groups.append((query_id, is_warmup, group))
+            if not is_warmup:
+                measured_group[query_id] = group
+        written: set[str] = set()
         with ProgressLog(temporary / PROGRESS_NAME) as log:
-            for query_id, group in warmup_groups:
-                log.append(progress_line(query_id, phase=PHASE_WARMUP, session=SESSION, completed_at=completed_at, calls=group))
-            for query in plan.queries:
-                if set(query.record) != header:
-                    raise ValueError("the replayed per-query record differs from the schema")
-                query_id = query.record["query_id"]
-                log.append(
-                    progress_line(
-                        query_id, phase=source.phase, session=SESSION, completed_at=completed_at,
-                        calls=[*calls_by_query[query_id], *fill_rows[id(query)]],
-                        record=query.record, rankings=query.rankings, vectors=query.vectors,
-                    )
-                )  # fmt: skip
+            for query_id, is_warmup, group in groups:
+                if is_warmup:
+                    log.append(progress_line(query_id, phase=PHASE_WARMUP, session=SESSION, completed_at=completed_at, calls=group))
+                    continue
+                written.add(query_id)
+                log.append(_measured_line(by_id[query_id], source, completed_at, group, fill_rows[id(by_id[query_id])], header))
+            for query in plan.queries:  # a query without calls in the source: its line follows the others
+                if query.record["query_id"] not in written:
+                    log.append(_measured_line(query, source, completed_at, [], fill_rows[id(query)], header))
         done = materialize(temporary)
         temporary.rename(target)
     except BaseException:
@@ -747,6 +751,18 @@ def execute_replay(
         run_id, source.run_id, done.n_queries, n_fill, target,
     )  # fmt: skip
     return ReplayResult(target, run_id, source.run_id, done.n_queries, n_fill)
+
+
+def _measured_line(
+    query: _Query, source: Source, completed_at: str, copied: list[dict[str, Any]], fill: list[dict[str, Any]], header: set[str]
+) -> dict[str, Any]:
+    """The ``progress.jsonl`` line of one replayed query: its copied calls, then its fill-in calls."""
+    if set(query.record) != header:
+        raise ValueError("the replayed per-query record differs from the schema")
+    return progress_line(
+        query.record["query_id"], phase=source.phase, session=SESSION, completed_at=completed_at,
+        calls=[*copied, *fill], record=query.record, rankings=query.rankings, vectors=query.vectors,
+    )  # fmt: skip
 
 
 def _run_config_extra(plan: ReplayPlan, run_id: str, environment: Callable[[], Mapping[str, Any]]) -> dict[str, Any]:

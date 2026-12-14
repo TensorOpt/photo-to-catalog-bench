@@ -44,6 +44,7 @@ from tests.unit.pipelines_world import StubCaptioner, provider_error
 from tests.unit.runner_world import (
     FAST_MODEL,
     N_PRODUCTS,
+    Killed,
     RunWorld,
     Stubs,
     artifact_names,
@@ -532,3 +533,19 @@ def test_replay_of_an_unchanged_run_reproduces_its_metrics_and_comparison_files_
     assert {row["hit@1"] for row in metrics} == {"0", "1"}  # a run with hits and misses: the comparison is not vacuous
     summary = json.loads((replayed / "summary.json").read_text())
     assert summary["replay_of"] == source.name and summary["flags"]["is_replay"] is True
+
+
+def test_a_replay_of_a_resumed_run_copies_its_calls_line_for_line_in_the_source_order(world: RunWorld) -> None:
+    world.stubs.act_on(world.run_order[3], "kill")
+    with pytest.raises(Killed):
+        world.run()
+    world.stubs.plan.clear()
+    source_run = world.only_run()
+    world.resume(source_run.name)  # session 1 warms up again, after session 0's three measured queries
+    source_calls = files(source_run, "calls", "jsonl").read_text().splitlines()
+    phases = [json.loads(line)["phase"] for line in source_calls]
+    first_measured = phases.index("measured")
+    assert "warmup" in phases[first_measured:], "the source must interleave warm-up and measured calls"
+    for config in (world.config, with_search(world.config, top_k=3)):  # unchanged, and a changed top set without fill-in
+        result = replay(world, source_run.name, config=config)[1]
+        assert files(result.run_dir, "calls", "jsonl").read_text().splitlines() == source_calls
