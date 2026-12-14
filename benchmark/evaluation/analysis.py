@@ -29,6 +29,8 @@ from benchmark.chains import (
 )
 from benchmark.common.models import Product
 from benchmark.config import (
+    A_LARGE,
+    A_R_FAST,
     ACCURACY_METRICS,
     EXAMPLE_SYSTEMS,
     HIT_METRICS,
@@ -75,8 +77,8 @@ CHAIN_CALL_SYSTEMS: Mapping[str, tuple[str, ...]] = {
     "A+R": ("A", "A+R"),
     "B": (SHARED_IMAGE_CALL_SYSTEM,),
     "C": (SHARED_IMAGE_CALL_SYSTEM,),
-    "a-large": ("a-large",),
-    "a+r-fast": ("A", "a+r-fast"),
+    A_LARGE: (A_LARGE,),
+    A_R_FAST: ("A", A_R_FAST),
 }
 Row = Mapping[str, Any]
 

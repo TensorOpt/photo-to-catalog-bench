@@ -85,7 +85,7 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
     "benchmark.config": ("benchmark.common",),
     "benchmark.io_csv": ("benchmark.common", "benchmark.config"),
     # The per-system call chains and the failed/refused rule (DESIGN.md §5.6): one home for the runner and the analysis.
-    "benchmark.chains": ("benchmark.io_csv",),
+    "benchmark.chains": ("benchmark.config", "benchmark.io_csv"),
     "benchmark.search": ("benchmark.common",),
     # The index build and loader (DESIGN.md §9.2): above the providers, which only it constructs a RateLimiter for.
     "benchmark.index": (
@@ -217,7 +217,7 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.evaluation",
         "benchmark.pricing",
     ),
-    "benchmark.report": ("benchmark.common", "benchmark.config", "benchmark.io_csv", "benchmark.report"),
+    "benchmark.report": ("benchmark.chains", "benchmark.common", "benchmark.config", "benchmark.io_csv", "benchmark.report"),
     "scripts": ("benchmark", "scripts"),
 }
 

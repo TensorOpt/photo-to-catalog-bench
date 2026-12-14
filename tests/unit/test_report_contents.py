@@ -46,12 +46,15 @@ def test_the_appendix_lists_failed_and_refused_query_ids_with_their_reason(tmp_p
     def mutate(summary: dict[str, Any]) -> None:
         summary["systems"]["A"].update(failed_query_ids=["mvr-failed-1", "mvr-failed-2"], refused_query_ids=["mvr-refused-1"], failures=2, refusals=1)
         summary["systems"]["B"].update(failed_query_ids=["mvr-b-failed"], failures=1)
+        summary["systems"]["A+R"].update(failed_query_ids=["mvr-r-only"], failures=1)
 
     _, text = _build(tmp_path, mutate)
     rows = {tuple(c.strip() for c in line.strip("|").split("|")) for line in _appendix(text).splitlines() if line.startswith("| ") and "mvr-" in line}
-    assert ("A", "transport failure (scored as a miss; left out of the examples)", "`mvr-failed-1`, `mvr-failed-2`") in rows
+    assert ("A", "transport failure in the system's chain (scored as a miss)", "`mvr-failed-1`, `mvr-failed-2`") in rows
     assert ("A", "caption refused (scored as a miss; stays in the examples)", "`mvr-refused-1`") in rows
-    assert ("B", "transport failure (scored as a miss; left out of the examples)", "`mvr-b-failed`") in rows
+    assert ("B", "transport failure in the system's chain (scored as a miss)", "`mvr-b-failed`") in rows
+    assert ("A+R", "transport failure in the system's chain (scored as a miss)", "`mvr-r-only`") in rows
+    assert not any(r[0] == "B" and r[1].startswith("caption refused") for r in rows)  # B cannot be refused
     assert not any("mvr-" in line for line in text.split("# Technical appendix")[0].splitlines() if "query_id" in line)  # IDs only in the appendix
 
 

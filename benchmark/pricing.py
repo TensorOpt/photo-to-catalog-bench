@@ -70,11 +70,11 @@ def components(system: str, models: PricedModels, prices: Prices) -> list[tuple[
             ]
         case "B" | "C":
             return [(EMBED, "q_embed_tokens", token_price(prices, models.embed_id, "image_input"))]
-        case "a-large":
+        case _ if system == A_LARGE:
             if models.large_vlm_id is None:
                 raise ValueError("a-large is not active in this run")
             return caption_parts(variant_prefix(A_LARGE), models.large_vlm_id)
-        case "a+r-fast":
+        case _ if system == A_R_FAST:
             if models.fast_rerank_id is None:
                 raise ValueError("a+r-fast is not active in this run")
             return [

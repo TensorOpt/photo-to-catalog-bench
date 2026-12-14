@@ -8,8 +8,8 @@ measured again: the new run directory carries the source run's timings, usage, f
   later live run may have overwritten. The indexes are the directories the source run recorded, loaded through the
   checked loader without recomputing ``<cfg8>`` (:func:`~benchmark.index.load_recorded_index`).
 - **Config** must equal the source run's snapshot in ``models``, ``defaults``, ``dataset``, ``variants`` and ``seed`` and
-  in the prompt hash; a difference is a ``ConfigError`` naming the sections, raised before any work. Only ``search``
-  may differ (DESIGN.md §5.9), so the replay prices, seeds and classifies exactly as its source.
+  in the prompt hash; a difference is a ``ConfigError`` naming the sections, raised before any work. Every other section
+  (``search`` and the operational ones) may differ (DESIGN.md §5.9), so the replay prices, seeds and classifies exactly as its source.
 - **Search** is recomputed for A, B, C, ``a-large`` and the open-weight variants from the recorded vectors, as in the live
   pass (:func:`~benchmark.runner.make_searchers`, :func:`~benchmark.runner.make_variant_searchers`), with ``b_k_final``,
   ``b_n_images_kept`` and the variants' ``_k_final`` and ``_n_images_kept`` recomputed. No model is loaded and the GPU is
@@ -278,8 +278,7 @@ def _check_config(config: Config, source: Source) -> None:
 
     A replay recomputes rankings from recorded inputs, so its ``run_config_{ts}.json`` must price, seed and classify
     exactly as its source: the ``models``, ``defaults``, ``dataset``, ``variants`` and ``seed`` sections and the
-    prompt hash must be equal. Only ``search`` (and the sections ``analyze`` reads from the current config anyway)
-    may differ. A ``ConfigError`` names every refused section.
+    prompt hash must be equal. Every other section may differ. A ``ConfigError`` names every refused section.
     """
     stored = source.stored
     refused = [section for section in differing_sections(config, stored["config"]) if section in REFUSED_DRIFT_SECTIONS]
@@ -287,8 +286,8 @@ def _check_config(config: Config, source: Source) -> None:
         refused.append(PROMPT_DRIFT_NAME)
     if refused:
         raise ConfigError(
-            f"the config differs from the one run {source.run_id} used in: {', '.join(refused)}; a replay may change "
-            f"only the search section ({', '.join(REFUSED_DRIFT_SECTIONS)} and the prompt must stay the same)"
+            f"the config differs from the one run {source.run_id} used in: {', '.join(refused)}; "
+            f"{', '.join(REFUSED_DRIFT_SECTIONS)} and the prompt must stay the same as in the source run"
         )
 
 

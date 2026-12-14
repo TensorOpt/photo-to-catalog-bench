@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from benchmark.config import A_LARGE, A_R_FAST
 from benchmark.io_csv import variant_prefix
 
 REASON_FAILURE, REASON_REFUSAL, REASON_CACHE_HIT, REASON_RETRY = "failure", "refusal", "cache_hit", "retry"
@@ -20,7 +21,7 @@ REASON_FAILURE, REASON_REFUSAL, REASON_CACHE_HIT, REASON_RETRY = "failure", "ref
 EXCLUSION_REASONS = (REASON_FAILURE, REASON_REFUSAL, REASON_CACHE_HIT, REASON_RETRY)
 
 #: The system a variant modifies (DESIGN.md §6.5): its automatic contrast is (variant, base).
-VARIANT_BASE: Mapping[str, str] = {"a-large": "A", "a+r-fast": "A+R", "b-dinov2": "B", "b-siglip2": "B"}
+VARIANT_BASE: Mapping[str, str] = {A_LARGE: "A", A_R_FAST: "A+R", "b-dinov2": "B", "b-siglip2": "B"}
 
 
 @dataclass(frozen=True)
@@ -54,8 +55,8 @@ def _open_weight(variant: str) -> Chain:
     )
 
 
-_LARGE = variant_prefix("a-large")
-_FAST = variant_prefix("a+r-fast")
+_LARGE = variant_prefix(A_LARGE)
+_FAST = variant_prefix(A_R_FAST)
 
 CHAINS: Mapping[str, Chain] = {
     "A": Chain("A", _A_ATTEMPTS, ("a_error",), "a_refused", "a_ms_total", "a_ms_total_incl_retries", _A_STAGES),
@@ -65,13 +66,13 @@ CHAINS: Mapping[str, Chain] = {
     ),
     "B": Chain("B", ("q_attempts",), ("q_error",), None, "b_ms_total", "b_ms_total_incl_retries", {"embed": "q_ms_embed", "search": "b_ms_search"}),
     "C": Chain("C", ("q_attempts",), ("q_error",), None, "c_ms_total", "c_ms_total_incl_retries", {"embed": "q_ms_embed", "search": "c_ms_search"}),
-    "a-large": Chain(
-        "a-large", (f"{_LARGE}vlm_attempts", f"{_LARGE}embed_attempts"), (f"{_LARGE}error",), f"{_LARGE}refused",
+    A_LARGE: Chain(
+        A_LARGE, (f"{_LARGE}vlm_attempts", f"{_LARGE}embed_attempts"), (f"{_LARGE}error",), f"{_LARGE}refused",
         f"{_LARGE}ms_total", f"{_LARGE}ms_total_incl_retries",
         {"caption": f"{_LARGE}ms_caption", "embed": f"{_LARGE}ms_embed", "search": f"{_LARGE}ms_search"},
     ),
-    "a+r-fast": Chain(
-        "a+r-fast", (*_A_ATTEMPTS, f"{_FAST}attempts"), ("a_error", f"{_FAST}error"), "a_refused", f"{_FAST}ms_total",
+    A_R_FAST: Chain(
+        A_R_FAST, (*_A_ATTEMPTS, f"{_FAST}attempts"), ("a_error", f"{_FAST}error"), "a_refused", f"{_FAST}ms_total",
         f"{_FAST}ms_total_incl_retries", {**_A_STAGES, "rerank": f"{_FAST}ms_rerank"},
     ),
     "b-dinov2": _open_weight("b-dinov2"),

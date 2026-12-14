@@ -7,6 +7,7 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from benchmark.chains import chain_of
 from benchmark.config import DISCORDANCE_MATCH_TOL, EXAMPLE_SYSTEMS, WARN_DISCORDANCE
 from benchmark.report.contrasts import (
     effect_header,
@@ -288,8 +289,9 @@ def _excluded_ids(summary: Mapping[str, Any]) -> list[str]:
     rows = []
     for system in ordered_systems(summary["systems"]):
         block = summary["systems"][system]
-        rows.append([system, "transport failure (scored as a miss; left out of the examples)", _id_cell(block["failed_query_ids"])])
-        rows.append([system, "caption refused (scored as a miss; stays in the examples)", _id_cell(block["refused_query_ids"])])
+        rows.append([system, "transport failure in the system's chain (scored as a miss)", _id_cell(block["failed_query_ids"])])
+        if chain_of(system).refused is not None:  # only a captioning system can be refused
+            rows.append([system, "caption refused (scored as a miss; stays in the examples)", _id_cell(block["refused_query_ids"])])
     return [
         "**Excluded and refused queries** (the IDs behind the counts above)",
         "",
