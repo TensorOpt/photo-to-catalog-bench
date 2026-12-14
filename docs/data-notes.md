@@ -192,3 +192,28 @@ The expected values below come from the data checks above and from the synthetic
 - Query IDs are `mvr-<16 hex>` and `spin-<16 hex>`; none contains a group or product ID.
 - A rerun of prepare in a fresh process with a different `PYTHONHASHSEED` gives an identical SHA-256 over all of `data/prepared/`; `data/raw/` is unchanged.
 - Record peak memory and wall time.
+
+### Results of the first real fetch and prepare (2026-12-13)
+
+Fetch: three sessions (the worker restarted twice; each restart resumed from the walk's progress files), logs `logs/data_fetch_20261213T130911Z.log` and the run of 18:33 UTC. Prepare: `logs/data_prepare_20261213T194439Z.log`, Pillow 13.0.0, seed 20261212.
+
+Fetch:
+- Selection: 40,156 candidate listings, **5,727 renders** (expected about 1,500 to 2,000: the estimate was wrong, one render per candidate listing of every MVR group with renders), 1,250 spin groups (as expected), 93,104 spin frames, 0 originals. Identical in every session.
+- Member index of `abo-benchmark-material.tar`: **5,563,416 members**, written 2026-12-13 19:35 UTC; no `TarIndexError`, no duplicate-member warning. Coverage check: sorted by `data_offset`, no gap larger than 2 KB between one member's data end and the next member, over the whole 289,993,809,920-byte archive.
+- Manifest: 98,767 objects selected, **83 absent (all renders)**, 0 failed. Each absent render belongs to one of 83 MVR products that have no directory at all in the render archive (the archive holds 7,679 product directories), so the absences are a property of the dataset, not of the walk. Prepare treats them like invalid renders (3.3); 22 of them were a group's first-choice listing and fell back.
+- Disk after fetch: `data/raw/` about 15 GB: archives 3.2 GB, extracted images 3.6 GB, listings 84 MB, renders 312 MB, member index and walk progress 1.3 GB, **spin frames 6.5 GB** (expected about 3 GB: frames average about 70 KB, not about 32 KB).
+- Walk speed: about 285 to 425 members/s; about 4.5 h of walking in total, split across the sessions.
+- `abo-images-small.tar` contains `images/metadata/images.csv.gz`, byte-identical to the standalone copy (SHA-256 `915263ef…`); extraction skips standalone keys (recorded earlier).
+
+Prepare (wall time 502 s, peak RSS 1.84 GB):
+- Gallery 122,573 of 147,702 listings (as expected). Exclusions: `no_english_item_name` 24,968, `two_mvr_groups` 19, `no_valid_image` 142 (all as expected); images `invalid` 756; groups `no_query_listing` 130; renders `absent` 22; spin frames `phash_match` 3.
+- `with_renders_by_split`: train 478, val 529, test 327 (as expected). Usable groups **1,204** (expected about 1,205), reserved 40, measured **1,164**.
+- `listings_joined_mvr_by_spin` 3, `turntable_groups` 6, `spin_ids_shared_by_two_mvr_groups` 1 (as expected).
+- Spin queries 1,000 from 1,000 groups walked (slice of 1,250), `fetched_slice_exhausted` false, `yaw_method` metadata.
+- `re_encoded_small_images` 0, `original_fallbacks` 0, `capped_documents` 39, `max_doc_text_bytes` 2,069, catalog images 583,194.
+- Power check at N = 1,164: MDE 0.030 / 0.045 / 0.055 at discordance 0.1 / 0.2 / 0.3, all reachable.
+- The 3 `phash_match` rejections (`B075YM2VGY` frame 9, distance 8; `B07661VJ65` frame 9, distance 6; `B077X8BY9D` frame 11, distance 4), inspected by eye: each is a slightly turned view of the same flat wall-art print as one of the product's catalog images, so all three are real leaks and the threshold of 8 is right on these.
+- 20 random query JPEGs per set: all decode as RGB; file size and SHA-512 match `queries_*.csv`. MVR long side 512 for all 20. Spin long side 768, except **6 of 1,000 spin queries** whose source frames are smaller (646 × 441 three times, 645 × 440, 613 × 732, 157 × 546); they keep the source size, since frames are never upscaled.
+- Query IDs: all `mvr-<16 hex>` and `spin-<16 hex>`; none contains its group or product ID. Roles in `queries_mvr.csv`: 1,164 measured, 20 warm-up, 20 smoke.
+- Reproducibility: a second prepare in a fresh process with `PYTHONHASHSEED=12345` gave a byte-identical `data/prepared/` (SHA-256 of all 332,462 files) and left `data/raw/` unchanged (paths, sizes, mtimes).
+- Second fetch (2026-12-14, 379 s, almost all of it the selection): exit 0, same selection and manifest counts, `fetch_manifest.csv` byte-identical (rewritten, so only its mtime changed); no other file in `data/raw/` changed (paths, sizes, mtimes). The fetch log does not record HTTP requests, so "no requests" is inferred from the unchanged files, not counted.
