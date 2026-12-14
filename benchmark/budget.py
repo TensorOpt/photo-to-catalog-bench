@@ -17,7 +17,9 @@ from pathlib import Path
 from typing import Any
 
 from benchmark.common.logging_setup import get_logger
+from benchmark.common.usage import GPU_SECONDS_FIELD, SECONDS_PER_HOUR
 from benchmark.config import (
+    OPEN_WEIGHT_VARIANTS,
     Config,
     ConfigError,
     Prices,
@@ -25,7 +27,7 @@ from benchmark.config import (
     rerank_unit_price,
     token_price,
 )
-from benchmark.io_csv import RUN_MODE_SMOKE
+from benchmark.io_csv import RUN_MODE_SMOKE, variant_prefix
 from benchmark.pipelines import A_LARGE, A_R_FAST, SEARCH_UNIT_BLOCK_DOCUMENTS
 
 logger = get_logger(__name__)
@@ -47,8 +49,8 @@ def require_run_prices(config: Config, prices: Prices, variants: Sequence[str]) 
     """``ConfigError`` listing every price a run of ``variants`` needs and ``prices.yaml`` lacks (DESIGN.md §9.6).
 
     The embedding model (text price, and ``image_input``: B and C embed the query image), the pinned VLM, the
-    reranker, and the API-based variant models: ``a-large``'s VLM and the Fast reranker. The open-weight variants,
-    priced from ``gpu``, cannot run yet (the runner refuses them before this point).
+    reranker, and the API-based variant models: ``a-large``'s VLM and the Fast reranker. The open-weight variants are
+    priced from ``prices.yaml -> gpu`` (``type`` and ``price_per_hour``), not under ``models``.
     """
     rerank_ids = [config.models.rerank.model_id]
     if A_R_FAST in variants:
@@ -58,6 +60,7 @@ def require_run_prices(config: Config, prices: Prices, variants: Sequence[str]) 
         model_ids=[config.models.embed.model_id, *rerank_ids],
         generative_model_ids=_vlm_ids(config, variants),
         image_input_for=[config.models.embed.model_id],
+        gpu=any(variant in OPEN_WEIGHT_VARIANTS for variant in variants),
     )
 
 
@@ -210,7 +213,8 @@ def estimate_cost(
     """The cost of ``n_queries`` queries plus ``n_warmup`` warm-up queries at the usage of ``smoke_run`` (DESIGN.md §9.6).
 
     Per query: the VLM (input and output tokens), the caption embedding (text price), the rerank (``r_billed``) and the
-    query-image embedding (``image_input``), plus the same for ``a-large`` and the Fast reranker when active. A refused
+    query-image embedding (``image_input``), plus the same for ``a-large`` and the Fast reranker when active, and the GPU
+    seconds of each open-weight variant at the hourly GPU price (the lower bound at full utilisation, DESIGN.md §5.4). A refused
     caption leaves its query out of the caption-pipeline averages only; the query-image embedding uses every query. ``ConfigError`` for a price in a unit that does not match the run's rerank
     billing unit.
     """
@@ -237,6 +241,13 @@ def estimate_cost(
         fast_id = config.variants.a_r_fast.rerank_model_id
         components["a+r-fast rerank"] = ("v_a_r_fast_billed", rerank_unit_price(config.models.rerank.billing_unit, prices, fast_id))
         refused["v_a_r_fast_billed"] = "a_refused"
+    gpu_price = prices.gpu.price_per_hour
+    for variant in (v for v in variants if v in OPEN_WEIGHT_VARIANTS):
+        if gpu_price is None:
+            raise ConfigError("prices.yaml: gpu.price_per_hour is null, but an open-weight variant runs on the GPU")
+        column = f"{variant_prefix(variant)}{GPU_SECONDS_FIELD}"
+        components[f"{variant} gpu (lower bound)"] = (column, gpu_price / SECONDS_PER_HOUR)  # lower bound: full utilisation (DESIGN.md §5.4)
+        refused[column] = None  # the image pipeline does not depend on the caption
     averages = _averages(smoke_run, [column for column, _ in components.values()], refused)
     per_query = {name: averages[column] * unit_price for name, (column, unit_price) in components.items()}
     per_query_total = sum(per_query.values())

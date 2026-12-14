@@ -7,8 +7,10 @@ measured again: the new run directory carries the source run's timings, usage, f
   (``query_vectors_{ts}.npz``) and the recorded rerank scores (``result_{ts}.csv``), never from the cache, which a
   later live run may have overwritten. The indexes are the directories the source run recorded, loaded through the
   checked loader without recomputing ``<cfg8>`` (:func:`~benchmark.index.load_recorded_index`).
-- **Search** is recomputed for A, B, C and ``a-large`` from the recorded vectors, as in the live pass
-  (:func:`~benchmark.runner.make_searchers`), with ``b_k_final`` and ``b_n_images_kept`` recomputed.
+- **Search** is recomputed for A, B, C, ``a-large`` and the open-weight variants from the recorded vectors, as in the live
+  pass (:func:`~benchmark.runner.make_searchers`, :func:`~benchmark.runner.make_variant_searchers`), with ``b_k_final``,
+  ``b_n_images_kept`` and the variants' ``_k_final`` and ``_n_images_kept`` recomputed. No model is loaded and the GPU is
+  not used: the variants' timings and ``gpu_seconds`` are copied like every other measurement.
 - **Rerank**, per query and per rerank model: when A's top documents are the same set as in the source run, A+R (and
   ``a+r-fast``) keep their recorded rankings, scores and ``r_billed`` and the cache is not read. Otherwise the
   documents still in the set keep their recorded scores and only the documents new to it are scored, from the cache
@@ -67,6 +69,7 @@ from benchmark.index import (
     INDEX_IMAGE,
     INDEX_TEXT,
     IndexIntegrityError,
+    LoadedIndex,
     load_recorded_index,
 )
 from benchmark.io_csv import (
@@ -97,6 +100,7 @@ from benchmark.pipelines import (
     billing_field,
     live_usage,
     rerank_billed,
+    variant_vector_key,
 )
 from benchmark.runner import (
     PROGRESS_NAME,
@@ -111,6 +115,7 @@ from benchmark.runner import (
     describe_environment,
     differing_sections,
     make_searchers,
+    make_variant_searchers,
     materialize,
     progress_line,
     rerank_billing_unit,
@@ -199,9 +204,8 @@ class Source:
 def load_source(config: Config, run_id: str) -> Source:
     """Read run ``run_id`` for replay (DESIGN.md §5.9, §9.3).
 
-    ``ConfigError`` for a run that cannot be replayed: a variability run, a run that is not materialised, or one with
-    an open-weight variant (their indexes and variants are not implemented). ``ReplayInputError`` when its files
-    disagree. A missing file is a ``FileNotFoundError``.
+    ``ConfigError`` for a run that cannot be replayed: a variability run or a run that is not materialised.
+    ``ReplayInputError`` when its files disagree. A missing file is a ``FileNotFoundError``.
     """
     run_dir = config.paths.runs_dir / run_id
     if not run_dir.is_dir():
@@ -215,8 +219,6 @@ def load_source(config: Config, run_id: str) -> Source:
     if stored.get("materialized") is not True:
         raise ConfigError(f"run {run_id} is not materialised (materialized is not true): run `bench run --materialize {run_id}` first")
     variants = tuple(stored["variants"])
-    if open_weight := [variant for variant in variants if variant in OPEN_WEIGHT_VARIANTS]:
-        raise ConfigError(f"run {run_id} has the open-weight variant {open_weight[0]}: replay of its index and variant is not implemented")
     _, timestamp = run_config_path(run_dir)
     records = _read_per_query(run_dir / f"per_query_{timestamp}.csv", variants)
     rankings = read_results_csv(run_dir / f"result_{timestamp}.csv")
@@ -284,13 +286,48 @@ def _check_config(config: Config, source: Source) -> None:
         logger.warning("the config differs from the one run %s used in: %s", source.run_id, ", ".join(differing))
 
 
+def _variant_of(source: Source, index: LoadedIndex) -> str:
+    """The open-weight variant a recorded image index belongs to, by its model; ``IndexIntegrityError`` unless it is one."""
+    stored = source.stored
+    owners = [
+        variant
+        for variant in source.variants
+        if variant in OPEN_WEIGHT_VARIANTS and stored["config"]["variants"][variant]["hf_model"] == index.meta["model_id"]
+    ]
+    if len(owners) != 1:
+        raise IndexIntegrityError(
+            f"run {source.run_id} recorded an image index of model {index.meta['model_id']} that belongs to {len(owners)} of its variants"
+        )
+    variant = owners[0]
+    for key, wanted in (
+        ("model_revision", stored["resolved_models"][variant]["revision"]),
+        ("dimension", stored["resolved_models"][variant]["dimension"]),
+        ("gallery", stored["gallery"]),
+    ):
+        if index.meta[key] != wanted:
+            raise IndexIntegrityError(f"the {variant} index: {key} is {index.meta[key]!r}, run {source.run_id} used {wanted!r}")
+    return variant
+
+
 def _load_recorded_indexes(source: Source) -> Indexes:
-    """Both indexes of the source run, from the directories it recorded, through the checked loader (DESIGN.md §4.8)."""
+    """Every index of the source run, from the directories it recorded, through the checked loader (DESIGN.md §4.8).
+
+    The text and image index of the main systems, and the image index of each open-weight variant the run had. Nothing
+    is resolved from the config: a replay never loads a model, so it never recomputes ``<cfg8>``.
+    """
     stored = source.stored
     loaded = {}
+    variant_indexes: dict[str, LoadedIndex] = {}
+    embed_model = stored["config"]["models"]["embed"]["model_id"]
     for record in stored["indexes"]:
         index = load_recorded_index(Path(record["directory"]), record["index_meta_sha256"])
         kind = index.meta["index"]
+        if kind == INDEX_IMAGE and index.meta["model_id"] != embed_model:  # an open-weight variant's index
+            variant = _variant_of(source, index)
+            if variant in variant_indexes:
+                raise IndexIntegrityError(f"run {source.run_id} recorded two indexes for {variant}")
+            variant_indexes[variant] = index
+            continue
         if kind in loaded:
             raise IndexIntegrityError(f"run {source.run_id} recorded two {kind} indexes")
         for key, wanted in (
@@ -306,7 +343,10 @@ def _load_recorded_indexes(source: Source) -> Indexes:
     for kind in (INDEX_TEXT, INDEX_IMAGE):
         if kind not in loaded:
             raise IndexIntegrityError(f"run {source.run_id} recorded no {kind} index")
-    return Indexes(loaded[INDEX_TEXT], loaded[INDEX_IMAGE], [dict(record) for record in stored["indexes"]])
+    for variant in source.variants:
+        if variant in OPEN_WEIGHT_VARIANTS and variant not in variant_indexes:
+            raise IndexIntegrityError(f"run {source.run_id} recorded no index for the variant {variant}")
+    return Indexes(loaded[INDEX_TEXT], loaded[INDEX_IMAGE], [dict(record) for record in stored["indexes"]], variant_indexes)
 
 
 # --- one query -----------------------------------------------------------------------------------
@@ -407,6 +447,7 @@ def _replay_query(
     source: Source,
     record: Mapping[str, Any],
     searchers: tuple[ExactSearcher, ImageProductSearcher],
+    variant_searchers: Mapping[str, ImageProductSearcher],
     shares: Mapping[tuple[str, str], float | None],
     doc_texts: _DocTexts,
 ) -> _Query:
@@ -445,6 +486,19 @@ def _replay_query(
         found = image_searcher.search_with_stats(image_vector, top_k=top_k)
         rankings["B"], row["b_k_final"], row["b_n_images_kept"] = found.docs, found.k_final, found.n_images_kept
         rankings["C"] = text_searcher.search(image_vector, top_k=top_k)
+
+    for variant in source.variants:
+        if variant not in OPEN_WEIGHT_VARIANTS:
+            continue
+        prefix = variant_prefix(variant)
+        rankings[variant] = []
+        if row[f"{prefix}error"] is None:
+            variant_vector = vectors[variant_vector_key("image", variant)]
+            if variant_vector is None:
+                raise ReplayInputError(f"query {query_id}: no recorded {variant} vector, though that pipeline did not fail")
+            found = variant_searchers[variant].search_with_stats(variant_vector, top_k=top_k)
+            rankings[variant] = found.docs
+            row[f"{prefix}k_final"], row[f"{prefix}n_images_kept"] = found.k_final, found.n_images_kept
     return query
 
 
@@ -557,12 +611,13 @@ def plan_replay(config: Config, run_id: str, *, fill_missing_rerank: bool, make_
     _check_config(config, source)
     indexes = _load_recorded_indexes(source)
     searchers = make_searchers(config, indexes)
+    variant_searchers = make_variant_searchers(config, indexes)
     apply_faiss_threads(config.search.faiss_threads)
     assert_faiss_threads(config.search.faiss_threads)
     prepared = prepared_path(config.paths.data_dir)
     doc_texts = _DocTexts(prepared)
     shares = _source_shares(source)
-    queries = tuple(_replay_query(config, source, record, searchers, shares, doc_texts) for record in source.records)
+    queries = tuple(_replay_query(config, source, record, searchers, variant_searchers, shares, doc_texts) for record in source.records)
     jobs = [job for query in queries for job in query.jobs if job.send_ids]
     logger.info(
         "replay of %s: %d queries searched again, %d rerank request(s) need scores for a changed top set",

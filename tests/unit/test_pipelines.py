@@ -46,6 +46,8 @@ from tests.unit.pipelines_world import (
     provider_error,
     stored_namespaces,
 )
+from tests.unit.variant_world import EMBED_MS as GPU_EMBED_MS
+from tests.unit.variant_world import GPU_SECONDS_PER_IMAGE, PREPROCESS_MS
 
 ABS_TOL = 1e-6
 
@@ -568,6 +570,34 @@ def test_an_image_variant_pipeline_takes_any_image_embedder_and_has_no_c(cache: 
     assert world.events == ["embed_image", "search_B"]
     assert len(out.rankings["b-dinov2"]) == TOP_K
     assert out.calls[0].system == "b-dinov2"
+
+
+def test_an_open_weight_variant_fills_its_preprocess_embed_total_and_gpu_columns(cache: DiskCache) -> None:
+    world = make_image_world(cache, with_c=False, pipeline_id="b-dinov2", gpu=True)
+    f = world.pipeline.run(world.query).fields
+    assert_close(f["v_b_dinov2_ms_preprocess"], PREPROCESS_MS)
+    assert_close(f["v_b_dinov2_ms_embed"], GPU_EMBED_MS)
+    assert_close(f["v_b_dinov2_ms_search"], SEARCH_TICK_MS)
+    assert_close(f["v_b_dinov2_ms_total"], PREPROCESS_MS + GPU_EMBED_MS + SEARCH_TICK_MS)
+    assert_close(f["v_b_dinov2_gpu_seconds"], GPU_SECONDS_PER_IMAGE)  # the usage of the one image of the call
+    assert f["v_b_dinov2_error"] is None and f["v_b_dinov2_k_final"] is not None
+
+
+def test_a_cached_variant_embedding_keeps_the_gpu_seconds_and_empties_the_timings(cache: DiskCache) -> None:
+    world = make_image_world(cache, mode=CacheMode.READ_WRITE, with_c=False, pipeline_id="b-dinov2", gpu=True)
+    world.pipeline.run(world.query)
+    f = world.pipeline.run(world.query).fields
+    assert f["v_b_dinov2_ms_preprocess"] is None and f["v_b_dinov2_ms_embed"] is None and f["v_b_dinov2_ms_total"] is None
+    assert_close(f["v_b_dinov2_gpu_seconds"], GPU_SECONDS_PER_IMAGE)  # the stored usage, so a cached smoke run still prices
+    assert_close(f["v_b_dinov2_ms_search"], SEARCH_TICK_MS)
+
+
+def test_a_variant_call_is_a_local_embed_stage_of_its_own_pipeline(cache: DiskCache) -> None:
+    world = make_image_world(cache, with_c=False, pipeline_id="b-siglip2", gpu=True)
+    out = world.pipeline.run(world.query)
+    (call,) = out.calls
+    assert (call.pipeline, call.system, call.call) == ("b-siglip2", "b-siglip2", "local_embed")
+    assert call.report.namespace.startswith("local_embed/")
 
 
 # --- pipeline order -----------------------------------------------------------------------------

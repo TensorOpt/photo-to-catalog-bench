@@ -102,7 +102,12 @@ class FailedAttempt:
 
 @dataclass(frozen=True)
 class CallRecord:
-    """HTTP-level result of one API call (DESIGN.md §10.3)."""
+    """HTTP-level result of one API call (DESIGN.md §10.3).
+
+    A ``local_embed`` call of an open-weight variant (DESIGN.md §4.6, §10.4) has no connection: ``connection_reused``,
+    ``stale_reconnects`` and ``cache_status`` are ``None``, ``attempts`` is 1, and ``ms_preprocess`` holds the CPU time
+    of decoding, padding and the processor (every other call leaves it ``None``).
+    """
 
     attempts: int
     failed_attempts: tuple[FailedAttempt, ...]
@@ -110,9 +115,10 @@ class CallRecord:
     ms_incl_retries: float
     usage: Mapping[str, Any] | None
     connection_reused: bool | None
-    stale_reconnects: int
+    stale_reconnects: int | None
     error_code: str | None
     cache_status: str | None
+    ms_preprocess: float | None = None
 
 
 class CallError(RuntimeError):

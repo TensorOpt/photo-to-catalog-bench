@@ -212,13 +212,6 @@ def test_a_failing_batch_exits_one_leaving_no_final_file_and_a_log(world: World)
     assert len(calls) == 2 and len(world.http.sent) == 4  # one failed, one ok, then the two remaining batches
 
 
-def test_a_variant_flag_is_not_part_of_this_command(world: World) -> None:
-    with pytest.raises(SystemExit) as exit_info:
-        index_build.main(world.args("--index", "image", "--gallery", "full", "--variant", "b-dinov2"))
-    assert exit_info.value.code == 2
-    assert world.http.sent == []
-
-
 @pytest.mark.parametrize("bad", [["--index", "audio", "--gallery", "full"], ["--index", "text", "--gallery", "medium"], ["--index", "text"]])
 def test_invalid_arguments_fail_before_any_work(world: World, bad: list[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:

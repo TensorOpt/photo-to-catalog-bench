@@ -404,7 +404,7 @@ def test_documents_that_the_reranker_could_truncate_are_refused(world: RunWorld)
 
 @pytest.mark.parametrize(
     ("variants", "message"),
-    [(("b-dinov2",), "open-weight"), (("b-siglip2",), "open-weight"), (("nope",), "unknown variant"), (("a-large", "a-large"), "duplicate")],
+    [(("nope",), "unknown variant"), (("a-large", "a-large"), "duplicate"), (("b-dinov2", "b-dinov2"), "duplicate")],
 )
 def test_an_unsupported_or_invalid_variant_is_refused(world: RunWorld, variants: tuple[str, ...], message: str) -> None:
     with pytest.raises(ConfigError, match=message):

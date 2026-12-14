@@ -1084,6 +1084,17 @@ def output_dimension_of(embed: EmbedConfig) -> int:
     return embed.output_dimension
 
 
+def open_weight_config(config: Config, variant: str) -> OpenWeightVariant:
+    """The ``variants.<id>`` block of an open-weight variant; ``ValueError`` for any other ID."""
+    match variant:
+        case "b-dinov2":
+            return config.variants.b_dinov2
+        case "b-siglip2":
+            return config.variants.b_siglip2
+        case _:
+            raise ValueError(f"{variant!r} is not an open-weight variant; expected one of {OPEN_WEIGHT_VARIANTS}")
+
+
 def require_output_dimension(config: Config) -> None:
     """``ConfigError`` if ``models.embed.output_dimension`` is null (DESIGN.md §9.6)."""
     output_dimension_of(config.models.embed)

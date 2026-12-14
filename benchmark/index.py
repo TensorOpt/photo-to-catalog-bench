@@ -7,7 +7,8 @@ checks the row count, both file hashes and that model, dimension, preprocessing 
 :class:`IndexSettings`.
 
 The settings that make an index what it is (:class:`IndexSettings`) are data: the model revision and the
-``preprocess`` object are fields, not code paths, so an open-weight variant fills them in and changes nothing here.
+``preprocess`` object are fields, not code paths, so an open-weight variant fills them in and changes nothing in the
+loader. A variant's build is the same build over a different embedder: usage is GPU seconds instead of tokens.
 Everything is built from the unique inputs of the gallery: products with identical ``doc_text`` and images with
 identical bytes share one cache key and are embedded once (DESIGN.md §5.5).
 """
@@ -37,11 +38,15 @@ from benchmark.common.cache import (
 from benchmark.common.determinism import canonical_json, derive_rng, freeze, thaw
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import CallError, sha512_hex
+from benchmark.common.usage import GPU_SECONDS_FIELD, SECONDS_PER_HOUR
 from benchmark.config import (
+    OPEN_WEIGHT_VARIANTS,
     PRICE_UNIT_BILLING,
+    VARIANT_IDS,
     Config,
     ConfigError,
     Prices,
+    open_weight_config,
     output_dimension_of,
     require_prices,
 )
@@ -73,6 +78,14 @@ from benchmark.providers.inference import (
     CohereEmbedder,
     HttpClient,
     RateLimiter,
+)
+from benchmark.providers.local_image import (
+    LoadedVariant,
+    LocalEmbeddingError,
+    ResolvedVariant,
+    VariantLoader,
+    load_variant,
+    preprocess_settings,
 )
 from benchmark.search import normalise_rows
 
@@ -341,19 +354,55 @@ def cohere_index_settings(config: Config, gallery_rows: GalleryRows, *, index: s
         raise ValueError(f"unknown index kind {index!r}, expected one of {INDEX_KINDS}")
 
 
-def _resolve(config: Config, prepared_dir: Path, *, index: str, gallery: str) -> tuple[GalleryRows, IndexSettings]:
+def open_weight_index_settings(gallery_rows: GalleryRows, resolved: ResolvedVariant, *, gallery: str) -> IndexSettings:
+    """The :class:`IndexSettings` of an open-weight variant's image index (DESIGN.md §4.8).
+
+    The model ID is the Hugging Face repo, the revision the resolved commit SHA, ``input_type`` null, and ``preprocess``
+    the pad object with the input size from ``variants.<id>.image_size`` (carried by ``resolved``, which the loader fills
+    from the config, never from the processor) and the processor's resample as a plain int. The Cohere settings
+    (``output_dimension``) are not ingredients.
+    """
+    _check_kind(INDEX_IMAGE, gallery)
+    return IndexSettings(
+        index=INDEX_IMAGE,
+        gallery=gallery,
+        resolution=gallery_rows.resolution,
+        model_id=resolved.hf_model,
+        model_revision=resolved.revision,
+        dimension=resolved.dimension,
+        input_type=None,
+        preprocess=preprocess_settings(resolved.image_size, resolved.resample),
+        doc_char_cap=None,
+        doc_byte_cap=None,
+        doc_template_sha256=None,
+        gallery_data_sha256=gallery_rows.data_sha256,
+    )
+
+
+def _resolve(
+    config: Config, prepared_dir: Path, *, index: str, gallery: str, variant: ResolvedVariant | None = None
+) -> tuple[GalleryRows, IndexSettings]:
     _check_kind(index, gallery)
     meta = read_prepare_meta(prepared_dir)  # a prepare that failed half-way left none
     if index == INDEX_TEXT:
         check_doc_caps(meta, config)  # the hash claims the config's caps, so the documents must have them
     resolution = catalog_resolution(config, gallery) if index == INDEX_IMAGE else None
     rows = read_gallery_rows(prepared_dir, index=index, gallery=gallery, resolution=resolution)
+    if variant is not None:
+        if index != INDEX_IMAGE:
+            raise ConfigError(f"variant {variant.variant} has an image index only, not a {index} index")
+        return rows, open_weight_index_settings(rows, variant, gallery=gallery)
     return rows, cohere_index_settings(config, rows, index=index, gallery=gallery)
 
 
-def expected_settings(config: Config, prepared_dir: Path, *, index: str, gallery: str) -> IndexSettings:
-    """The settings a command expects of its index, from the config and ``data/prepared/`` (what ``run`` loads by)."""
-    return _resolve(config, prepared_dir, index=index, gallery=gallery)[1]
+def expected_settings(
+    config: Config, prepared_dir: Path, *, index: str, gallery: str, variant: ResolvedVariant | None = None
+) -> IndexSettings:
+    """The settings a command expects of its index, from the config and ``data/prepared/`` (what ``run`` loads by).
+
+    ``variant`` (the resolved model of an open-weight variant) selects that variant's image index.
+    """
+    return _resolve(config, prepared_dir, index=index, gallery=gallery, variant=variant)[1]
 
 
 # --- loading (DESIGN.md §4.8) ---------------------------------------------------------------------------------------
@@ -502,19 +551,43 @@ class BuildPlan:
 
     settings: IndexSettings
     gallery: GalleryRows
-    token_field: str
-    price_per_1m_tokens: float
+    usage_field: str
+    usage_unit: str
+    price: float
+    usage_per_price: float
     directory: Path
     seed: int
+    variant: LoadedVariant | None = None
+
+    @property
+    def price_per_usage_unit(self) -> float:
+        return self.price / self.usage_per_price
 
 
-def plan_build(config: Config, prices: Prices, *, index: str, gallery: str) -> BuildPlan:
+#: Tokens per price unit of a ``per_1m_tokens`` embedding model (DESIGN.md §5.4).
+TOKENS_PER_PRICE = 1_000_000.0
+USAGE_TOKENS = "tokens"
+
+
+def plan_build(
+    config: Config,
+    prices: Prices,
+    *,
+    index: str,
+    gallery: str,
+    variant: str | None = None,
+    load: VariantLoader = load_variant,
+) -> BuildPlan:
     """Validate a build and resolve its inputs, before any paid call (DESIGN.md §4.8, §9.6).
 
     ``ConfigError`` for a null ``output_dimension``, a null ``batch_size_image`` (image index) or a missing price;
-    ``PreparedDataError`` for missing, unfinished or stale prepared data.
+    ``PreparedDataError`` for missing, unfinished or stale prepared data. With ``variant`` (``b-dinov2`` or ``b-siglip2``,
+    image index only) the model is priced from ``prices.yaml -> gpu`` and loaded last, after every cheaper check, through
+    ``load`` (it resolves the revision, the resample and the dimension the settings need).
     """
     _check_kind(index, gallery)
+    if variant is not None:
+        return _plan_variant_build(config, prices, index=index, gallery=gallery, variant=variant, load=load)
     embed = config.models.embed
     output_dimension_of(embed)
     if index == INDEX_IMAGE and embed.batch_size_image is None:
@@ -534,10 +607,42 @@ def plan_build(config: Config, prices: Prices, *, index: str, gallery: str) -> B
     return BuildPlan(
         settings=settings,
         gallery=rows,
-        token_field=IMAGE_TOKEN_FIELD if index == INDEX_IMAGE else TEXT_TOKEN_FIELD,
-        price_per_1m_tokens=price,
+        usage_field=IMAGE_TOKEN_FIELD if index == INDEX_IMAGE else TEXT_TOKEN_FIELD,
+        usage_unit=USAGE_TOKENS,
+        price=price,
+        usage_per_price=TOKENS_PER_PRICE,
         directory=index_directory(config.paths.index_dir, settings),
         seed=config.seed,
+    )
+
+
+def _plan_variant_build(
+    config: Config, prices: Prices, *, index: str, gallery: str, variant: str, load: VariantLoader
+) -> BuildPlan:
+    if variant not in VARIANT_IDS:
+        raise ConfigError(f"unknown variant {variant!r}; expected one of {VARIANT_IDS}")
+    if variant not in OPEN_WEIGHT_VARIANTS:
+        raise ConfigError(f"variant {variant} needs no index: only {', '.join(OPEN_WEIGHT_VARIANTS)} have one (DESIGN.md §9.3)")
+    if index != INDEX_IMAGE:
+        raise ConfigError(f"variant {variant} has an image index: use --index image, not --index {index} (DESIGN.md §9.3)")
+    require_prices(prices, model_ids=(), generative_model_ids=(), gpu=True)
+    price = prices.gpu.price_per_hour
+    assert price is not None  # require_prices checked it
+    prepared = config.paths.data_dir / "prepared"
+    read_prepare_meta(prepared)
+    rows = read_gallery_rows(prepared, index=index, gallery=gallery, resolution=catalog_resolution(config, gallery))
+    loaded = load(variant, open_weight_config(config, variant))  # last: it puts a model on the GPU
+    settings = open_weight_index_settings(rows, loaded.resolved, gallery=gallery)
+    return BuildPlan(
+        settings=settings,
+        gallery=rows,
+        usage_field=GPU_SECONDS_FIELD,
+        usage_unit=GPU_SECONDS_FIELD,
+        price=price,
+        usage_per_price=SECONDS_PER_HOUR,
+        directory=index_directory(config.paths.index_dir, settings),
+        seed=config.seed,
+        variant=loaded,
     )
 
 
@@ -597,15 +702,29 @@ def make_cohere_embedder(config: Config, http: HttpClient, cache: DiskCache, *, 
     return bind_embedder(index, caching)
 
 
+def make_local_embedder(config: Config, cache: DiskCache, loaded: LoadedVariant) -> BoundEmbedder:
+    """The GPU embedder of an open-weight variant's index build: ``read_write`` cache, batches of ``variants.<id>.batch_size``.
+
+    The same decorator as the Cohere image index, over the ``local_embed`` namespace of the resolved revision
+    (DESIGN.md §5.9); each batch is timed and reports ``gpu_seconds`` usage like an API call (DESIGN.md §5.5).
+    """
+    connector = loaded.embedder(batch_size=open_weight_config(config, loaded.resolved.variant).batch_size)
+    caching = CachingImageEmbedder(
+        connector, cache, mode=CacheMode.READ_WRITE, scope=connector.cache_scope(), read_call=connector.read_call
+    )
+    return bind_embedder(INDEX_IMAGE, caching)
+
+
 @dataclass(frozen=True)
 class CostEstimate:
-    """The probe's estimate for the whole index (DESIGN.md §5.5)."""
+    """The probe's estimate for the whole index (DESIGN.md §5.5); usage is tokens, or GPU seconds for a variant."""
 
     n_probe_items: int
-    probe_tokens: float
+    probe_usage: float
     n_unique_keys: int
-    estimated_tokens: float
+    estimated_usage: float
     estimated_cost: float
+    usage_unit: str = USAGE_TOKENS
 
 
 STATUS_COMPLETE = "complete"
@@ -723,17 +842,17 @@ def _call_lines(
     return lines
 
 
-def _tokens_of(usage: Mapping[str, Any] | None, token_field: str, what: str) -> float:
-    value = usage.get(token_field) if usage is not None else None
+def _usage_of(usage: Mapping[str, Any] | None, usage_field: str, what: str) -> float:
+    value = usage.get(usage_field) if usage is not None else None
     if isinstance(value, bool) or not isinstance(value, int | float):
-        raise IndexBuildError(f"{what} has no numeric {token_field!r} in its usage: {usage!r}")
+        raise IndexBuildError(f"{what} has no numeric {usage_field!r} in its usage: {usage!r}")
     return value
 
 
-def _paid(logs: Sequence[Mapping[str, Any]], token_field: str) -> tuple[int | float, int]:
-    """Tokens and number of calls over the ``ok`` lines of the logs, across every session (DESIGN.md §5.5)."""
+def _paid(logs: Sequence[Mapping[str, Any]], usage_field: str) -> tuple[int | float, int]:
+    """Usage (tokens, or GPU seconds) and number of calls over the ``ok`` lines of the logs, across every session (DESIGN.md §5.5)."""
     ok = [line for line in logs if line["status"] == "ok"]
-    return sum((_tokens_of(line["usage"], token_field, "a build log line") for line in ok), 0), len(ok)
+    return sum((_usage_of(line["usage"], usage_field, "a build log line") for line in ok), 0), len(ok)
 
 
 def _logged_keys(logs: Sequence[Mapping[str, Any]]) -> set[str]:
@@ -755,9 +874,9 @@ def _wall_seconds(logs: Sequence[Mapping[str, Any]]) -> float:
 
 @dataclass
 class _Totals:
-    """What a pass over some rows spent and found: tokens of the calls it made, and the batch share of each cache hit."""
+    """What a pass over some rows spent and found: usage of the calls it made, and the batch share of each cache hit."""
 
-    call_tokens: float = 0.0
+    call_usage: float = 0.0
     hit_shares: dict[str, float] = field(default_factory=dict)
 
 
@@ -784,21 +903,30 @@ def _embed_rows(
         started = clock()
         try:
             vectors = embedder.embed(inputs)
-        except CallError as exc:
+        except (CallError, LocalEmbeddingError) as exc:  # an API call that failed for good, or a local model's unusable output
             lines = _call_lines(
                 session=session, batch_index=batch_index, started=started, finished=clock(), report=embedder.last_report()
             )
             _append_lines(log_path, lines)
-            raise IndexBuildError(f"batch {batch_index} failed ({exc.error_code}), no index written: {exc}") from exc
+            code = exc.error_code if isinstance(exc, CallError) else type(exc).__name__
+            raise IndexBuildError(f"batch {batch_index} failed ({code}), no index written: {exc}") from exc
         report = embedder.last_report()
         _append_lines(log_path, _call_lines(session=session, batch_index=batch_index, started=started, finished=clock(), report=report))
-        totals.call_tokens += sum(_tokens_of(meta.usage, plan.token_field, "an embedding call") for meta in report.calls)
+        totals.call_usage += sum(_usage_of(meta.usage, plan.usage_field, "an embedding call") for meta in report.calls)
         for key, hit in report.hits.items():
             if hit.batch_size < 1:
                 raise IndexBuildError(f"cache entry {key} stores a batch of {hit.batch_size} items")
-            totals.hit_shares[key] = _tokens_of(hit.usage, plan.token_field, f"cache entry {key}") / hit.batch_size
+            totals.hit_shares[key] = _usage_of(hit.usage, plan.usage_field, f"cache entry {key}") / hit.batch_size
         sink(start, vectors)
     return totals
+
+
+def _usage_columns(plan: BuildPlan, value: float) -> dict[str, Any]:
+    """The ``tokens`` and ``gpu_seconds`` entries of a usage block: the one the build measures is filled, the other null."""
+    return {
+        "tokens": value if plan.usage_unit == USAGE_TOKENS else None,
+        "gpu_seconds": value if plan.usage_unit == GPU_SECONDS_FIELD else None,
+    }
 
 
 def _unique(rows: Sequence[IndexRow]) -> tuple[list[IndexRow], list[int]]:
@@ -867,19 +995,21 @@ def _probe(
     totals = _embed_rows(
         plan, embedder, sample, session=session, log_path=plan.directory / PROBE_LOG_NAME, clock=clock, sink=lambda _start, _vectors: None
     )
-    probe_tokens = totals.call_tokens + sum(totals.hit_shares.values())
-    estimated_tokens = probe_tokens / n_items * len(unique_rows)
+    probe_usage = totals.call_usage + sum(totals.hit_shares.values())
+    estimated_usage = probe_usage / n_items * len(unique_rows)
     estimate = CostEstimate(
         n_probe_items=n_items,
-        probe_tokens=probe_tokens,
+        probe_usage=probe_usage,
         n_unique_keys=len(unique_rows),
-        estimated_tokens=estimated_tokens,
-        estimated_cost=estimated_tokens / 1e6 * plan.price_per_1m_tokens,
+        estimated_usage=estimated_usage,
+        estimated_cost=estimated_usage * plan.price_per_usage_unit,
+        usage_unit=plan.usage_unit,
     )
     logger.info(
-        "cost estimate for %s: %d probe items took %.0f tokens; the %d unique items need about %.0f tokens, $%.5f "
+        "cost estimate for %s: %d probe items took %g %s; the %d unique items need about %g %s, $%.5f "
         "(run again with --confirm-cost to build)",
-        plan.settings.index_id, n_items, probe_tokens, len(unique_rows), estimated_tokens, estimate.estimated_cost,
+        plan.settings.index_id, n_items, probe_usage, plan.usage_unit, len(unique_rows), estimated_usage, plan.usage_unit,
+        estimate.estimated_cost,
     )  # fmt: skip
     return BuildResult(STATUS_PROBED, plan.directory, estimate=estimate)
 
@@ -911,7 +1041,7 @@ def _build(
     logs = _read_logs(plan.directory)
     logged = _logged_keys(logs)
     outside = {key: share for key, share in totals.hit_shares.items() if key not in logged}  # cached outside this index's logs
-    paid_tokens, n_calls = _paid(logs, plan.token_field)
+    paid_usage, n_calls = _paid(logs, plan.usage_field)
 
     rows = plan.gallery.rows
     index = faiss.IndexFlatIP(settings.dimension)
@@ -932,10 +1062,9 @@ def _build(
         "index_sha256": file_sha256(index_path),
         "map_sha256": file_sha256(map_path),
         "built_at": clock().astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "paid_usage": {"tokens": paid_tokens, "gpu_seconds": None, "n_calls": n_calls},
+        "paid_usage": {**_usage_columns(plan, paid_usage), "n_calls": n_calls},
         "from_scratch_usage": {
-            "tokens": float(paid_tokens + sum(outside.values())),
-            "gpu_seconds": None,
+            **_usage_columns(plan, float(paid_usage + sum(outside.values()))),
             "n_items_by_batch_share": len(outside),
         },
         "wall_s_total": _wall_seconds(logs),
@@ -943,7 +1072,8 @@ def _build(
     }
     write_index_meta(meta, plan.directory)  # last: its presence marks a complete index
     logger.info(
-        "built %s: %d rows (%d unique), paid %s tokens in %d calls, %.0f tokens from scratch",
-        settings.index_id, len(rows), len(unique_rows), paid_tokens, n_calls, meta["from_scratch_usage"]["tokens"],
+        "built %s: %d rows (%d unique), paid %s %s in %d calls, %g %s from scratch",
+        settings.index_id, len(rows), len(unique_rows), paid_usage, plan.usage_unit, n_calls,
+        meta["from_scratch_usage"][plan.usage_unit], plan.usage_unit,
     )  # fmt: skip
     return BuildResult(STATUS_BUILT, plan.directory, meta=meta)

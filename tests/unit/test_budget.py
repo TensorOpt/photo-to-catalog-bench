@@ -22,6 +22,7 @@ from benchmark.budget import (
 )
 from benchmark.config import ConfigError, Prices, load_prices
 from tests.unit.runner_world import (
+    GPU_RUN_PRICES,
     RUN_PRICES,
     RunWorld,
     Stubs,
@@ -82,6 +83,18 @@ def test_a_null_price_stops_the_run_before_any_paid_call(tmp_path: Path) -> None
     world = build_run_world(tmp_path)
     with pytest.raises(ConfigError, match="vlm-stub.output"):
         require_run_prices(world.config, prices(world, RUN_PRICES.replace("output: 15.0", "output: null")), ())
+
+
+#: One variant query: 0.01 GPU seconds at $3.6 an hour (a lower bound at full utilisation, DESIGN.md §5.4).
+GPU_PER_QUERY = 0.01 * 3.6 / 3600
+
+
+def test_an_open_weight_variant_is_priced_from_the_gpu_entry_not_from_models(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    require_run_prices(world.config, prices(world, GPU_RUN_PRICES), ("b-dinov2", "b-siglip2"))
+    with pytest.raises(ConfigError, match=r"gpu\.type.*gpu\.price_per_hour"):
+        require_run_prices(world.config, prices(world), ("b-dinov2",))
+    require_run_prices(world.config, prices(world), ("a-large",))  # the GPU is only asked for by an open-weight variant
 
 
 # --- the smoke run to estimate from --------------------------------------------------------------
@@ -210,6 +223,31 @@ def test_variants_add_their_own_calls_to_the_estimate(tmp_path: Path) -> None:
     estimate = estimate_cost(world.config, prices(world), ("a-large", "a+r-fast"), run_dir, n_queries=10, n_warmup=0)
     assert math.isclose(estimate.per_query_total, PER_QUERY + A_LARGE_PER_QUERY + FAST_PER_QUERY, abs_tol=ZERO_ABS_TOL)
     assert math.isclose(estimate.per_query["a+r-fast rerank"], FAST_PER_QUERY, abs_tol=ZERO_ABS_TOL)
+
+
+def test_open_weight_variants_add_gpu_seconds_at_the_hourly_price(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2, variant_indexes=("b-dinov2", "b-siglip2"))
+    run_dir = smoke(world, variants=("b-dinov2", "b-siglip2"))
+    estimate = estimate_cost(world.config, prices(world, GPU_RUN_PRICES), ("b-dinov2", "b-siglip2"), run_dir, n_queries=10, n_warmup=0)
+    assert math.isclose(estimate.per_query["b-dinov2 gpu (lower bound)"], GPU_PER_QUERY, abs_tol=ZERO_ABS_TOL)
+    assert math.isclose(estimate.per_query_total, PER_QUERY + 2 * GPU_PER_QUERY, abs_tol=ZERO_ABS_TOL)
+    assert "lower bound" in estimate.describe()
+
+
+def test_a_cached_smoke_run_still_prices_the_gpu(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2, variant_indexes=("b-dinov2",))
+    smoke(world, variants=("b-dinov2",))
+    cached = smoke(world, variants=("b-dinov2",))  # served from the cache: the timing cells are empty, the usage is not
+    estimate = estimate_cost(world.config, prices(world, GPU_RUN_PRICES), ("b-dinov2",), cached, n_queries=1, n_warmup=0)
+    assert math.isclose(estimate.per_query["b-dinov2 gpu (lower bound)"], GPU_PER_QUERY, abs_tol=ZERO_ABS_TOL)
+
+
+def test_a_smoke_run_without_the_variant_does_not_match_a_run_with_it(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2, variant_indexes=("b-dinov2",))
+    plain, with_gpu = smoke(world), smoke(world, variants=("b-dinov2",))
+    prompt = prompt_of(world, plain)
+    assert find_smoke_run(world.config, (), prompt) == plain
+    assert find_smoke_run(world.config, ("b-dinov2",), prompt) == with_gpu
 
 
 def test_a_refused_query_is_left_out_of_the_usage_averages(tmp_path: Path) -> None:

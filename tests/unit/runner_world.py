@@ -28,7 +28,7 @@ from benchmark.common.cache import (
 from benchmark.common.determinism import derive_rng
 from benchmark.common.models import Caption, sha512_hex
 from benchmark.config import Config, load_config, load_prices
-from benchmark.index import build_index, plan_build
+from benchmark.index import build_index, make_local_embedder, plan_build
 from benchmark.io_csv import PREPARE_META_NAME, write_prepare_meta, write_queries_csv
 from benchmark.runner import (
     ClientFactory,
@@ -56,6 +56,7 @@ from tests.unit.pipelines_world import (
     provider_error,
 )
 from tests.unit.test_cache import embed_scope, image_scope, rerank_scope
+from tests.unit.variant_world import GPU_PRICES_YAML, Loader
 
 DIM = 4
 N_PRODUCTS = 8
@@ -98,6 +99,12 @@ models:
 gpu: {type: null, price_per_hour: null, source: null, looked_up: null}
 traffic_scenarios: {queries_per_day: [1000]}
 """
+
+
+GPU_RUN_PRICES = RUN_PRICES.replace(
+    "gpu: {type: null, price_per_hour: null, source: null, looked_up: null}",
+    "gpu: {type: nvidia-l4, price_per_hour: 3.6, source: x, looked_up: 2026-12-14}",
+)
 
 
 def write_run_prices(root: Path, text: str = RUN_PRICES) -> Path:
@@ -300,6 +307,7 @@ class RunWorld:
     measured: list[str]
     warmup: list[str]
     smoke: list[str]
+    loader: Loader = field(default_factory=Loader)
 
     @property
     def run_order(self) -> list[str]:
@@ -326,13 +334,15 @@ class RunWorld:
         config: Config | None = None,
         make_clients: ClientFactory | None = None,
     ) -> RunResult:
-        plan = plan_run(config or self.config, smoke=smoke, query_set=query_set, gallery=gallery, variants=variants)
+        plan = plan_run(
+            config or self.config, smoke=smoke, query_set=query_set, gallery=gallery, variants=variants, load=self.loader
+        )
         return execute(plan, make_clients=make_clients or self.make_clients, now=self.clock, environment=environment)
 
     def resume(
         self, run_id: str, *, config: Config | None = None, make_clients: ClientFactory | None = None
     ) -> RunResult:
-        plan = plan_resume(config or self.config, run_id)
+        plan = plan_resume(config or self.config, run_id, load=self.loader)
         return execute(plan, make_clients=make_clients or self.make_clients, now=self.clock, environment=environment)
 
     def only_run(self) -> Path:
@@ -353,6 +363,7 @@ def build_run_world(
     stubs: Stubs | None = None,
     n_products: int = N_PRODUCTS,
     texts: Mapping[str, str] | None = None,
+    variant_indexes: Sequence[str] = (),
 ) -> RunWorld:
     """Prepared data with queries and doc texts the stub reranker reads, full-gallery text and image indexes, config."""
     texts = {product_id(i): doc_text(i) for i in range(n_products)} | dict(texts or {})
@@ -371,6 +382,13 @@ def build_run_world(
         for index, make in (("text", text_embedder), ("image", image_embedder)):
             plan = plan_build(config, prices, index=index, gallery="full")
             build_index(plan, make(index_cache)[0], confirm_cost=True, clock=FakeClock())
+        build_loader = Loader()
+        gpu_prices = load_prices(write_prices(root, GPU_PRICES_YAML))
+        for variant in variant_indexes:  # the variants' image indexes, built through the stub GPU embedder
+            plan = plan_build(config, gpu_prices, index="image", gallery="full", variant=variant, load=build_loader)
+            assert plan.variant is not None
+            build_index(plan, make_local_embedder(config, index_cache, plan.variant), confirm_cost=True, clock=FakeClock())
     finally:
         index_cache.close()
-    return RunWorld(root, config, prepared, stubs or Stubs(), FakeClock(), measured, warmup, smoke)
+    write_prices(root)
+    return RunWorld(root, config, prepared, stubs or Stubs(), FakeClock(), measured, warmup, smoke, Loader())

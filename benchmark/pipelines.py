@@ -41,6 +41,7 @@ from benchmark.common.protocols import (
     Searcher,
 )
 from benchmark.common.ranking import rerank_local
+from benchmark.common.usage import GPU_SECONDS_FIELD
 from benchmark.config import RERANK_BILLED_FIELD, VARIANT_IDS
 from benchmark.io_csv import (
     A_RERANK_FAST_SUFFIXES,
@@ -105,7 +106,7 @@ class RerankReportingClient(RerankClient, Reporting, Protocol): ...
 class StageCall:
     """One model call of a pipeline, for ``calls_{ts}.jsonl`` (DESIGN.md §10.4).
 
-    ``call`` is the call type (``vlm``, ``embed_text``, ``embed_image``, ``rerank``) and ``system`` the system the
+    ``call`` is the call type (``vlm``, ``embed_text``, ``embed_image``, ``rerank``, or ``local_embed`` for an open-weight variant) and ``system`` the system the
     call belongs to (``A``, ``A+R``, ``B+C``, or a variant ID; the Fast rerank is ``a+r-fast``). ``caption`` is the
     VLM result of a ``vlm`` call, for its refusal and truncation fields; ``None`` if the call failed.
     """
@@ -590,8 +591,10 @@ class ImagePipeline:
     ``text_searcher=None`` this is an image variant's pipeline (``pipeline_id`` the variant ID): there is no C,
     ``fields`` hold every column of the variant (DESIGN.md §5.2) and this class fills the ones it can read from
     its own report: ``v_<id>_ms_embed``, ``_ms_search``, ``_k_final``, ``_n_images_kept`` and ``_error``. The other
-    columns (``_ms_preprocess``, ``_ms_total``, ``_gpu_seconds``) stay empty here: they come from the open-weight
-    connector's own synchronised timers and usage (DESIGN.md §4.6, §5.4), which that connector supplies.
+    columns (``_ms_preprocess``, ``_ms_total``, ``_gpu_seconds``) are the open-weight connector's own: its report carries
+    the CPU preprocessing time of the call and its synchronised ``gpu_seconds`` usage (DESIGN.md §4.6, §5.4), and this class
+    only reads them. ``_ms_preprocess``, ``_ms_embed`` and ``_ms_total`` are empty when the local cache served the call;
+    ``_gpu_seconds`` is the usage, so it stays filled (the stored batch share).
     """
 
     def __init__(
@@ -621,7 +624,7 @@ class ImagePipeline:
         except CallError as exc:
             raw_vectors, error = [], exc.error_code
         report = self._embedder.last_report()
-        calls = [StageCall(self._id, "B+C" if main else self._id, "embed_image", report)]
+        calls = [StageCall(self._id, "B+C" if main else self._id, "embed_image" if main else "local_embed", report)]
         view = view_of(report)
         vector_key = "image" if main else variant_vector_key("image", self._id)
         systems = ("B", "C") if main else (self._id,)
@@ -638,13 +641,18 @@ class ImagePipeline:
             return PipelineOutcome(self._id, fields, rankings, {vector_key: None}, tuple(calls))
 
         vector = _query_vector(raw_vectors)
+        ms_preprocess: float | None = None
         if main:
             fields.update(
                 q_ms_embed=view.ms, q_ms_embed_incl_retries=view.ms_incl_retries,
                 q_embed_tokens=_item_usage(report, report.keys[0], IMAGE_TOKEN_FIELD),
             )  # fmt: skip
         else:
-            fields[f"{variant_prefix(self._id)}ms_embed"] = view.ms
+            prefix = variant_prefix(self._id)
+            fields[f"{prefix}ms_embed"] = view.ms
+            fields[f"{prefix}gpu_seconds"] = _item_usage(report, report.keys[0], GPU_SECONDS_FIELD)
+            ms_preprocess = None if view.ms is None else report.calls[0].record.ms_preprocess
+            fields[f"{prefix}ms_preprocess"] = ms_preprocess
         text_searcher = self._text_searcher
         for system in order:
             if system == "B":
@@ -652,7 +660,7 @@ class ImagePipeline:
                     self._clock, lambda: self._image_searcher.search_with_stats(vector, top_k=self._top_k)
                 )
                 rankings[systems[0]] = result.docs
-                self._fill_b(fields, main, ms, result.k_final, result.n_images_kept, view)
+                self._fill_b(fields, main, ms, result.k_final, result.n_images_kept, view, ms_preprocess)
             else:
                 assert text_searcher is not None  # "C" is only in the order of the main pipeline
                 docs, ms = _timed_search(self._clock, lambda: text_searcher.search(vector, top_k=self._top_k))
@@ -668,7 +676,14 @@ class ImagePipeline:
         return _empty_fields(f"{variant_prefix(self._id)}{suffix}" for suffix in OPEN_WEIGHT_SUFFIXES)
 
     def _fill_b(
-        self, fields: dict[str, Any], main: bool, ms: float, k_final: int, n_images_kept: int, view: CallView
+        self,
+        fields: dict[str, Any],
+        main: bool,
+        ms: float,
+        k_final: int,
+        n_images_kept: int,
+        view: CallView,
+        ms_preprocess: float | None,
     ) -> None:
         if main:
             fields.update(
@@ -677,7 +692,14 @@ class ImagePipeline:
             )  # fmt: skip
         else:
             prefix = variant_prefix(self._id)
-            fields.update({f"{prefix}ms_search": ms, f"{prefix}k_final": k_final, f"{prefix}n_images_kept": n_images_kept})
+            fields.update(
+                {
+                    f"{prefix}ms_search": ms,
+                    f"{prefix}ms_total": _sum(ms_preprocess, view.ms, ms),
+                    f"{prefix}k_final": k_final,
+                    f"{prefix}n_images_kept": n_images_kept,
+                }
+            )
 
 
 # --- one query -----------------------------------------------------------------------------------

@@ -82,5 +82,13 @@ follow_imports_for_stubs = true
 module = ["yaml", "faiss", "faiss.*", "imagehash", "scipy", "scipy.*"]
 ignore_missing_imports = true
 
+# The optional open-weight dependency group (DESIGN.md §9.1) is imported only inside
+# benchmark.providers.local_image.load_variant. mypy must pass with or without it installed, so it is
+# never analysed: with the libraries absent the imports are ignored, with them present they are skipped.
+[[tool.mypy.overrides]]
+module = ["torch", "torch.*", "transformers", "transformers.*", "huggingface_hub", "huggingface_hub.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

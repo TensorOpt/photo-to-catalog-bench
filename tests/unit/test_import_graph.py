@@ -114,6 +114,7 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.io_csv",
         "benchmark.pipelines",
         "benchmark.providers.inference",
+        "benchmark.providers.local_image",
         "benchmark.search",
     ),
     # The budget guard (DESIGN.md §9.6): prices and usage only; it never reaches a model.

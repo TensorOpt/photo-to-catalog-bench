@@ -13,10 +13,12 @@ from typing import Any
 import pytest
 
 from benchmark.common.cache import CacheMode
+from benchmark.config import ConfigError
 from benchmark.variability_run import plan_variability
 from scripts import run
 from tests.unit.index_world import ROOT
 from tests.unit.runner_world import (
+    GPU_RUN_PRICES,
     Killed,
     RunWorld,
     build_run_world,
@@ -49,6 +51,7 @@ class Cli:
         monkeypatch.setattr(run, "make_http_client", lambda _config: self.http)
         monkeypatch.setattr(run, "make_client_factory", lambda _config, _http: self.world.stubs.factory)
         monkeypatch.setattr(run, "utc_now", self._utc_now)
+        monkeypatch.setattr(run, "load_variant", self.world.loader)
 
     def _utc_now(self) -> datetime:
         self.starts += 1
@@ -111,9 +114,6 @@ INVALID = [
     ["--variability", "X", "--resume", "Y"],
     ["--variability", "X", "--materialize", "Y"],
     ["--variability", "X", "--estimate-from", "Y"],
-    ["--variant", "b-dinov2"],  # open-weight variants are not built yet
-    ["--variant", "b-siglip2"],
-    ["--smoke", "--variant", "b-dinov2"],
 ]
 
 
@@ -419,3 +419,47 @@ def test_a_proxy_cache_hit_exits_non_zero_for_a_variability_run(cli: Cli, caplog
     with caplog.at_level(logging.ERROR):
         assert cli.main("--variability", source.name, "--confirm-cost") == 1
     assert "proxy cache" in caplog.text and cli.http.closed and run_config_of(cli.runs[-1])["materialized"] is False
+
+
+# --- open-weight variants ------------------------------------------------------------------------
+
+
+def test_a_variant_smoke_and_measured_run_through_the_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    cli = Cli(tmp_path, monkeypatch, variant_indexes=("b-dinov2",))
+    write_run_prices(tmp_path, GPU_RUN_PRICES)
+    assert cli.main("--smoke", "--variant", "b-dinov2") == 0
+    assert run_config_of(cli.runs[0])["variants"] == ["b-dinov2"] and cli.world.loader.calls == ["b-dinov2"]
+    with caplog.at_level(logging.INFO):
+        assert cli.main("--variant", "b-dinov2") == 0  # the estimate, without --confirm-cost
+    assert "b-dinov2 gpu (lower bound)" in caplog.text and len(cli.runs) == 1
+    assert cli.main("--variant", "b-dinov2", "--confirm-cost") == 0
+    measured = run_config_of(cli.runs[-1])
+    assert measured["run_mode"] == "measured" and measured["gpu"]["type"] == "NVIDIA L4" and "b-dinov2" in measured["resolved_models"]
+
+
+def test_a_variant_run_needs_the_gpu_price_and_stops_before_any_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    cli = Cli(tmp_path, monkeypatch, variant_indexes=("b-dinov2",))
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--smoke", "--variant", "b-dinov2") == 2
+    assert "gpu.price_per_hour" in caplog.text and cli.calls == 0 and not cli.runs
+
+
+def test_a_variant_without_its_index_is_refused_before_any_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    cli = Cli(tmp_path, monkeypatch)  # no variant index built
+    write_run_prices(tmp_path, GPU_RUN_PRICES)
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--smoke", "--variant", "b-siglip2") == 2
+    assert "build the index" in caplog.text and cli.calls == 0 and not cli.runs
+
+
+def test_a_machine_without_a_gpu_is_refused_before_any_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    cli = Cli(tmp_path, monkeypatch, variant_indexes=("b-dinov2",))
+    write_run_prices(tmp_path, GPU_RUN_PRICES)
+
+    def no_gpu(variant: str, config: object) -> object:
+        raise ConfigError(f"variant {variant} runs on a GPU, but torch.cuda.is_available() is False: it needs a CUDA device")
+
+    monkeypatch.setattr(run, "load_variant", no_gpu)
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--smoke", "--variant", "b-dinov2") == 2
+    assert "CUDA" in caplog.text and cli.calls == 0 and not cli.runs

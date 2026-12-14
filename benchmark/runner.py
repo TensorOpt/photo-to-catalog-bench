@@ -16,6 +16,10 @@ and fsynced), then calls :func:`materialize`. Until then no CSV exists, so a cra
 - Timing lives in the connectors (``CallRecord.ms``); the runner times nothing.
 - :func:`materialize` rebuilds every artifact from ``progress.jsonl`` and the run config, so it also serves a
   run that was killed mid-pass.
+- An open-weight variant (``b-dinov2``, ``b-siglip2``) is loaded when the run is planned, since its index settings need the
+  resolved revision, resample and dimension; the plan holds the loaded models and :func:`execute` wraps their connectors
+  in the caching decorators of the run's cache mode (:func:`make_variant_embedders`). A local error is not a stage
+  failure: it propagates and aborts the run, and ``progress.jsonl`` keeps the finished queries (DESIGN.md §5.6).
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ import os
 import platform
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
@@ -56,6 +60,7 @@ from benchmark.config import (
     Config,
     ConfigError,
     VlmConfig,
+    open_weight_config,
     output_dimension_of,
     require_output_dimension,
     require_vlm_pinned,
@@ -125,6 +130,7 @@ from benchmark.providers.inference import (
     is_proxy_cache_hit,
     make_captioner,
 )
+from benchmark.providers.local_image import LoadedVariant, VariantLoader, load_variant
 from benchmark.search import (
     ExactSearcher,
     ImageProductSearcher,
@@ -178,6 +184,10 @@ class ModelClients:
     #: ``repeat_captioner(i)`` is the main captioner keyed with ``repeat_index = i``, for the caption variability run only
     #: (DESIGN.md §5.8, §5.9); ``None`` where a factory makes none.
     repeat_captioner: Callable[[int], CaptionClient] | None = None
+    #: The open-weight variants' query embedders by variant ID, behind the caching decorators. The API factory makes none:
+    #: :func:`execute` adds them from the plan's loaded models (:func:`make_variant_embedders`), so a client factory may
+    #: still supply its own (a test's stand-in).
+    variant_embedders: Mapping[str, ImageEmbedClient] = field(default_factory=dict)
 
 
 #: Builds the clients over ``cache`` in ``mode``. The runner calls it with :data:`MEASURED_CACHE_MODE`.
@@ -235,6 +245,23 @@ def make_client_factory(config: Config, http: HttpClient) -> ClientFactory:
         )  # fmt: skip
 
     return build
+
+
+def make_variant_embedders(
+    variant_models: Mapping[str, LoadedVariant], cache: DiskCache, mode: CacheMode
+) -> dict[str, ImageEmbedClient]:
+    """The query embedder of each loaded open-weight variant behind the image caching decorator (DESIGN.md §5.9).
+
+    Queries embed one image per call (DESIGN.md §4.6); the decorator's scope is the ``local_embed`` namespace of the
+    resolved revision, in the cache mode of the run.
+    """
+    embedders: dict[str, ImageEmbedClient] = {}
+    for variant, loaded in variant_models.items():
+        connector = loaded.embedder(batch_size=1)
+        embedders[variant] = CachingImageEmbedder(
+            connector, cache, mode=mode, scope=connector.cache_scope(), read_call=connector.read_call
+        )
+    return embedders
 
 
 # --- the result ----------------------------------------------------------------------------------
@@ -378,6 +405,8 @@ def call_model_id(config: Config, stage_call: StageCall) -> str:
             return config.models.vlm.model_id
         case "embed_text" | "embed_image":
             return config.models.embed.model_id
+        case "local_embed":
+            return open_weight_config(config, stage_call.system).hf_model
         case "rerank":
             return rerank_model_id(config, stage_call.system)
         case _:
@@ -519,8 +548,6 @@ def check_variants(config: Config, variants: Sequence[str]) -> tuple[str, ...]:
     for variant in variants:
         if variant not in VARIANT_IDS:
             raise ConfigError(f"unknown variant {variant!r}; expected one of {VARIANT_IDS}")
-        if variant in OPEN_WEIGHT_VARIANTS:
-            raise ConfigError(f"variant {variant} is open-weight: the run has no local image pipeline for it")
         if variant == A_LARGE and not config.variants.a_large.configured:
             raise ConfigError("variants.a-large.model_id is null: set it in config.yaml to run the a-large variant")
     return tuple(variant for variant in VARIANT_IDS if variant in variants)
@@ -593,29 +620,46 @@ def _select_queries(config: Config, prepared: Path, query_set: str, mode: _Mode)
 
 @dataclass(frozen=True)
 class Indexes:
-    """The two loaded indexes of a run and their ``run_config_{ts}.json`` records (``indexes``, DESIGN.md §5.7)."""
+    """The loaded indexes of a run and their ``run_config_{ts}.json`` records (``indexes``, DESIGN.md §5.7).
+
+    The text and image index of the main systems, then one image index per active open-weight variant (``variants``, by
+    variant ID); ``records`` follow in that order.
+    """
 
     text: LoadedIndex
     image: LoadedIndex
     records: list[dict[str, str]]
+    variants: Mapping[str, LoadedIndex] = field(default_factory=dict)
 
 
-def _load_indexes(config: Config, prepared: Path, gallery: str) -> Indexes:
-    """Both indexes of ``gallery``, loaded only through the checked loader (DESIGN.md §4.8)."""
+def _load_one(config: Config, prepared: Path, gallery: str, kind: str, variant: LoadedVariant | None) -> tuple[LoadedIndex, dict[str, str]]:
+    settings = expected_settings(
+        config, prepared, index=kind, gallery=gallery, variant=None if variant is None else variant.resolved
+    )
+    directory = index_directory(config.paths.index_dir, settings)
+    record = {
+        "index_id": settings.index_id,
+        "directory": str(directory),
+        "index_meta_sha256": "",
+    }
+    loaded = load_index(directory, settings)
+    record["index_meta_sha256"] = file_sha256(directory / INDEX_META_NAME)
+    return loaded, record
+
+
+def _load_indexes(config: Config, prepared: Path, gallery: str, variant_models: Mapping[str, LoadedVariant]) -> Indexes:
+    """The indexes of ``gallery`` (and of each loaded variant), loaded only through the checked loader (DESIGN.md §4.8)."""
     loaded: dict[str, LoadedIndex] = {}
     records: list[dict[str, str]] = []
     for kind in (INDEX_TEXT, INDEX_IMAGE):
-        settings = expected_settings(config, prepared, index=kind, gallery=gallery)
-        directory = index_directory(config.paths.index_dir, settings)
-        loaded[kind] = load_index(directory, settings)
-        records.append(
-            {
-                "index_id": settings.index_id,
-                "directory": str(directory),
-                "index_meta_sha256": file_sha256(directory / INDEX_META_NAME),
-            }
-        )
-    return Indexes(loaded[INDEX_TEXT], loaded[INDEX_IMAGE], records)
+        loaded[kind], record = _load_one(config, prepared, gallery, kind, None)
+        records.append(record)
+    variants: dict[str, LoadedIndex] = {}
+    for variant in VARIANT_IDS:
+        if variant in variant_models:
+            variants[variant], record = _load_one(config, prepared, gallery, INDEX_IMAGE, variant_models[variant])
+            records.append(record)
+    return Indexes(loaded[INDEX_TEXT], loaded[INDEX_IMAGE], records, variants)
 
 
 def rerank_billing_unit(config: Config) -> str:
@@ -625,20 +669,28 @@ def rerank_billing_unit(config: Config) -> str:
     return unit
 
 
+def _image_searcher(config: Config, index: LoadedIndex) -> ImageProductSearcher:
+    return ImageProductSearcher(
+        index.index,
+        index.entry_ids,
+        index.product_ids,
+        initial_k=config.search.b_initial_k,
+        overfetch=config.search.overfetch,
+    )
+
+
 def make_searchers(config: Config, indexes: Indexes) -> tuple[ExactSearcher, ImageProductSearcher]:
     """The text searcher (A and C) and the image-to-product searcher (B) over ``indexes`` (DESIGN.md §4.1, §4.4).
 
     The one home of their wiring: the live pass and ``replay`` search through the same objects.
     """
     text_searcher = ExactSearcher(indexes.text.index, indexes.text.entry_ids, overfetch=config.search.overfetch)
-    image_searcher = ImageProductSearcher(
-        indexes.image.index,
-        indexes.image.entry_ids,
-        indexes.image.product_ids,
-        initial_k=config.search.b_initial_k,
-        overfetch=config.search.overfetch,
-    )
-    return text_searcher, image_searcher
+    return text_searcher, _image_searcher(config, indexes.image)
+
+
+def make_variant_searchers(config: Config, indexes: Indexes) -> dict[str, ImageProductSearcher]:
+    """B's searcher over the image index of each open-weight variant, by variant ID (DESIGN.md §4.6)."""
+    return {variant: _image_searcher(config, index) for variant, index in indexes.variants.items()}
 
 
 def _build_pipelines(
@@ -667,6 +719,15 @@ def _build_pipelines(
         pipelines[A_LARGE] = CaptionPipeline.a_large(
             captioner=clients.captioner_large, embedder=clients.text_embedder, searcher=text_searcher, **common
         )
+    variant_searchers = make_variant_searchers(config, indexes)
+    for variant in variants:
+        if variant in OPEN_WEIGHT_VARIANTS:
+            if variant not in clients.variant_embedders:
+                raise ValueError(f"no embedder for the open-weight variant {variant}")
+            pipelines[variant] = ImagePipeline(
+                pipeline_id=variant, embedder=clients.variant_embedders[variant], image_searcher=variant_searchers[variant],
+                text_searcher=None, **common,
+            )  # fmt: skip
     return QueryPipelines(seed=config.seed, variants=variants, pipelines=pipelines)
 
 
@@ -783,6 +844,9 @@ class RunPlan:
     query_set_sha256: str
     prompt_sha256: str
     resume: Resume | None = None
+    #: The loaded open-weight models of the active variants (DESIGN.md §4.8): their resolved revision, resample and
+    #: dimension fix the variant index settings, so they are loaded while the run is planned. Empty without one.
+    variant_models: Mapping[str, LoadedVariant] = field(default_factory=dict)
 
     @property
     def run_mode(self) -> str:
@@ -798,18 +862,27 @@ def _plan(
     *,
     done: frozenset[str] = frozenset(),
     resume: Resume | None = None,
+    load: VariantLoader = load_variant,
+    resolved_models: Mapping[str, Any] | None = None,
 ) -> RunPlan:
     """Check everything that can be checked before the first paid call (DESIGN.md §9.6) and load the run.
 
     ``done`` are the queries already logged (a resume); they are left out of the plan, which keeps the seeded order.
-    ``ConfigError``, ``PreparedDataError`` or ``IndexIntegrityError`` when anything is wrong.
+    ``load`` loads an open-weight variant's model, last of the checks (it puts a model on the GPU); a resume passes the
+    ``resolved_models`` its run recorded, which the loaded models must equal. ``ConfigError``,
+    ``PreparedDataError`` or ``IndexIntegrityError`` when anything is wrong.
     """
     prepared = prepared_path(config.paths.data_dir)
     meta = read_prepare_meta(prepared)
     active = _preflight(config, query_set, variants, meta)
     ordered, warmup = _select_queries(config, prepared, query_set, mode)
     remaining = [row for row in ordered if row.query_id not in done]
-    indexes = _load_indexes(config, prepared, gallery)
+    variant_models = {variant: load(variant, open_weight_config(config, variant)) for variant in active if variant in OPEN_WEIGHT_VARIANTS}
+    if resolved_models is not None:
+        resolved = {variant: loaded.resolved.record() for variant, loaded in variant_models.items()}
+        if resolved != resolved_models:
+            raise ConfigError(f"the open-weight models differ from the ones the run started with: resolved {resolved}, recorded {dict(resolved_models)}")
+    indexes = _load_indexes(config, prepared, gallery, variant_models)
     source_checksums = meta.get("source_checksums")
     if not isinstance(source_checksums, dict):
         raise PreparedDataError("prepare_meta.json has no source_checksums: run `bench data prepare` again")
@@ -827,22 +900,30 @@ def _plan(
         query_set_sha256=file_sha256(prepared / queries_name(query_set)),
         prompt_sha256=prompt_sha256_of(config),
         resume=resume,
+        variant_models=variant_models,
     )
 
 
 def plan_run(
-    config: Config, *, smoke: bool, query_set: str, gallery: str, variants: Sequence[str] = ()
+    config: Config,
+    *,
+    smoke: bool,
+    query_set: str,
+    gallery: str,
+    variants: Sequence[str] = (),
+    load: VariantLoader = load_variant,
 ) -> RunPlan:
     """Plan a new measured pass over the measured queries of ``query_set`` or a smoke run over the MVR smoke queries.
 
     ``variants`` are the active variant IDs in any order; ``gallery`` is ``full``, ``small-mvr`` or ``small-spin``
     (the command resolves ``small``). A smoke run's query set is always ``mvr`` (DESIGN.md §9.3). Everything that can
     be checked is checked before the run directory exists or any client is built: config, prepared data, query images
-    and both indexes (``ConfigError``, ``PreparedDataError`` or ``IndexIntegrityError``).
+    and the indexes (``ConfigError``, ``PreparedDataError`` or ``IndexIntegrityError``). An open-weight variant's model
+    is loaded through ``load`` (DESIGN.md §4.8) after the cheaper checks and before its index is found.
     """
     if smoke and query_set != SMOKE_QUERY_SET:
         raise ConfigError(f"a smoke run always uses the {SMOKE_QUERY_SET} smoke queries, not {query_set!r}")
-    return _plan(config, SMOKE if smoke else MEASURED, query_set, gallery, variants)
+    return _plan(config, SMOKE if smoke else MEASURED, query_set, gallery, variants, load=load)
 
 
 def differing_sections(config: Config, stored: Mapping[str, Any]) -> list[str]:
@@ -868,12 +949,12 @@ def stored_run_config(config: Config, run_id: str) -> dict[str, Any]:
     return run_config_json(run_dir)
 
 
-def plan_resume(config: Config, run_id: str) -> RunPlan:
+def plan_resume(config: Config, run_id: str, *, load: VariantLoader = load_variant) -> RunPlan:
     """Plan the continuation of run ``run_id`` (DESIGN.md §5.7).
 
     Aborts with a ``ConfigError`` unless the resolved config (and the prompt), the ``index_meta.json`` hashes and the
     query-set file hash equal those in the run's ``run_config_{ts}.json``; query set, gallery and variants come from
-    that file. The plan skips the queries already in ``progress.jsonl`` (a partial final line is dropped with a warning
+    that file, and, once the open-weight models are loaded, their resolved revisions equal ``resolved_models``. The plan skips the queries already in ``progress.jsonl`` (a partial final line is dropped with a warning
     and its query runs again), keeps the seeded order, opens the next session and warms up again (measured runs only).
     Nothing is written until :func:`execute`.
     """
@@ -899,6 +980,8 @@ def plan_resume(config: Config, run_id: str) -> RunPlan:
         stored["variants"],
         done=frozenset(line["query_id"] for line in lines if line["phase"] != PHASE_WARMUP),
         resume=Resume(run_dir, 1 + max((line["session"] for line in lines), default=FIRST_SESSION), size),
+        load=load,
+        resolved_models=stored["resolved_models"],
     )
     if plan.indexes.records != stored["indexes"]:
         raise ConfigError(f"the indexes differ from the ones run {run_id} started with (index_meta.json hashes)")
@@ -917,7 +1000,7 @@ def _open_run(plan: RunPlan, started: datetime, environment: Callable[[], Mappin
         is_smoke=mode.is_smoke,
         cache_mode=mode.cache_mode,
         started=started,
-        environment=environment,
+        environment=lambda: {**environment(), **_gpu_of(plan)},
         resume=plan.resume,
         items={
             "query_set": plan.query_set,
@@ -926,11 +1009,20 @@ def _open_run(plan: RunPlan, started: datetime, environment: Callable[[], Mappin
             "prompt": {"file": str(config.models.vlm.prompt_file), "sha256": plan.prompt_sha256},
             "rerank_billing_unit": rerank_billing_unit(config),
             "indexes": plan.indexes.records,
+            "resolved_models": {variant: loaded.resolved.record() for variant, loaded in plan.variant_models.items()},
             "dataset_checksums": plan.source_checksums,
             "query_set_sha256": plan.query_set_sha256,
             "variability_of": None,
         },
     )
+
+
+def _gpu_of(plan: RunPlan) -> dict[str, Any]:
+    """``{"gpu": ...}`` when an open-weight variant is active: its type, driver, CUDA, torch and dtype (DESIGN.md §4.6)."""
+    for variant in VARIANT_IDS:
+        if variant in plan.variant_models:
+            return {"gpu": dict(plan.variant_models[variant].gpu)}
+    return {}
 
 
 def open_run(
@@ -1006,6 +1098,10 @@ def execute(
     stopped_by: str | None = None
     try:
         clients = make_clients(cache, mode.cache_mode)
+        clients = replace(
+            clients,
+            variant_embedders={**make_variant_embedders(plan.variant_models, cache, mode.cache_mode), **clients.variant_embedders},
+        )
         pipelines = _build_pipelines(config, clients, plan.variants, plan.indexes, plan.doc_texts)
         apply_faiss_threads(config.search.faiss_threads)  # after every model is loaded (DESIGN.md §5.3)
         run_dir, run_id, session = _open_run(plan, started, environment)
@@ -1098,6 +1194,8 @@ def vector_keys(variants: Sequence[str]) -> list[str]:
                 keys.append(variant_vector_key("caption", variant))
             case "a+r-fast":
                 pass  # only reranks: no vector of its own
+            case "b-dinov2" | "b-siglip2":
+                keys.append(variant_vector_key("image", variant))
             case _:
                 raise ValueError(f"variant {variant!r} has no vector array in this run")
     return keys
@@ -1109,12 +1207,26 @@ def array_name(key: str) -> str:
     return f"{name}_vectors{separator}{variant}"
 
 
+def vector_dimensions(config_json: Mapping[str, Any], keys: Sequence[str]) -> dict[str, int]:
+    """The vector length of each key: the embedding dimension, or an open-weight variant's own from ``resolved_models``."""
+    dimensions: dict[str, int] = {}
+    for key in keys:
+        _, _, variant = key.partition("__")
+        dimensions[key] = (
+            config_json["resolved_models"][variant]["dimension"]
+            if variant in OPEN_WEIGHT_VARIANTS
+            else config_json["embedding_dimension"]
+        )
+    return dimensions
+
+
 def _vector_arrays(
-    measured: Sequence[Mapping[str, Any]], keys: Sequence[str], dimension: int
+    measured: Sequence[Mapping[str, Any]], keys: Sequence[str], dimensions: Mapping[str, int]
 ) -> dict[str, np.ndarray]:
     """One 2D float32 array per vector key, a row per measured query, all NaN where no vector was produced."""
     arrays: dict[str, np.ndarray] = {}
     for key in keys:
+        dimension = dimensions[key]
         matrix = np.full((len(measured), dimension), np.nan, dtype=np.float32)
         for row, line in enumerate(measured):
             if key not in line["vectors"]:
@@ -1288,7 +1400,8 @@ def materialize(run_dir: Path) -> Materialization:
     )
     copied = _copied_calls(run_dir, config_json) if is_replay else b""
     write_calls_jsonl([call for line in lines for call in line["calls"]], timestamp, run_dir, copied=copied)
-    arrays = _vector_arrays(measured, vector_keys(variants), config_json["embedding_dimension"])
+    keys = vector_keys(variants)
+    arrays = _vector_arrays(measured, keys, vector_dimensions(config_json, keys))
     write_query_vectors_npz([line["query_id"] for line in measured], arrays, timestamp, run_dir)
     diagnostics = _diagnostics(lines, measured, config_json)  # a replay's lines hold its own fill-in calls only
     if is_replay:

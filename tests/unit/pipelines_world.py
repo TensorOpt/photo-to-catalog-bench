@@ -22,6 +22,7 @@ from benchmark.common.cache import (
 )
 from benchmark.common.models import CallRecord, Caption, FailedAttempt, ImageQuery
 from benchmark.common.protocols import Captioner, Embedder, ImageEmbedder, RerankClient
+from benchmark.config import OpenWeightVariant
 from benchmark.pipelines import (
     CaptionPipeline,
     ImagePipeline,
@@ -377,10 +378,19 @@ def make_image_world(
     seed: int = SEED,
     initial_k: int = 150,
     pipeline_id: str = "image",
+    gpu: bool = False,
 ) -> ImageWorld:
     events: list[str] = []
-    embedder = StubImageEmbedder(events, scale=scale)
-    caching = CachingImageEmbedder(embedder, cache, mode=mode, scope=image_scope(), read_call=embedder.read_call)
+    embedder: Any
+    if gpu:  # an open-weight variant's connector: GPU seconds, a preprocessing time, the local_embed namespace
+        from tests.unit.variant_world import GpuStubEmbedder, resolved_for
+
+        embedder = GpuStubEmbedder(resolved_for(pipeline_id, OpenWeightVariant("m/x", None, "fp16", "pad", 224, 1), dimension=DIM), 1, events)
+        scope = embedder.cache_scope()
+    else:
+        embedder = StubImageEmbedder(events, scale=scale)
+        scope = image_scope()
+    caching = CachingImageEmbedder(embedder, cache, mode=mode, scope=scope, read_call=embedder.read_call)
     b = SpyImageSearcher(image_searcher(initial_k=initial_k), events)
     c = SpySearcher(text_searcher(), events, "C") if with_c else None
     built = ImagePipeline(

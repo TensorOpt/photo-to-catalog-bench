@@ -3,6 +3,12 @@
 PAID: the cost probe embeds 100 items, and a build embeds every item not yet in the cache. The owner runs it; agents
 never do (CLAUDE.md, Guardrails).
 
+``--variant b-dinov2|b-siglip2`` (with ``--index image``) builds the image index of an open-weight variant instead: the
+model runs on the local GPU (it needs the optional dependency group and a CUDA device), the usage is GPU seconds priced
+from ``prices.yaml -> gpu``, and neither a Cohere key nor a Cohere price is needed. No API is called, but the probe and
+the build still need the owner's go-ahead like every other build (they occupy the GPU). The other variants need no index
+and ``--index text`` has no variant: both are refused at once (exit 2).
+
 Without ``--confirm-cost`` it embeds a seeded sample of 100 items through the cache, logs them to ``probe_log.jsonl``,
 logs a token and dollar estimate for the whole index and exits. With ``--confirm-cost`` it builds the index into
 ``indexes/<index_id>/``; a directory that already holds a complete matching index is left untouched. It needs prices for
@@ -18,7 +24,7 @@ import sys
 
 from benchmark.common.cache import DiskCache
 from benchmark.common.logging_setup import get_logger, setup_logging
-from benchmark.config import ConfigError, load_config, load_prices
+from benchmark.config import VARIANT_IDS, ConfigError, load_config, load_prices
 from benchmark.datasets.prepared import GALLERIES
 from benchmark.index import (
     INDEX_KINDS,
@@ -27,8 +33,10 @@ from benchmark.index import (
     build_index,
     existing_index,
     make_cohere_embedder,
+    make_local_embedder,
     plan_build,
 )
+from benchmark.providers.local_image import load_variant
 from scripts._cli import DEFAULT_CONFIG, DEFAULT_PRICES, make_http_client, utc_now
 
 logger = get_logger(__name__)
@@ -38,6 +46,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--index", required=True, choices=INDEX_KINDS, help="the text index (A, A+R, C) or the image index (B)")
     parser.add_argument("--gallery", required=True, choices=GALLERIES, help="the gallery to index")
+    parser.add_argument(
+        "--variant", choices=VARIANT_IDS, help="build the image index of an open-weight variant (b-dinov2 or b-siglip2) on the GPU"
+    )
     parser.add_argument("--confirm-cost", action="store_true", help="build the index; without it, probe and log the estimate")
     parser.add_argument("--config", default=DEFAULT_CONFIG, help="path of config.yaml")
     parser.add_argument("--prices", default=DEFAULT_PRICES, help="path of prices.yaml (required: the budget guard needs prices)")
@@ -54,17 +65,24 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     setup_logging(log_dir=config.paths.logs_dir, timestamp=started.strftime("%Y%m%dT%H%M%SZ"), name="index_build")
     try:
-        plan = plan_build(config, prices, index=args.index, gallery=args.gallery)  # every check, before any request
-        config.models.embed.api_key.value()  # a missing key stops the command before the cache file is created
+        # Every check, before any request; a variant's model is loaded last, once the cheaper checks pass.
+        plan = plan_build(config, prices, index=args.index, gallery=args.gallery, variant=args.variant, load=load_variant)
+        if plan.variant is None:
+            config.models.embed.api_key.value()  # a missing key stops the command before the cache file is created
         if existing_index(plan) is not None:
             logger.info("index %s is complete and matches the current settings; nothing to do", plan.settings.index_id)
             return 0
-        http = make_http_client(config)
         cache = DiskCache(config.paths.cache_file)
         try:
-            build_index(plan, make_cohere_embedder(config, http, cache, index=args.index), confirm_cost=args.confirm_cost)
+            if plan.variant is not None:
+                build_index(plan, make_local_embedder(config, cache, plan.variant), confirm_cost=args.confirm_cost)
+            else:
+                http = make_http_client(config)
+                try:
+                    build_index(plan, make_cohere_embedder(config, http, cache, index=args.index), confirm_cost=args.confirm_cost)
+                finally:
+                    http.close()
         finally:
-            http.close()
             cache.close()
     except ConfigError as exc:  # includes PreparedDataError and a missing API key
         logger.error("%s", exc)

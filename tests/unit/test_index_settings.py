@@ -277,9 +277,9 @@ def test_a_plan_has_the_directory_the_price_and_the_token_field(tmp_path: Path) 
     prices = load_world_prices(tmp_path)
     text = plan_build(config, prices, index="text", gallery="full")
     assert text.directory == config.paths.index_dir / text.settings.index_id
-    assert (text.token_field, text.price_per_1m_tokens, text.seed) == ("input_tokens", 2.0, config.seed)
+    assert (text.usage_field, text.price, text.usage_per_price, text.seed) == ("input_tokens", 2.0, 1_000_000.0, config.seed)
     image = plan_build(config, prices, index="image", gallery="full")
-    assert (image.token_field, image.price_per_1m_tokens) == ("image_tokens", 4.0)  # the image price
+    assert (image.usage_field, image.price) == ("image_tokens", 4.0)  # the image price
 
 
 def test_a_null_batch_size_image_is_refused_for_the_image_index_only(tmp_path: Path) -> None:

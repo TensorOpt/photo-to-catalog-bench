@@ -120,8 +120,8 @@ def test_the_estimate_is_the_probe_average_times_the_unique_items_and_the_price(
     estimate = build_index(plan, embedder, confirm_cost=False, clock=FakeClock()).estimate
     assert estimate is not None
     assert estimate.n_probe_items == 100 and estimate.n_unique_keys == 130
-    assert math.isclose(estimate.probe_tokens, 100 * TOKENS_PER_TEXT, abs_tol=ABS_TOL)
-    assert math.isclose(estimate.estimated_tokens, 130 * TOKENS_PER_TEXT, abs_tol=ABS_TOL)
+    assert math.isclose(estimate.probe_usage, 100 * TOKENS_PER_TEXT, abs_tol=ABS_TOL)
+    assert math.isclose(estimate.estimated_usage, 130 * TOKENS_PER_TEXT, abs_tol=ABS_TOL)
     assert math.isclose(estimate.estimated_cost, 130 * TOKENS_PER_TEXT / 1e6 * PRICE_TEXT, abs_tol=1e-9)
 
 
@@ -152,7 +152,7 @@ def test_a_probe_with_a_prefilled_cache_estimates_from_the_stored_usage_without_
     embedder, inner = text_embedder(cache)
     estimate = build_index(plan, embedder, confirm_cost=False, clock=FakeClock()).estimate
     assert inner.sent == [] and not plan.directory.exists()  # nothing was called, so nothing is logged
-    assert estimate is not None and math.isclose(estimate.probe_tokens, 8 * TOKENS_PER_TEXT, abs_tol=ABS_TOL)
+    assert estimate is not None and math.isclose(estimate.probe_usage, 8 * TOKENS_PER_TEXT, abs_tol=ABS_TOL)
 
 
 def test_the_probe_sample_follows_the_seed(tmp_path: Path, cache: DiskCache) -> None:

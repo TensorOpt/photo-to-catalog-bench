@@ -12,7 +12,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from benchmark.common.usage import IMAGE_TOKEN_FIELD, TEXT_TOKEN_FIELD, vlm_tokens
+from benchmark.common.usage import (
+    IMAGE_TOKEN_FIELD,
+    SECONDS_PER_HOUR,
+    TEXT_TOKEN_FIELD,
+    vlm_tokens,
+)
 from benchmark.config import (
     OPEN_WEIGHT_VARIANTS,
     RERANK_BILLED_FIELD,
@@ -25,7 +30,6 @@ from benchmark.config import (
 from benchmark.evaluation.chains import has_error, is_refused
 from benchmark.io_csv import variant_prefix
 
-SECONDS_PER_HOUR = 3600.0
 QUERIES_PER_1000 = 1000.0
 
 

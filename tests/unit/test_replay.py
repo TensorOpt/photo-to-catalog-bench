@@ -49,6 +49,7 @@ from benchmark.runner import ModelClients, ProgressLogError
 from tests.unit.pipelines_world import StubCaptioner, provider_error
 from tests.unit.runner_world import (
     FAST_MODEL,
+    GPU_RUN_PRICES,
     N_PRODUCTS,
     Killed,
     RunWorld,
@@ -456,15 +457,6 @@ def test_a_variability_run_and_an_unmaterialised_run_are_refused_before_any_work
     assert world.stubs.modes == modes
 
 
-def test_a_run_with_an_open_weight_variant_is_refused(world: RunWorld, source: Path) -> None:
-    (path,) = source.glob("run_config_*.json")
-    stored = json.loads(path.read_text())
-    stored["variants"] = ["b-dinov2"]
-    path.write_text(json.dumps(stored))
-    with pytest.raises(ConfigError, match="open-weight variant b-dinov2"):
-        plan_replay(world.config, source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
-
-
 def test_a_billing_unit_that_differs_from_the_source_runs_is_refused(world: RunWorld, source: Path) -> None:
     with pytest.raises(ConfigError, match="billing_unit"):
         plan_replay(with_rerank(world.config, billing_unit="search_units"), source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
@@ -734,3 +726,117 @@ def test_a_source_calls_file_without_a_final_newline_is_not_copied(world: RunWor
     with pytest.raises(ProgressLogError, match="newline"):
         replay(world, source.name)
     assert world.runs == [source] and not leftovers(world)
+
+
+# --- open-weight variants ------------------------------------------------------------------------
+
+
+@pytest.fixture
+def gpu_world(tmp_path: Path) -> RunWorld:
+    return build_run_world(tmp_path, variant_indexes=("b-dinov2", "b-siglip2"))
+
+
+@pytest.fixture
+def gpu_source(gpu_world: RunWorld) -> Path:
+    gpu_world.run(variants=("b-dinov2", "b-siglip2"))
+    return gpu_world.only_run()
+
+
+def test_a_replay_recomputes_a_variants_ranking_from_its_recorded_vector_and_copies_its_timings(gpu_world: RunWorld, gpu_source: Path) -> None:
+    _, result = replay(gpu_world, gpu_source.name)
+    for system in ("b-dinov2", "b-siglip2"):
+        assert rankings(result.run_dir)[system] == rankings(gpu_source)[system]
+    before, after = per_query(gpu_source), per_query(result.run_dir)
+    assert len(before) == len(after) == 6
+    for old, new in zip(before, after, strict=True):
+        for column in old:
+            if column.startswith(("v_b_dinov2_", "v_b_siglip2_")) or column == "pipeline_order":
+                assert old[column] == new[column], column  # timings, usage, k_final and n_images_kept are the same text
+    config = run_config_of(result.run_dir)
+    assert config["variants"] == ["b-dinov2", "b-siglip2"] and config["resolved_models"] == run_config_of(gpu_source)["resolved_models"]
+    assert [record["index_id"] for record in config["indexes"]] == [record["index_id"] for record in run_config_of(gpu_source)["indexes"]]
+    with np.load(files(result.run_dir, "query_vectors", "npz"), allow_pickle=False) as new, np.load(files(gpu_source, "query_vectors", "npz"), allow_pickle=False) as old:
+        for name in ("image_vectors__b-dinov2", "image_vectors__b-siglip2"):
+            assert np.array_equal(new[name], old[name])
+
+
+def test_a_replay_makes_no_gpu_call_and_loads_no_model(gpu_world: RunWorld, gpu_source: Path) -> None:
+    calls_before = list(gpu_world.loader.calls or [])
+    plan, result = replay(gpu_world, gpu_source.name)
+    assert calls_before == ["b-dinov2", "b-siglip2"]  # loaded once, by the source run
+    assert gpu_world.loader.calls == calls_before  # a replay loads none: it never recomputes <cfg8>
+    assert set(plan.indexes.variants) == {"b-dinov2", "b-siglip2"}
+    assert [row["call"] for row in read_jsonl(files(result.run_dir, "calls", "jsonl"))].count("local_embed") == len(
+        [row for row in read_jsonl(files(gpu_source, "calls", "jsonl")) if row["call"] == "local_embed"]
+    )  # the source's calls are copied, none is added
+
+
+def test_a_replay_with_a_changed_variant_search_recomputes_the_ranking_and_k_final(gpu_world: RunWorld, gpu_source: Path) -> None:
+    changed = with_search(gpu_world.config, top_k=3)
+    _, result = replay(gpu_world, gpu_source.name, config=changed)
+    ranked = rankings(result.run_dir)["b-dinov2"]
+    assert all(len(docs) == 3 for docs in ranked.values())
+    assert {tuple(docs) for docs in ranked.values()} and per_query(result.run_dir)[0]["v_b_dinov2_k_final"] != ""
+
+
+def test_a_failed_variant_query_keeps_its_outcome_and_an_empty_ranking(gpu_world: RunWorld, gpu_source: Path) -> None:
+    (path,) = gpu_source.glob("progress.jsonl")
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    first = next(line for line in lines if line["record"] is not None)
+    first["record"]["v_b_dinov2_error"] = "local_error"
+    first["record"].update(v_b_dinov2_ms_embed=None, v_b_dinov2_k_final=None, v_b_dinov2_n_images_kept=None)
+    first["rankings"]["b-dinov2"] = []
+    first["vectors"]["image__b-dinov2"] = None
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    from benchmark.runner import materialize
+
+    materialize(gpu_source)
+    _, result = replay(gpu_world, gpu_source.name)
+    failed = next(row for row in per_query(result.run_dir) if row["query_id"] == first["query_id"])
+    assert failed["v_b_dinov2_error"] == "local_error" and failed["v_b_dinov2_k_final"] == ""
+    assert first["query_id"] not in rankings(result.run_dir)["b-dinov2"]
+
+
+def test_a_variant_index_that_changed_since_the_run_fails_the_integrity_check(gpu_world: RunWorld, gpu_source: Path) -> None:
+    record = next(r for r in run_config_of(gpu_source)["indexes"] if "dinov2" in r["index_id"])
+    with (Path(record["directory"]) / "index.faiss").open("ab") as handle:
+        handle.write(b" ")
+    with pytest.raises(IndexIntegrityError):
+        plan_replay(gpu_world.config, gpu_source.name, fill_missing_rerank=False, make_clients=gpu_world.stubs.factory)
+
+
+def test_a_recorded_variant_index_for_another_model_than_the_run_used_is_refused(gpu_world: RunWorld, gpu_source: Path) -> None:
+    (path,) = gpu_source.glob("run_config_*.json")
+    stored = json.loads(path.read_text())
+    stored["resolved_models"]["b-dinov2"]["revision"] = "f" * 40
+    path.write_text(json.dumps(stored))
+    with pytest.raises(IndexIntegrityError, match="revision"):
+        plan_replay(gpu_world.config, gpu_source.name, fill_missing_rerank=False, make_clients=gpu_world.stubs.factory)
+
+
+def test_a_run_recording_a_variant_without_its_index_is_refused(gpu_world: RunWorld, gpu_source: Path) -> None:
+    (path,) = gpu_source.glob("run_config_*.json")
+    stored = json.loads(path.read_text())
+    stored["indexes"] = [record for record in stored["indexes"] if "siglip2" not in record["index_id"]]
+    path.write_text(json.dumps(stored))
+    with pytest.raises(IndexIntegrityError, match="b-siglip2"):
+        plan_replay(gpu_world.config, gpu_source.name, fill_missing_rerank=False, make_clients=gpu_world.stubs.factory)
+
+
+def test_analyze_reads_a_variant_run_and_its_replay_alike(gpu_world: RunWorld, gpu_source: Path) -> None:
+    """Analysis of a run with open-weight variants: GPU cost from the usage columns and the index metadata, no tokens."""
+    write_groups(gpu_world)
+    write_run_prices(gpu_world.root, GPU_RUN_PRICES)
+    prices = load_prices(gpu_world.root / "prices.yaml")
+    flags = Flags(allow_high_failure_rate=False, allow_degenerate=True)
+    replayed = replay(gpu_world, gpu_source.name)[1].run_dir
+    for run_dir in (gpu_source, replayed):
+        analyze(gpu_world.config, prices, run_dir.name, variability_run_id=None, flags=flags)
+    for prefix in ("metrics", "comparison"):
+        assert files(replayed, prefix).read_bytes() == files(gpu_source, prefix).read_bytes(), prefix
+    summary = json.loads((replayed / "summary.json").read_text())
+    block = summary["systems"]["b-dinov2"]["cost_per_1000_usd"]
+    assert block["gpu_range"]["lower_bound"]["value"] > 0 and summary["systems"]["b-dinov2"]["token_means"] == {}
+    assert {row["variant"] for row in read_csv_rows(files(replayed, "metrics"))} >= {"A", "B", "b-dinov2", "b-siglip2"}
+    indexing = summary["indexing_cost"]["image__b-dinov2"]
+    assert indexing["paid"]["gpu_seconds"] > 0 and indexing["paid"]["tokens"] is None

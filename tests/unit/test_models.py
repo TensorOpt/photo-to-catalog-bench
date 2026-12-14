@@ -66,7 +66,7 @@ def test_product_field_set() -> None:
 def test_call_record_fields() -> None:
     assert [f.name for f in dataclasses.fields(CallRecord)] == [
         "attempts", "failed_attempts", "ms", "ms_incl_retries", "usage",
-        "connection_reused", "stale_reconnects", "error_code", "cache_status",
+        "connection_reused", "stale_reconnects", "error_code", "cache_status", "ms_preprocess",
     ]  # fmt: skip
     assert [f.name for f in dataclasses.fields(FailedAttempt)] == [
         "attempt", "error_code", "status", "ms",

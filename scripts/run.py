@@ -10,6 +10,9 @@ Modes:
   a matching estimate-eligible smoke run (the latest, or ``--estimate-from <smoke_run_id>``) gives the average usage
   per query, and the command logs the estimated cost of all calls x (measured queries + warm-up queries) and stops
   unless ``--confirm-cost`` is given.
+- ``--variant b-dinov2|b-siglip2`` runs that open-weight model on the local GPU next to the main systems: the run needs the
+  optional dependency group, a CUDA device, the variant's image index (``bench index build --variant``) and
+  ``prices.yaml -> gpu``; the model is loaded while the run is planned, before any paid call.
 - ``--smoke [--gallery full|small|small-mvr] [--variant ID]...``: the 20 MVR smoke queries, cache ``read_write``, no
   warm-up, no ``--confirm-cost``; it still needs prices. It is the source of estimates.
 - ``--variability <run_id>``: PAID, needs ``--confirm-cost``. Captions a seeded subset of ``run.variability.n_queries``
@@ -56,6 +59,7 @@ from benchmark.datasets.prepared import GALLERIES, GALLERY_FULL
 from benchmark.index import IndexIntegrityError
 from benchmark.io_csv import RUN_MODE_MEASURED, RUN_MODE_VARIABILITY
 from benchmark.pipelines import A_LARGE
+from benchmark.providers.local_image import load_variant
 from benchmark.runner import (
     SMOKE_QUERY_SET,
     ProgressLogError,
@@ -215,12 +219,13 @@ def _prepare(config: Config, request: Request, args: argparse.Namespace) -> RunP
         return _prepare_variability(config, request, args)
     if request.kind == "resume":
         assert request.run_id is not None
-        plan = plan_resume(config, request.run_id)
+        plan = plan_resume(config, request.run_id, load=load_variant)
     else:
         assert request.query_set is not None and request.gallery is not None
         plan = plan_run(
-            config, smoke=request.kind == "smoke", query_set=request.query_set, gallery=request.gallery, variants=request.variants
-        )
+            config, smoke=request.kind == "smoke", query_set=request.query_set, gallery=request.gallery,
+            variants=request.variants, load=load_variant,
+        )  # fmt: skip
     prices = load_prices(args.prices)
     require_run_prices(config, prices, plan.variants)
     if plan.run_mode != RUN_MODE_MEASURED or not plan.queries:

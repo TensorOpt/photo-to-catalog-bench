@@ -21,6 +21,10 @@ VLM_PROVIDERS = ("openai", "anthropic", "gemini")
 TEXT_TOKEN_FIELD = "input_tokens"
 #: unconfirmed until DESIGN.md §2 item 7: the usage field billing a Cohere image embedding batch.
 IMAGE_TOKEN_FIELD = "image_tokens"
+#: Usage field of an open-weight embedding batch: the synchronised GPU interval in seconds (DESIGN.md §4.6, §5.4).
+GPU_SECONDS_FIELD = "gpu_seconds"
+#: Seconds per hour: ``prices.yaml -> gpu.price_per_hour`` is per hour, GPU usage is in seconds.
+SECONDS_PER_HOUR = 3600.0
 
 _OPENAI_INPUT_TOKENS = "prompt_tokens"
 _OPENAI_OUTPUT_TOKENS = "completion_tokens"

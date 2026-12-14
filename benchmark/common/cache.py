@@ -649,6 +649,10 @@ class CachingEmbedder(_ReportHolder, Embedder):
         return [decode_vector(item) for item in encoded]
 
 
+#: The call types of an image embedder: the Cohere API, or an open-weight model on the local GPU (DESIGN.md §5.9).
+IMAGE_CALL_TYPES = ("embed_image", "local_embed")
+
+
 class CachingImageEmbedder(_ReportHolder, ImageEmbedder):
     """Serve cached image vectors, send only the misses to the inner embedder (DESIGN.md §5.9).
 
@@ -666,8 +670,8 @@ class CachingImageEmbedder(_ReportHolder, ImageEmbedder):
         scope: CacheScope,
         read_call: CallReader | None = None,
     ) -> None:
-        if scope.call_type != "embed_image":
-            raise ValueError(f"CachingImageEmbedder needs an embed_image scope, got {scope.call_type!r}")
+        if scope.call_type not in IMAGE_CALL_TYPES:
+            raise ValueError(f"CachingImageEmbedder needs an embed_image or local_embed scope, got {scope.call_type!r}")
         self._inner, self._cache, self._mode, self._scope = inner, cache, CacheMode(mode), scope
         self._batch_limit = _checked_limit(inner.image_batch_limit, "image")
         self._read_call = read_call
