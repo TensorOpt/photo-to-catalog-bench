@@ -31,7 +31,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M2.T7 | TO-255 | One home for the fetch and prepare rules | M2.T6 | signed off |
 | M2.T8 | TO-256 | Fetch robustness and end-to-end data tests | M2.T7 | signed off |
 | M3.T1 | TO-231 | `bench verify cross-modal` and `bench verify rerank-pointwise` | M1.T6, M2.T4 | signed off |
-| M3.T2 | TO-232 | Section 2 API checks (items 7, 8 and 10) | M3.T1 | validated |
+| M3.T2 | TO-232 | Section 2 API checks (items 7, 8 and 10) | M3.T1 | signed off |
 | M4.T1 | TO-233 | Exact search with deterministic cut-off and B's adaptive k | M1.T1 | signed off |
 | M4.T2 | TO-234 | `bench index build` and checked index loading | M4.T1, M1.T6, M1.T3, M2.T3, M1.T11 | signed off |
 | M4.T3 | TO-235 | Open-weight image variants (`b-dinov2`, `b-siglip2`) | M4.T2 | signed off |
