@@ -279,7 +279,7 @@ def actual_spend(calls: Sequence[Mapping[str, Any]], models: RunModels, prices: 
         by_phase[call["phase"]] = by_phase.get(call["phase"], 0.0) + call_cost(call, models, prices)
         if call["call"] == "local_embed" and not call["local_cache_hit"]:
             gpu_total += _number(call["usage"], "gpu_seconds", call)
-    return Spend(sum(by_phase.values()), dict(sorted(by_phase.items())), gpu_total)
+    return Spend(sum(by_phase.values(), 0.0), dict(sorted(by_phase.items())), gpu_total)
 
 
 # --- indexing cost ---------------------------------------------------------------------------------------------

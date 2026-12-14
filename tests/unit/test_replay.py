@@ -45,7 +45,7 @@ from benchmark.replay import (
     load_source,
     plan_replay,
 )
-from benchmark.runner import ModelClients
+from benchmark.runner import ModelClients, ProgressLogError
 from tests.unit.pipelines_world import StubCaptioner, provider_error
 from tests.unit.runner_world import (
     FAST_MODEL,
@@ -726,3 +726,11 @@ def test_an_a_large_replay_recomputes_its_search_and_carries_its_failures(world:
         assert {k: v for k, v in rows[query_id].items() if k.startswith("v_a_large_")} == {
             k: v for k, v in old_rows[query_id].items() if k.startswith("v_a_large_")
         }
+
+
+def test_a_source_calls_file_without_a_final_newline_is_not_copied(world: RunWorld, source: Path) -> None:
+    calls = files(source, "calls", "jsonl")
+    calls.write_bytes(calls.read_bytes().rstrip(b"\n"))
+    with pytest.raises(ProgressLogError, match="newline"):
+        replay(world, source.name)
+    assert world.runs == [source] and not leftovers(world)

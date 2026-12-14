@@ -652,3 +652,9 @@ def test_a_replays_actual_spend_prices_only_its_own_calls(tmp_path: Path) -> Non
     assert math.isclose(spend["total"], 0.0001, abs_tol=1e-9)
     whole = analyze(build_run(N, run_mode="measured"), tmp_path).summary["actual_spend_usd"]
     assert whole["total"] > spend["total"] and "measured" in whole["by_phase"]
+
+
+def test_a_replay_without_calls_of_its_own_has_a_float_zero_actual_spend(tmp_path: Path) -> None:
+    spend = analyze(build_run(N, run_mode="replay"), tmp_path).summary["actual_spend_usd"]
+    assert spend["by_phase"] == {} and isinstance(spend["total"], float)
+    assert '"total": 0.0' in json.dumps(spend)
