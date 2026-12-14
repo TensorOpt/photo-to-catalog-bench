@@ -1,6 +1,6 @@
 # Data notes
 
-Findings of the `DESIGN.md` section 2 data checks (items 1 to 6) and of probes. Every finding has a date, the object keys it rests on and how each number was computed. Items 7 to 10 (model and API checks) are not covered here; they need paid calls and are run later.
+Findings of the `DESIGN.md` section 2 data checks (items 1 to 6) and of probes. Every finding has a date, the object keys it rests on and how each number was computed. Items 7 to 10 (model and API checks) are not covered here; they need paid calls and are run later. Item 11 (search-engine deployment path) is a documentation lookup, not a data check, and sits in its own section.
 
 All probes were run on **2026-12-12** against `https://amazon-berkeley-objects.s3.amazonaws.com` (anonymous HTTPS, no AWS tooling, no paid API) with Python 3.13 and Pillow 13.0.0. The scripts live in `scratch/abo_probe/` and the downloads in `scratch/abo/` and `scratch/abo_list/` (gitignored, not committed). Key counts and sizes come from a full `ListObjectsV2` listing of the bucket (1,391,751 keys, `?list-type=2` with continuation tokens, no delimiter, saved as `scratch/abo_list/all_keys.tsv`).
 
@@ -141,6 +141,20 @@ Method (scripts `scratch/abo_probe/groups.py` and `final2.py`, output `scratch/a
 - **A listing can belong to two MVR groups:** 29 listings of the 54,428 in any group (19 in the gallery). **Resolved in `DESIGN.md` v2.8.21 (3.2, 3.5): excluded from the gallery, reason `two_mvr_groups`.**
 - **Listings sharing a `main_image_id` (record only):** 21,431 gallery listings (before the exclusion) share their `main_image_id` with at least one other gallery listing (7,657 images); for 998 of those images the sharing listings belong to different sets of MVR groups. Over all 147,702 listings: 34,860 listings share a `main_image_id` (11,244 images).
 - **Not checked:** whether the render of each usable group's listing is decodable.
+
+## 11. Search-engine deployment path (looked up 2026-12-14)
+
+Sources were read with curl from www.elastic.co (the Markdown form of each docs page, `<url>.md`) on 2026-12-14; the latest Elasticsearch release listed on https://github.com/elastic/elasticsearch/releases that day was 9.6.0.
+
+1. **Which Elasticsearch version the target platform's customers can run: unconfirmed.** The repository does not name the target platform, and no public source says which versions its customers run. The owner has to answer this.
+2. **Multimodal `embedding` inference task: exists, experimental since 9.4.**
+   - https://www.elastic.co/docs/api/elasticsearch/operation/operation-inference-embedding ("Perform dense embedding inference on the service"): "Availability: Experimental since 9.4"; path `POST /_inference/embedding/{inference_id}`; input items have `type` one of `text`, `image`, `audio`, `video`, `pdf`, given as a base64 data URI (for example `data:image/jpeg;base64,...`) or a URL.
+   - https://www.elastic.co/docs/api/elasticsearch/operation/operation-inference-put (Create an inference endpoint): `task_type` values `sparse_embedding`, `text_embedding`, `rerank`, `completion`, `chat_completion`, `embedding`, `document_extraction`, `decision`. In its list of services and task types, only **JinaAI** lists `embedding` (`embedding`, `rerank`, `text_embedding`).
+   - Release notes, https://www.elastic.co/docs/release-notes/elasticsearch, section 9.4.0: "Add embedding task support to `ElasticInferenceService`" (#141547), "[Inference API] Add support for embedding task to JinaAI service" (#140323). Section 9.5.0: "Add support for audio, video and pdf inputs for embedding task" (#147329), "Support multimodal (image) rerank for the Elastic Inference Service" (#152012), "Enable ES|QL EMBEDDING function for calculating dense vector embeddings on multimodal input" (#146801).
+   - Availability on Elastic Cloud Serverless versus self-managed: not stated on the embedding API page; unconfirmed.
+3. **Elastic's Cohere inference service: no image input.**
+   - https://www.elastic.co/docs/api/elasticsearch/operation/operation-inference-put-cohere ("Create a Cohere inference endpoint"): `task_type` values `completion`, `rerank`, `text_embedding` only (no `embedding`); `input_type` for `text_embedding` is one of `classification`, `clustering`, `ingest`, `search` (no image type). The Create-endpoint page lists Cohere as (`completion`, `rerank`, `text_embedding`).
+   - So, as of 9.6, system B and C's image embeddings with Cohere Embed cannot go through Elastic's `cohere` service; they need the image vectors computed outside Elasticsearch (and indexed as `dense_vector`), or a service that supports the `embedding` task (JinaAI; the Elastic Inference Service from 9.4 per the release notes, with which models not checked).
 
 ## Probes
 
