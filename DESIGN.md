@@ -1,8 +1,17 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.57, ready for implementation after the section 2 checks
+Status: design v2.8.58, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.58
+
+Settled with TO-235 (open-weight variants):
+- **Revision resolution.** transformers 5.27.1 no longer exposes `model.config._commit_hash`; the revision is resolved with `huggingface_hub.HfApi().resolve_revision(hf_model, revision=...)` (a dependency of the pinned transformers), must be a 40-character hex SHA, and is passed as `revision` to both the processor and the model, so every file comes from that commit (probe in `docs/data-notes.md`, 2026-12-14).
+- **`run_config_{ts}.json`:** each `resolved_models` entry also holds `dimension` (the variant's vector length, which materialisation needs without loading the index); `gpu` is null for a run without open-weight variants, otherwise `{"type", "driver", "cuda", "torch", "transformers", "dtype"}` (driver from `nvidia-smi --query-gpu=driver_version`). A replay records `gpu: null` (it loads no model).
+- **Cache keys of `local_embed`** keep the query/document role, like the Cohere image keys; index-build entries and query entries never share a key.
+- **Local model errors** (wrong output shape, non-finite values) abort a run (progress is kept) and fail an index build with exit 1 after logging the batch; they are bugs or setup errors, not per-query failures.
+- **Environment.** The open-weight variants run in a hatch environment `gpu` (the `eval` scripts plus the `open-weight` dependency group), so `hatch run gpu:index-build --variant ...` and `hatch run gpu:run --variant b-dinov2 ...`; the `eval` environment stays free of torch.
 
 ### Changes in v2.8.57
 
@@ -732,7 +741,7 @@ For open-weight variants, record the GPU type, driver, CUDA, torch version and d
 
 - There are two indexes for the main systems: the **text index** (A, A+R, C) and the **image index** (B). Each open-weight variant has its own image index.
 - **Index hash ingredients** (`<cfg8>`, 9.3): canonical JSON of model ID and resolved revision, output dimension, input type, `doc_char_cap`, `doc_byte_cap`, the SHA-256 of `config/doc_template.txt`, preprocessing settings, gallery name and resolution, and `gallery_data_sha256` (text indexes set `resolution` and `preprocess` to null and image indexes set `doc_char_cap`, `doc_byte_cap` and the template hash to null, in the hash and in `index_meta.json`, so a text index never changes with image settings): for a text index, the SHA-256 over the sorted `(product_id, sha256(doc_text))` pairs of the gallery; for an image index, over the sorted `(image_id, product_id, sha512)` rows of `catalog_images.csv` for that gallery and resolution. Re-running prepare with a different seed therefore changes the hash. **`preprocess`** is an object: `{"mode": "none"}` for the Cohere image index (whole image sent, 3.6), null for text indexes, and for open-weight variants `{"mode": "pad", "size": <variants.<id>.image_size>, "pad_rgb": [255, 255, 255], "resample": <the processor's resample value>}`; the resample value is read from the processor at load and stored as a plain integer (`int()` of Pillow's `Resampling` value; a torchvision `InterpolationMode` is never hashed), which happens before the hash anyway (the revision is resolved then). The input size comes from `image_size` in config, never from the processor's `size` field, whose shape differs between models. The hashed object has exactly these keys, named as in `index_meta.json`: `index`, `gallery`, `resolution`, `model_id`, `model_revision`, `dimension`, `input_type`, `preprocess`, `doc_char_cap`, `doc_byte_cap`, `doc_template_sha256`, `gallery_data_sha256` (`input_type` is null for open-weight variants), so `index build` and `run` build identical hashes.
-- **Model revisions** for open-weight variants are resolved to the exact Hugging Face commit SHA when the model is loaded (from `model.config._commit_hash`) if `revision` is null in config, and that SHA, never null, goes into the hash and the cache namespace (5.9).
+- **Model revisions** for open-weight variants are resolved to the exact Hugging Face commit SHA when the model is loaded (with `huggingface_hub.HfApi().resolve_revision`, v2.8.58) if `revision` is null in config, and that SHA, never null, goes into the hash and the cache namespace (5.9).
 - **Failed batches.** If any embedding batch fails after all retries (or with a non-retryable error such as an over-long input under `truncate: NONE`), `index build` logs the attempt in `build_log.jsonl`, keeps the cache entries already committed, and aborts without writing `index.faiss`, `index_map.csv` or a final `index_meta.json`.
 - `bench index build` writes, next to each FAISS index (as its last step, after every batch succeeded), an ID map (`index_map.csv` with the fixed header `row_idx, entry_id, product_id`; `entry_id` is the `image_id` for image indexes and the `product_id` for text indexes; an image index has one row per `(image_id, product_id)` row of `catalog_images.csv`, so a shared image repeats its `entry_id` and its vector, embedded once) and an `index_meta.json` with the row count, the SHA-256 of the index file and of the map, the model ID and revision, the dimension, the input type, the preprocessing settings and the gallery definition.
 - `bench run` loads indexes only through one function that checks row count, both hashes, and that model, dimension, preprocessing and gallery match the run config. Any mismatch aborts the run.
@@ -1751,7 +1760,7 @@ Empty objects and lists above stand for the same structure as their first siblin
  "query_set": "mvr", "gallery": "full", "variants": ["a+r-fast"],
  "config": {"...": "resolved config.yaml, secrets as ${VAR}, open-weight revision null kept as null"},
  "resolved_models": {"b-dinov2": {"hf_model": "facebook/dinov2-large", "revision": "<commit sha>",
-                                  "processor_class": "BitImageProcessorPil"}},
+                                  "processor_class": "BitImageProcessorPil", "dimension": 1024}},
  "prompt": {"file": "prompts/caption_v1.txt", "sha256": "..."},
  "embedding_dimension": 1536, "rerank_billing_unit": "search_units",
  "indexes": [{"index_id": "...", "directory": "indexes/...", "index_meta_sha256": "..."}],
