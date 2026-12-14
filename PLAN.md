@@ -45,7 +45,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M6.T2 | TO-242 | Statistics: house `Comparator` with five extensions | M1.T2 | signed off |
 | M6.T3 | TO-243 | `bench analyze` | M5.T2, M6.T1, M6.T2 | signed off |
 | M6.T4 | TO-244 | `bench report` | M6.T3 | signed off |
-| M6.T5 | TO-257 | M6 audit fixes: replay drift, report settings and contents, DRY | M6.T1 to M6.T4, M5.T5, M4.T3 | done |
+| M6.T5 | TO-257 | M6 audit fixes: replay drift, report settings and contents, DRY | M6.T1 to M6.T4, M5.T5, M4.T3 | validated |
 | M7.T1 | TO-245 | Build the `small-mvr` and `full` indexes (paid) | M3.T2, M4.T2 | todo |
 | M7.T2 | TO-246 | Pin the VLM, its settings and prices (owner) | M1.T7, M3.T2 | todo |
 | M7.T3 | TO-247 | Smoke run and end-to-end check (paid) | M7.T1, M7.T2, M5.T3, M6.T4 | todo |
