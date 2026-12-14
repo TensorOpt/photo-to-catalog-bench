@@ -279,3 +279,22 @@ Prepare (`logs/data_prepare_20261214T165705Z.log`, exit 0, about 11 minutes, Pil
 - `capped_documents` 39, `max_doc_text_bytes` 2,069, catalog images 583,194, `re_encoded_small_images` 0, `original_fallbacks` 0, `listings_joined_mvr_by_spin` 3, `turntable_groups` 6, `spin_ids_shared_by_two_mvr_groups` 1.
 - Power check at N = 1,164: MDE 0.030 / 0.045 / 0.055 at discordance 0.1 / 0.2 / 0.3, all reachable.
 - `data/prepared/` 3.3 GB, 332,462 files (the file count of 2026-12-13). The file hashes of the cloud session were not kept, so byte identity across the two machines is not verified; `images.csv.gz` has the SHA-256 recorded on 2026-12-13 (`915263ef…`).
+
+## Section 2 item 7: Cohere Embed, cross-modal check (2026-12-14)
+
+`hatch run eval:verify-cross-modal` on the owner's machine, exit 0, output `verify/cross_modal_20261214T171458Z.json`, log `logs/verify_cross_modal_20261214T171458Z.log`. The command's summary:
+
+- Checked at 2026-12-14T17:14:58Z, seed 20261212, model `embed-v5.0-pro`.
+- Vector length 2048; output dimension sent: none (API default).
+- Input types: query images `search_query`, documents `search_document`.
+- **PASS**: 5 of 5 cases passed, 4 required.
+
+| query | product | own similarity | max other similarity | others | passed |
+|---|---|---:|---:|---:|---|
+| mvr-09278c4597156342 | B014RWWURC@fresh.amazon.com | 0.4241 | 0.1453 | 20 | yes |
+| mvr-390544831ebd9465 | B0857JWWVP@amazon.in | 0.4438 | 0.1529 | 20 | yes |
+| mvr-6455818fa0107c74 | B07JQBDLBC@amazon.com | 0.4288 | 0.1976 | 20 | yes |
+| mvr-c8c5d53d242d84a2 | B075Y184L3@amazon.com | 0.2727 | 0.1851 | 20 | yes |
+| mvr-abeff9eb47bb664a | B085FJY5SW@amazon.com | 0.4069 | 0.2805 | 20 | yes |
+
+Confirmed by this run: the model ID `embed-v5.0-pro` is accepted; base64 image input and text input are embedded into one space; the default output dimension is 2048. Not answered by this run (the command records neither usage nor batch limits): the supported output dimensions, the maximum image batch size and how image inputs are billed.
