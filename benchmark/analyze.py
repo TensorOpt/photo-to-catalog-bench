@@ -16,7 +16,13 @@ from pathlib import Path
 from typing import Any
 
 from benchmark.common.logging_setup import get_logger
-from benchmark.config import OPEN_WEIGHT_VARIANTS, Config, ConfigError, Prices
+from benchmark.config import (
+    OPEN_WEIGHT_VARIANTS,
+    Config,
+    ConfigError,
+    Prices,
+    owning_variants,
+)
 from benchmark.datasets.layout import prepared_path
 from benchmark.datasets.prepared import (
     read_groups,
@@ -130,7 +136,7 @@ def load_index_metas(run_config: Mapping[str, Any]) -> dict[str, dict[str, Any]]
         elif meta["model_id"] == embed_model:
             key = "image"
         else:
-            owners = [v for v in active if snapshot["variants"][v]["hf_model"] == meta["model_id"]]
+            owners = owning_variants(snapshot["variants"], active, meta["model_id"])
             if len(owners) != 1:
                 raise AnalysisError(
                     f"index {record['index_id']} (model {meta['model_id']}) belongs to {len(owners)} active variants, expected exactly one"

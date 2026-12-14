@@ -490,7 +490,10 @@ def fake_libraries(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     def loader(kind: str, outputs: Any = None, hidden: int = 1024) -> Any:
         def from_pretrained(name: str, **kwargs: Any) -> Any:
             log.append((kind, name, kwargs))
-            return FakeModel(log, outputs, hidden) if "Model" in kind or kind == "AutoModel" else FakeProcessor(log, resample=Image.Resampling.BICUBIC)
+            if "Model" in kind:
+                return FakeModel(log, outputs, hidden)
+            resample = Image.Resampling.BILINEAR if "Siglip" in kind else Image.Resampling.BICUBIC  # 2 and 3, as the checkpoints
+            return FakeProcessor(log, resample=resample)
 
         return SimpleNamespace(from_pretrained=from_pretrained)
 
@@ -541,6 +544,7 @@ def test_siglip2_loads_only_the_vision_tower_with_its_own_processor(fake_librari
     kinds = [entry[0] for entry in fake_libraries if isinstance(entry, tuple) and entry[0] in ("SiglipVisionModel", "SiglipImageProcessorPil", "AutoModel")]
     assert sorted(kinds) == ["SiglipImageProcessorPil", "SiglipVisionModel"]
     assert loaded.resolved.dimension == 1152 and loaded.resolved.processor_class == "SiglipImageProcessorPil"
+    assert loaded.resolved.resample == 2  # SigLIP2 resamples bilinearly, DINOv2 bicubically (3)
 
 
 def test_the_gpu_description_records_type_driver_cuda_and_versions(fake_libraries: list[Any]) -> None:

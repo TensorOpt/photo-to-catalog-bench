@@ -145,10 +145,9 @@ class ResolvedVariant:
     image_size: int
 
     def record(self) -> dict[str, Any]:
-        """The ``resolved_models`` entry of ``run_config_{ts}.json``.
+        """The ``resolved_models`` entry of ``run_config_{ts}.json`` (DESIGN.md §10.4).
 
-        ``dimension`` is an addition to the keys of DESIGN.md §10.4: ``materialize`` needs the vector length of a variant
-        without loading its index.
+        ``dimension`` is the vector length, which ``materialize`` needs without loading the index.
         """
         return {
             "hf_model": self.hf_model,
@@ -323,8 +322,8 @@ def load_variant(variant: str, config: OpenWeightVariant) -> LoadedVariant:
     revision does not resolve to a commit SHA.
 
     The revision is resolved once with ``HfApi.resolve_revision`` (``huggingface_hub`` is a dependency of the pinned
-    ``transformers``) and every file of the load is fetched at that commit. DESIGN.md §4.8 reads it from
-    ``model.config._commit_hash``, which transformers 5.27.1 no longer sets (docs/data-notes.md).
+    ``transformers``) and every file of the load is fetched at that commit (DESIGN.md §4.8; ``model.config._commit_hash`` no longer exists in
+    transformers 5.27.1, docs/data-notes.md).
     """
     if variant not in OPEN_WEIGHT_VARIANTS:
         raise ValueError(f"{variant!r} is not an open-weight variant; expected one of {OPEN_WEIGHT_VARIANTS}")
@@ -334,7 +333,7 @@ def load_variant(variant: str, config: OpenWeightVariant) -> LoadedVariant:
         from huggingface_hub import HfApi
     except ImportError as exc:
         raise ConfigError(
-            f"variant {variant} needs the optional dependency group: install it with `hatch run eval:pip install -e '.[open-weight]'` ({exc})"
+            f"variant {variant} needs the optional dependency group: run this command in the hatch environment `gpu` (`hatch run gpu:<script>`) ({exc})"
         ) from exc
     if not torch.cuda.is_available():
         raise ConfigError(f"variant {variant} runs on a GPU, but torch.cuda.is_available() is False: it needs a CUDA device")

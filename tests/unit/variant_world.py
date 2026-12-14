@@ -59,7 +59,7 @@ class GpuStubEmbedder(ImageEmbedder):
         self.sent: list[list[bytes]] = []
         self._meta: CallMeta | None = None
         self.fail_on_call: int | None = None
-        self.failure: Exception = field(default_factory=lambda: RuntimeError("the GPU gave up"))
+        self.failure: Exception = RuntimeError("the GPU gave up")
 
     @property
     def dim(self) -> int:

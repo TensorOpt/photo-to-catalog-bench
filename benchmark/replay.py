@@ -58,6 +58,7 @@ from benchmark.config import (
     Config,
     ConfigError,
     output_dimension_of,
+    owning_variants,
 )
 from benchmark.datasets.layout import prepared_path
 from benchmark.datasets.prepared import (
@@ -289,11 +290,7 @@ def _check_config(config: Config, source: Source) -> None:
 def _variant_of(source: Source, index: LoadedIndex) -> str:
     """The open-weight variant a recorded image index belongs to, by its model; ``IndexIntegrityError`` unless it is one."""
     stored = source.stored
-    owners = [
-        variant
-        for variant in source.variants
-        if variant in OPEN_WEIGHT_VARIANTS and stored["config"]["variants"][variant]["hf_model"] == index.meta["model_id"]
-    ]
+    owners = owning_variants(stored["config"]["variants"], source.variants, index.meta["model_id"])
     if len(owners) != 1:
         raise IndexIntegrityError(
             f"run {source.run_id} recorded an image index of model {index.meta['model_id']} that belongs to {len(owners)} of its variants"

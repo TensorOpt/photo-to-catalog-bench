@@ -463,3 +463,23 @@ def test_a_machine_without_a_gpu_is_refused_before_any_call(tmp_path: Path, monk
     with caplog.at_level(logging.ERROR):
         assert cli.main("--smoke", "--variant", "b-dinov2") == 2
     assert "CUDA" in caplog.text and cli.calls == 0 and not cli.runs
+
+
+def test_prices_are_checked_before_the_open_weight_model_is_loaded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cli = Cli(tmp_path, monkeypatch, variant_indexes=("b-dinov2",))  # RUN_PRICES has no GPU price
+    assert cli.main("--smoke", "--variant", "b-dinov2") == 2
+    assert cli.world.loader.calls == []
+
+
+def test_a_local_model_error_exits_1_and_resume_continues(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from benchmark.providers.local_image import LocalEmbeddingError
+
+    cli = Cli(tmp_path, monkeypatch, variant_indexes=("b-dinov2",))
+    write_run_prices(tmp_path, GPU_RUN_PRICES)
+    cli.world.loader.fail_on_call = 2
+    cli.world.loader.failure = LocalEmbeddingError("not finite")
+    assert cli.main("--smoke", "--variant", "b-dinov2") == 1
+    (run_dir,) = cli.runs
+    assert len(read_jsonl(run_dir / "progress.jsonl")) == 1  # the first query is kept
+    cli.world.loader.fail_on_call = None
+    assert cli.main("--resume", run_dir.name) == 0

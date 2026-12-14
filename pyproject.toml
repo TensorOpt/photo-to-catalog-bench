@@ -50,6 +50,12 @@ replay = "python -m scripts.replay {args}"
 analyze = "python -m scripts.analyze {args}"
 report = "python -m scripts.report {args}"
 
+# gpu environment: the eval scripts plus the optional open-weight dependency group (torch, transformers),
+# for `index-build --variant` and `run --variant b-dinov2|b-siglip2` (DESIGN.md §9.1). eval stays torch-free.
+[tool.hatch.envs.gpu]
+template = "eval"
+features = ["open-weight"]
+
 # dev environment: tests, lint, type check (run by CI).
 [tool.hatch.envs.dev]
 dependencies = [

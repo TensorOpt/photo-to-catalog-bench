@@ -59,7 +59,7 @@ from benchmark.datasets.prepared import GALLERIES, GALLERY_FULL
 from benchmark.index import IndexIntegrityError
 from benchmark.io_csv import RUN_MODE_MEASURED, RUN_MODE_VARIABILITY
 from benchmark.pipelines import A_LARGE
-from benchmark.providers.local_image import load_variant
+from benchmark.providers.local_image import LocalEmbeddingError, load_variant
 from benchmark.runner import (
     SMOKE_QUERY_SET,
     ProgressLogError,
@@ -217,17 +217,19 @@ def _prepare(config: Config, request: Request, args: argparse.Namespace) -> RunP
         and stored_run_config(config, request.run_id)["run_mode"] == RUN_MODE_VARIABILITY
     ):
         return _prepare_variability(config, request, args)
+    # Prices first, before an open-weight model is put on the GPU (DESIGN.md §9.6).
+    prices = load_prices(args.prices)
     if request.kind == "resume":
         assert request.run_id is not None
+        require_run_prices(config, prices, stored_run_config(config, request.run_id)["variants"])
         plan = plan_resume(config, request.run_id, load=load_variant)
     else:
         assert request.query_set is not None and request.gallery is not None
+        require_run_prices(config, prices, request.variants)
         plan = plan_run(
             config, smoke=request.kind == "smoke", query_set=request.query_set, gallery=request.gallery,
             variants=request.variants, load=load_variant,
         )  # fmt: skip
-    prices = load_prices(args.prices)
-    require_run_prices(config, prices, plan.variants)
     if plan.run_mode != RUN_MODE_MEASURED or not plan.queries:
         return plan  # a smoke run is the source of estimates and needs none; a finished run has nothing left to price
     smoke_run = find_smoke_run(config, plan.variants, plan.prompt_sha256, estimate_from=args.estimate_from)
@@ -282,6 +284,9 @@ def main(argv: list[str] | None = None) -> int:
             result = execute(plan, make_clients=make_client_factory(config, http), now=_clock(started))
     except ProxyCacheHitError as exc:
         logger.error("%s", exc)
+        return EXIT_FAILED
+    except LocalEmbeddingError as exc:  # an open-weight model returned an unusable output: progress.jsonl keeps the finished queries
+        logger.error("a local model failed, the run stopped (continue it with --resume): %s", exc)
         return EXIT_FAILED
     finally:
         http.close()

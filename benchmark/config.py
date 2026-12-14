@@ -19,7 +19,7 @@ import datetime
 import math
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -1082,6 +1082,15 @@ def output_dimension_of(embed: EmbedConfig) -> int:
     if embed.output_dimension is None:
         raise ConfigError("models.embed.output_dimension is null; set it in config.yaml")
     return embed.output_dimension
+
+
+def owning_variants(variants_snapshot: Mapping[str, Any], active: Sequence[str], hf_model: str) -> list[str]:
+    """The active open-weight variants whose ``hf_model`` is ``hf_model``, in ``active`` order.
+
+    ``variants_snapshot`` is the ``variants`` block of a config snapshot or of a run config. The one place that maps a
+    recorded variant index (by its model ID) to its variant, for ``analyze`` and ``replay``.
+    """
+    return [v for v in active if v in OPEN_WEIGHT_VARIANTS and variants_snapshot[v]["hf_model"] == hf_model]
 
 
 def open_weight_config(config: Config, variant: str) -> OpenWeightVariant:
