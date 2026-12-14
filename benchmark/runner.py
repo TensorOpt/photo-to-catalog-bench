@@ -1247,10 +1247,11 @@ def materialize(run_dir: Path) -> Materialization:
     Writes ``per_query_{ts}.csv``, ``result_{ts}.csv``, ``calls_{ts}.jsonl`` and ``query_vectors_{ts}.npz`` (each to a
     temporary name, then renamed), then sets ``materialized`` and the diagnostics in ``run_config_{ts}.json``
     (DESIGN.md §5.7). Warm-up lines contribute only their calls. A replay run (``bench replay``) is materialised the same
-    way: its lines keep the phase of the run they replay, its calls list the copied ones first and then the
-    ``replay_fill`` ones, and its diagnostics cover its fill-in calls only (DESIGN.md §5.9). It needs nothing but ``progress.jsonl`` and ``run_config_{ts}.json`` (a replay's progress log also carries the
-    source run's calls, so a replay reads no other file), so it also
-    serves a run that was killed mid-pass, and running it again gives the same files. A partial final line of the
+    way, except for its calls: ``calls_{ts}.jsonl`` is the source run's calls file copied byte for byte, followed by the
+    replay's own ``replay_fill`` calls from its ``progress.jsonl``, and ``diagnostics.n_copied_calls`` counts the copied
+    lines; its diagnostics cover its own calls only (DESIGN.md §5.9, §10.4). It needs only ``progress.jsonl`` and
+    ``run_config_{ts}.json``, plus, for a replay, the source run's ``calls_{ts}.jsonl``, so it also serves a run that was
+    killed mid-pass, and running it again gives the same files. A partial final line of the
     log is dropped with a warning; an unparseable earlier one is a :class:`ProgressLogError`.
     """
     config_path, timestamp = run_config_path(run_dir)
