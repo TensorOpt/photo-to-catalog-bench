@@ -17,11 +17,11 @@ Layout of the world (``min_image_side`` 32):
 
 from __future__ import annotations
 
-import gzip
 import io
 import json
 import lzma
 import tarfile
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -178,16 +178,30 @@ def mvr_csv(render_rel: RenderRel = render_rel_path) -> bytes:
     return lzma.compress(("\n".join(lines) + "\n").encode())
 
 
+def stable_gzip(data: bytes) -> bytes:
+    """``gzip.compress(data, mtime=0)`` as Python 3.12 and later write it, on every Python version.
+
+    Python 3.11 writes OS byte 3 (Unix) into the gzip header and 3.12+ writes 255 (unknown); the compressed stream is
+    the same. The golden digests pin these fixture bytes (through ``source_checksums``), so they must not depend on
+    the interpreter (probe of 2026-12-14, Python 3.11.18 and 3.13.18, zlib 1.3).
+    """
+    compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+    body = compressor.compress(data) + compressor.flush()
+    header = b"\x1f\x8b\x08\x00" + (0).to_bytes(4, "little") + b"\x02\xff"
+    trailer = zlib.crc32(data).to_bytes(4, "little") + (len(data) & 0xFFFFFFFF).to_bytes(4, "little")
+    return header + body + trailer
+
+
 def images_csv() -> bytes:
     lines = ["image_id,height,width,path"] + [f"{i},48,64,{image_path(i)}" for i in SMALL_IMAGE_IDS]
-    return gzip.compress(("\n".join(lines) + "\n").encode(), mtime=0)
+    return stable_gzip(("\n".join(lines) + "\n").encode())
 
 
 def spins_csv() -> bytes:
     lines = ["spin_id,azimuth,image_id,height,width,path"]
     for sid in sorted({listing.spin for listing in LISTINGS if listing.spin}):
         lines += [f"{sid},{az},{sid}_{az},48,64,{spin_path(sid, az)}" for az in range(SPIN_FRAMES)]
-    return gzip.compress(("\n".join(lines) + "\n").encode(), mtime=0)
+    return stable_gzip(("\n".join(lines) + "\n").encode())
 
 
 def listings_gz(listings: tuple[WorldListing, ...] = LISTINGS, n_files: int = 2) -> dict[str, bytes]:
@@ -195,7 +209,7 @@ def listings_gz(listings: tuple[WorldListing, ...] = LISTINGS, n_files: int = 2)
     for index in range(n_files):
         part = listings[index::n_files]
         text = "".join(json.dumps(item.as_json()) + "\n" for item in part)
-        files[f"{LISTINGS_DIR}/listings_{index}.json.gz"] = gzip.compress(text.encode(), mtime=0)
+        files[f"{LISTINGS_DIR}/listings_{index}.json.gz"] = stable_gzip(text.encode())
     return files
 
 
