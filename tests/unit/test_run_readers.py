@@ -15,6 +15,7 @@ from benchmark.evaluation.chains import chain_of, exclusion_reason, retry_ok
 from benchmark.evaluation.stats import Comparator, Contrast
 from benchmark.io_csv import (
     CALL_KEYS,
+    SUMMARY_KEYS,
     per_query_header,
     read_calls_jsonl,
     read_per_query_csv,
@@ -83,12 +84,16 @@ def test_variability_reader(tmp_path: Path) -> None:
 
 
 def test_strict_json_writers_refuse_nan_and_are_byte_stable(tmp_path: Path) -> None:
-    summary = {"b": [1.5, None], "a": {"z": 1, "y": True}}
+    summary = {**dict.fromkeys(SUMMARY_KEYS), "flags": {"z": 1, "y": True}, "systems": [1.5, None]}
     first = write_summary_json(summary, tmp_path).read_bytes()
-    assert write_summary_json({"a": {"y": True, "z": 1}, "b": [1.5, None]}, tmp_path).read_bytes() == first
+    assert write_summary_json(dict(reversed(summary.items())), tmp_path).read_bytes() == first
     assert first.endswith(b"\n") and json.loads(first) == summary
     with pytest.raises(ValueError, match="Out of range float"):
-        write_summary_json({"x": math.nan}, tmp_path)
+        write_summary_json({**summary, "n_queries": math.nan}, tmp_path)
+    with pytest.raises(ValueError, match="exactly the keys"):
+        write_summary_json({**summary, "extra": 1}, tmp_path)
+    with pytest.raises(ValueError, match="exactly the keys"):
+        write_summary_json({k: v for k, v in summary.items() if k != "settings"}, tmp_path)
     assert write_analysis_json({"run_id": "r"}, TS, tmp_path).name == f"analysis_{TS}.json"
     with pytest.raises(ValueError, match="Out of range float"):
         write_analysis_json({"x": math.inf}, TS, tmp_path)

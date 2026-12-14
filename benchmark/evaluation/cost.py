@@ -163,6 +163,29 @@ def query_costs(
     return costs
 
 
+def token_means(
+    rows: Sequence[Mapping[str, Any]], system: str, models: RunModels, prices: Prices
+) -> dict[str, float | None]:
+    """Mean usage per completed query of each token or billed-unit column the system's chain prices (DESIGN.md §10.4).
+
+    Keyed by the ``per_query_{ts}.csv`` column name; every value is ``None`` when no query completed. An open-weight
+    variant has no such column and gets an empty mapping.
+    """
+    if system in OPEN_WEIGHT_VARIANTS:
+        return {}
+    columns = [column for _, column, _ in components(system, models, prices)]
+    completed = [r for r in rows if not has_error(r, system) and not is_refused(r, system)]
+    if not completed:
+        return dict.fromkeys(columns)
+    out: dict[str, float | None] = {}
+    for column in columns:
+        values = [r[column] for r in completed]
+        if any(v is None for v in values):
+            raise ValueError(f"a query completed for {system} but {column} is empty")
+        out[column] = sum(values) / len(values)
+    return out
+
+
 def gpu_seconds(rows: Sequence[Mapping[str, Any]], variant: str) -> dict[str, float]:
     """GPU seconds per query of an open-weight variant, for queries without an error and with the cell filled."""
     column = f"{variant_prefix(variant)}gpu_seconds"

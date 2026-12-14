@@ -821,8 +821,23 @@ def write_analysis_json(analysis: Mapping[str, Any], timestamp: str, output_dir:
 SUMMARY_NAME = "summary.json"
 
 
+#: The top-level keys of ``summary.json`` (DESIGN.md §10.4): what ``analyze`` writes and ``report`` requires.
+SUMMARY_KEYS = frozenset(
+    {
+        "run_id", "replay_of", "query_set", "gallery", "n_queries", "systems", "actual_spend_usd", "manifest",
+        "contrasts", "cost_contrasts", "indexing_cost", "example_bucket_sizes", "examples", "power",
+        "by_product_type", "sensitivity", "variability", "settings", "flags",
+    }
+)
+
+
 def write_summary_json(summary: Mapping[str, Any], output_dir: str | Path) -> Path:
-    """Write ``summary.json``: strict JSON (``allow_nan=False``, a missing value is ``null``), sorted keys, indented."""
+    """Write ``summary.json``: strict JSON (``allow_nan=False``, a missing value is ``null``), sorted keys, indented.
+
+    ``ValueError`` unless the top-level keys are exactly :data:`SUMMARY_KEYS`.
+    """
+    if set(summary) != SUMMARY_KEYS:
+        raise ValueError(f"summary.json must hold exactly the keys {sorted(SUMMARY_KEYS)}, got {sorted(summary)}")
     return _write_json_document(summary, SUMMARY_NAME, output_dir)
 
 

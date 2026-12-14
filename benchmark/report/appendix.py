@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any
 
 from benchmark.report.contrasts import (
@@ -15,20 +15,24 @@ from benchmark.report.contrasts import (
 )
 from benchmark.report.formatting import (
     NOT_AVAILABLE,
+    ReportError,
     decimal,
     decimal_interval,
     md_escape,
     ms_interval,
+    number,
     percent,
     percent_interval,
     table,
     usd,
     usd_interval,
 )
+from benchmark.report.settings import preregistration_note
 
-#: DESIGN.md §6.7: state that small differences could not be detected when the MDE at 20% discordance exceeds this.
-MDE_WARN_PP = 8.0
+#: DESIGN.md §6.7: the warning is about the minimum detectable difference at this discordance rate; the threshold is
+#: ``settings.mde_warn_pp``.
 WARN_DISCORDANCE = 0.20
+_MDE_TOLERANCE = 1e-9
 
 LIMITATIONS = (
     ("**Domain:** ABO is household products, not industrial parts. Real parts catalogs have more near-duplicates (sizes, "
@@ -62,10 +66,15 @@ SEARCH_NOTE = (
     "The `search_ms` contrast (C vs B) compares local index scan time only; the shared query-image embedding is not involved."
 )
 
-MULTIPLICITY_NOTE = (
-    "The two families are controlled independently, each with Holm-Bonferroni at family-wise alpha 0.05, not gated one "
-    "after the other, so the chance of at least one false positive across both families together is at most 0.10."
-)
+
+
+def multiplicity_note(settings: Mapping[str, Any]) -> str:
+    """The family-wise statement of DESIGN.md §6.5 with the alpha and the bound ``analyze`` recorded."""
+    return (
+        f"The two families are controlled independently, each with Holm-Bonferroni at family-wise alpha "
+        f"{number(settings['alpha'])}, not gated one after the other, so the chance of at least one false positive across "
+        f"both families together is at most {number(settings['combined_alpha_bound'])}."
+    )
 
 
 def _metrics_table(summary: Mapping[str, Any]) -> str:
@@ -119,7 +128,7 @@ def _tests(summary: Mapping[str, Any]) -> list[str]:
         "",
         "Exploratory rows (B vs C, A+R, variants, product types) show effects and CIs only.",
         "",
-        MULTIPLICITY_NOTE,
+        multiplicity_note(summary["settings"]),
         "",
         WILCOXON_NOTE,
         "",
@@ -163,12 +172,30 @@ def _cost_cell(block: Mapping[str, Any]) -> list[str]:
     return [usd_interval(cost), parts, str(cost["n_completed"])]
 
 
+def _token_table(summary: Mapping[str, Any]) -> list[str]:
+    """Mean tokens and billed units per completed query of A and A+R (DESIGN.md §7.2, §10.4)."""
+    rows = [
+        [system, column, decimal(mean, 1)]
+        for system in ("A", "A+R")
+        if system in summary["systems"]
+        for column, mean in summary["systems"][system]["token_means"].items()
+    ]
+    return [
+        "**Mean usage per completed query** (tokens and billed units, by `per_query` column)",
+        "",
+        table(["System", "Column", "Mean"], rows) if rows else "No usage to show.",
+        "",
+    ]
+
+
 def _costs(summary: Mapping[str, Any]) -> list[str]:
     spend = summary["actual_spend_usd"]
     by_phase = ", ".join(f"{k} {usd(v)}" for k, v in sorted(spend["by_phase"].items())) or NOT_AVAILABLE
     parts = [
-        ("Token counts are not part of `summary.json`; the breakdown below prices each component (tokens times the "
-        "listed price) per 1,000 queries."),
+        (
+            "The breakdown prices each component (usage times the listed price) per 1,000 queries; the mean usage per "
+            "completed query is in the second table."
+        ),
         "",
         table(
             ["System", "Cost per 1,000 queries (95% CI)", "Breakdown", "Completed queries"],
@@ -177,6 +204,7 @@ def _costs(summary: Mapping[str, Any]) -> list[str]:
         "",
         "![Cost per 1,000](plots/cost_per_1000.png) ([SVG](plots/cost_per_1000.svg))",
         "",
+        *_token_table(summary),
     ]
     if summary["cost_contrasts"]:
         parts += [
@@ -285,8 +313,12 @@ def _power(summary: Mapping[str, Any]) -> list[str]:
         ),
         "",
     ]
-    warn = [e for e in mde if math.isclose(e["d"], WARN_DISCORDANCE, abs_tol=1e-9)]
-    if warn and (not warn[0]["reachable"] or warn[0]["mde"] * 100 > MDE_WARN_PP):
+    at_warn = [e for e in mde if math.isclose(e["d"], WARN_DISCORDANCE, abs_tol=1e-9)]
+    if not at_warn:
+        raise ReportError(f"summary.json: power.mde_by_discordance has no entry for the discordance rate {WARN_DISCORDANCE}")
+    entry = at_warn[0]
+    limit = summary["settings"]["mde_warn_pp"]
+    if not entry["reachable"] or entry["mde"] * 100 > limit + _MDE_TOLERANCE:
         parts += ["Small differences could not be detected with this number of queries.", ""]
     observed = power["observed_discordance"]
     if observed:
@@ -307,7 +339,8 @@ def _product_types(summary: Mapping[str, Any]) -> list[str]:
     if not rows:
         return ["No product type to show.", ""]
     return [
-        "Hit@1 for the most frequent product types among the run's queries; exploratory, CIs only.",
+        (f"Hit@1 for the {summary['settings']['report']['top_product_types']} most frequent product types among the run's "
+        "queries; exploratory, CIs only."),
         "",
         table(
             ["Product type", "Queries", "A", "B", "C"],
@@ -340,7 +373,7 @@ def _manifest(summary: Mapping[str, Any]) -> list[str]:
     return lines + [""]
 
 
-def appendix(summary: Mapping[str, Any], replay_note: str, flag_notes: Sequence[str]) -> str:
+def appendix(summary: Mapping[str, Any]) -> str:
     """The appendix of DESIGN.md §7.2 followed by the limitations of §8."""
     variants = summary["manifest"]["variants"]
     sections: list[tuple[str, list[str]]] = [
@@ -357,10 +390,10 @@ def appendix(summary: Mapping[str, Any], replay_note: str, flag_notes: Sequence[
         ("Manifest", _manifest(summary)),
     ]
     parts = ["# Technical appendix", ""]
-    for note in (replay_note, *flag_notes):
-        if note:
-            parts += [note, ""]
-    for number, (title, body) in enumerate(sections, start=1):
-        parts += [f"## A{number}. {title}", "", *body]
+    note = preregistration_note(summary)
+    if note:
+        parts += [note, ""]
+    for index, (title, body) in enumerate(sections, start=1):
+        parts += [f"## A{index}. {title}", "", *body]
     parts += [f"## A{len(sections) + 1}. Limitations", "", *(f"- {item}" for item in LIMITATIONS), "", LICENCE, ""]
     return "\n".join(parts)

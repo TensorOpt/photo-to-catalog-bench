@@ -50,6 +50,7 @@ def _system(hit1: float, *, has_rerank: bool = False, total_ms: float = 2000.0, 
             "n_completed": 3,
             "gpu_range": None,
         },
+        "token_means": {"a_vlm_input_tokens": 1234.5, "a_vlm_output_tokens": 55.5, "a_embed_tokens": 11.0, **({"r_billed": 77.0} if has_rerank else {})},
         "failures": 0,
         "refusals": 1,
         "retries": 0,
@@ -80,7 +81,22 @@ def _slot(name: str, image: str, relevant: bool) -> dict[str, Any]:
     return {"product_id": f"P-{name}", "item_name": name, "score": 0.5, "is_relevant": relevant, "image_path": image}
 
 
-def make_summary(images: dict[str, str], *, confirmatory: bool = True, smoke: bool = False, replay_of: str | None = None) -> dict[str, Any]:
+ALPHA, COMBINED, MDE_WARN_PP, TOP_TYPES = 0.03, 0.06, 9, 7
+QUOTAS = {"b_over_a": 2, "a_over_b": 1, "c_over_a": 5, "a_over_c": 4}
+FAMILIES = {
+    "primary": {"correction": "holm", "metrics": ["hit@1"], "contrasts": [["B", "A"], ["C", "A"]]},
+    "secondary": {"correction": "holm", "metrics": ["hit@5", "mrr@100", "total_ms"], "contrasts": [["B", "A"], ["C", "A"]]},
+}
+
+
+def make_summary(
+    images: dict[str, str],
+    *,
+    confirmatory: bool = True,
+    smoke: bool = False,
+    replay_of: str | None = None,
+    families_at_run: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """A summary.json as ``analyze`` writes it; ``images`` names ``query``, ``catalog_a``, ``catalog_b`` and ``correct`` files."""
     systems = {
         "A": _system(0.4),
@@ -97,7 +113,11 @@ def make_summary(images: dict[str, str], *, confirmatory: bool = True, smoke: bo
     ]
     secondary = [
         _accuracy_row("B", "A", "hit@5", 0.03, family=secondary_family, significant=False if confirmatory else None, p=0.1357),
+        _accuracy_row("B", "A", "mrr@100", 0.02, family=secondary_family, significant=False if confirmatory else None, p=0.1111),
         _latency_row("B", "A", "total_ms", -1100.0, family=secondary_family, significant=True if confirmatory else None, p=0.0099),
+        _accuracy_row("C", "A", "hit@5", -0.05, family=secondary_family, significant=False if confirmatory else None, p=0.3333),
+        _accuracy_row("C", "A", "mrr@100", -0.06, family=secondary_family, significant=False if confirmatory else None, p=0.2222),
+        _latency_row("C", "A", "total_ms", -1200.0, family=secondary_family, significant=True if confirmatory else None, p=0.0088),
     ]
     exploratory = [
         _accuracy_row("A+R", "A", "hit@1", 0.10, family=None, significant=None, p=EXPLORATORY_P),
@@ -151,7 +171,16 @@ def make_summary(images: dict[str, str], *, confirmatory: bool = True, smoke: bo
                                           "contrasts": [_latency_row("B", "A", "total_ms_incl_retries", -1000.0, family=None, significant=None, p=EXPLORATORY_P)]},
         },
         "variability": None,
-        "flags": {"allow_high_failure_rate": False, "is_replay": replay_of is not None, "is_smoke": smoke, "confirmatory": confirmatory},
+        "settings": {
+            "alpha": ALPHA, "combined_alpha_bound": COMBINED, "families": copy.deepcopy(FAMILIES),
+            "exploratory_contrasts": [["C", "B"], ["A+R", "A"]], "mde_warn_pp": MDE_WARN_PP,
+            "report": {"examples": dict(QUOTAS), "top_product_types": TOP_TYPES},
+            "families_at_run": families_at_run,
+        },
+        "flags": {
+            "allow_high_failure_rate": False, "is_replay": replay_of is not None, "is_smoke": smoke, "confirmatory": confirmatory,
+            "preregistration_changed": families_at_run is not None,
+        },
     }
 
 

@@ -11,7 +11,7 @@ import base64
 import hashlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import jinja2
 
@@ -31,14 +31,25 @@ BUCKET_LABELS = {
 }
 MIME_BY_SUFFIX = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 
-SELECTION_RULE = (
-    "Queries with a transport failure are left out of every bucket (they are counted in the appendix). A refused "
-    "caption stays eligible: refusing is real behaviour of A. \"Right\" means the right product was found first "
-    "(Hit@1), \"wrong\" means it was not. Four buckets are filled in this order: B right and A wrong, A right and "
-    "B wrong, C right and A wrong, A right and C wrong. Within a bucket the queries are shuffled with a fixed seed "
-    "and taken in that order, skipping any query an earlier bucket already took, until the bucket's quota is filled "
-    "or the bucket is exhausted. Nothing is picked by hand."
-)
+def selection_rule(summary: Mapping[str, Any]) -> str:
+    """The selection rule of DESIGN.md §7.1 with the quotas ``analyze`` used (``settings.report.examples``)."""
+    quotas = summary["settings"]["report"]["examples"]
+    shown = "; ".join(f"{BUCKET_LABELS[b]}: up to {quotas[b]}" for b in BUCKET_LABELS)
+    return (
+        "Queries with a transport failure are left out of every bucket (they are counted in the appendix). A refused "
+        "caption stays eligible: refusing is real behaviour of A. \"Right\" means the right product was found first "
+        "(Hit@1), \"wrong\" means it was not. Four buckets are filled in this order: B right and A wrong, A right and "
+        "B wrong, C right and A wrong, A right and C wrong. Within a bucket the queries are shuffled with a fixed seed "
+        "and taken in that order, skipping any query an earlier bucket already took, until the bucket's quota is filled "
+        f"or the bucket is exhausted. Quotas ({shown}). Nothing is picked by hand."
+    )
+
+
+class Image(NamedTuple):
+    """An example image: its file name in ``assets/`` (made from its content) and its bytes."""
+
+    name: str
+    data: bytes
 
 
 def image_paths(examples: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -53,13 +64,13 @@ def image_paths(examples: Sequence[Mapping[str, Any]]) -> list[str]:
     return list(seen)
 
 
-def copy_assets(examples: Sequence[Mapping[str, Any]], base_dir: Path, report_dir: Path) -> dict[str, str]:
-    """Copy the example images into ``report_dir/assets``; returns ``path in summary.json -> asset file name``.
+def load_images(examples: Sequence[Mapping[str, Any]], base_dir: Path) -> dict[str, Image]:
+    """Read every example image; returns ``path in summary.json -> Image``. Nothing is written.
 
     A relative path is read from ``base_dir`` (the repository root, DESIGN.md §10.4). ``ReportError`` for a path that
     does not exist or is not a JPEG or PNG file.
     """
-    assets: dict[str, str] = {}
+    images: dict[str, Image] = {}
     for path in image_paths(examples):
         source = Path(path)
         if not source.is_absolute():
@@ -71,10 +82,14 @@ def copy_assets(examples: Sequence[Mapping[str, Any]], base_dir: Path, report_di
             data = source.read_bytes()
         except FileNotFoundError:
             raise ReportError(f"example image {source} does not exist; the report needs the images named in summary.json") from None
-        name = hashlib.sha256(data).hexdigest()[:16] + suffix
-        write_bytes_atomic(report_dir / ASSETS_DIR, name, data)
-        assets[path] = name
-    return assets
+        images[path] = Image(hashlib.sha256(data).hexdigest()[:16] + suffix, data)
+    return images
+
+
+def write_assets(images: Mapping[str, Image], report_dir: Path) -> None:
+    """Write the images into ``report_dir/assets``."""
+    for image in images.values():
+        write_bytes_atomic(report_dir / ASSETS_DIR, image.name, image.data)
 
 
 def caption_text(example: Mapping[str, Any]) -> str:
@@ -100,12 +115,12 @@ def _label(name: str, relevant: bool) -> str:
     return f"{name} (correct)" if relevant else name
 
 
-def examples_markdown(summary: Mapping[str, Any], assets: Mapping[str, str]) -> str:
+def examples_markdown(summary: Mapping[str, Any], images: Mapping[str, Image]) -> str:
     """The example section of ``report.md``: rule, bucket sizes, then each example with its three top-3 rows."""
     sizes, examples = summary["example_bucket_sizes"], summary["examples"]
     shown = {b: sum(1 for e in examples if e["bucket"] == b) for b in BUCKET_LABELS}
     lines = [
-        SELECTION_RULE,
+        selection_rule(summary),
         "",
         table(
             ["Bucket", "Queries in the bucket", "Shown"],
@@ -120,7 +135,7 @@ def examples_markdown(summary: Mapping[str, Any], assets: Mapping[str, str]) -> 
         lines += [
             f"#### Example {number}: {BUCKET_LABELS[example['bucket']]} (`{example['query_id']}`)",
             "",
-            f"Query photo: ![query photo]({ASSETS_DIR}/{assets[example['query_image_path']]})",
+            f"Query photo: ![query photo]({ASSETS_DIR}/{images[example['query_image_path']].name})",
             "",
             f"Caption by A: {caption_markdown(example)}",
             "",
@@ -129,7 +144,7 @@ def examples_markdown(summary: Mapping[str, Any], assets: Mapping[str, str]) -> 
         for system in SHOWN_SYSTEMS:
             entries = example["top3"][system]
             cells = [
-                f"![]({ASSETS_DIR}/{assets[e['image_path']]})<br>{md_escape(_label(e['item_name'], e['is_relevant']))}"
+                f"![]({ASSETS_DIR}/{images[e['image_path']].name})<br>{md_escape(_label(e['item_name'], e['is_relevant']))}"
                 for e in entries
             ]
             rows.append([system, *(cells or [NO_RESULT]), *([""] * (3 - max(len(cells), 1)))])
@@ -137,10 +152,11 @@ def examples_markdown(summary: Mapping[str, Any], assets: Mapping[str, str]) -> 
         note = f" Its group has {other_listings(example)} other listing(s)." if other_listings(example) > 0 else ""
         lines += [
             (f"Correct product (the listing the photo was made from): {md_escape(correct)} "
-            f"![]({ASSETS_DIR}/{assets[example['correct_image_path']]}).{note}"),
+            f"(`{example['correct_product_id']}`) "
+            f"![]({ASSETS_DIR}/{images[example['correct_image_path']].name}).{note}"),
             "",
         ]
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip("\n")
 
 
 _HTML = """<!DOCTYPE html>
@@ -176,7 +192,7 @@ body { font-family: sans-serif; margin: 2em; max-width: 70em; }
 <span{% if slot.relevant %} class="correct"{% endif %}>{{ slot.text }}</span></div>
 {% else %}<div class="slot none">{{ no_result }}</div>
 {% endfor %}</div>
-{% endfor %}<p>Correct product (the listing the photo was made from): {{ example.correct_name }}
+{% endfor %}<p>Correct product (the listing the photo was made from): {{ example.correct_name }} ({{ example.correct_id }})
 {% if example.others %}<br>Its group has {{ example.others }} other listing(s).{% endif %}</p>
 <div class="photo"><img src="{{ example.correct_uri }}" alt="correct product"></div>
 </div>
@@ -188,22 +204,22 @@ body { font-family: sans-serif; margin: 2em; max-width: 70em; }
 _ENVIRONMENT = jinja2.Environment(autoescape=True, undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
 
 
-def _data_uri(report_dir: Path, name: str) -> str:
-    mime = MIME_BY_SUFFIX[Path(name).suffix]
-    return f"data:{mime};base64,{base64.b64encode((report_dir / ASSETS_DIR / name).read_bytes()).decode('ascii')}"
+def _data_uri(image: Image) -> str:
+    mime = MIME_BY_SUFFIX[Path(image.name).suffix]
+    return f"data:{mime};base64,{base64.b64encode(image.data).decode('ascii')}"
 
 
-def examples_html(summary: Mapping[str, Any], assets: Mapping[str, str], report_dir: Path) -> str:
-    """``examples.html``: a self-contained page, thumbnails inlined from the copies in ``report_dir/assets``."""
+def examples_html(summary: Mapping[str, Any], images: Mapping[str, Image]) -> str:
+    """``examples.html``: a self-contained page, thumbnails inlined from the images."""
     examples = summary["examples"]
     sizes = summary["example_bucket_sizes"]
 
     def uri(path: str) -> str:
-        return _data_uri(report_dir, assets[path])
+        return _data_uri(images[path])
 
     context = {
         "run_id": summary["run_id"],
-        "rule": SELECTION_RULE,
+        "rule": selection_rule(summary),
         "no_result": NO_RESULT,
         "buckets": [
             {"label": BUCKET_LABELS[b], "size": sizes[b], "shown": sum(1 for e in examples if e["bucket"] == b)}
@@ -226,6 +242,7 @@ def examples_html(summary: Mapping[str, Any], assets: Mapping[str, str], report_
                     for system in SHOWN_SYSTEMS
                 ],
                 "correct_name": e["correct_item_name"],
+                "correct_id": e["correct_product_id"],
                 "others": max(other_listings(e), 0),
                 "correct_uri": uri(e["correct_image_path"]),
             }

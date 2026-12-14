@@ -7,6 +7,8 @@ group ``G<i>``; a system "hits" query ``i`` when ``hits[system](i)`` is true, wh
 
 from __future__ import annotations
 
+import dataclasses
+import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -62,6 +64,11 @@ def pid(i: int) -> str:
     return f"P{i:03d}@amazon.com"
 
 
+def config_families() -> dict[str, Any]:
+    """``stats.families`` of the repository ``config.yaml`` as plain JSON data."""
+    return json.loads(json.dumps(dataclasses.asdict(load_config(ROOT / "config.yaml").stats.families)))
+
+
 def run_config(
     *,
     variants: Sequence[str] = (),
@@ -72,8 +79,11 @@ def run_config(
     billing_unit: str = "tokens",
     run_id: str = "20261214T102229Z",
     catalog_resolution: str = "small",
+    families: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """A run config; ``families`` are the ``stats.families`` of its snapshot (default: those of ``config.yaml``)."""
     snapshot: dict[str, Any] = {
+        "stats": {"families": families if families is not None else config_families()},
         "defaults": {"catalog_images": {"full": catalog_resolution, "small": "small"}},
         "run": {"max_failure_rate": 0.02, "variability": {"n_queries": 100, "repeats": 3}},
         "models": {

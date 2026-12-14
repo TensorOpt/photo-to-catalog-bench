@@ -11,6 +11,7 @@ the run's own query count; example selection (:mod:`benchmark.evaluation.example
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -18,6 +19,10 @@ from typing import Any
 
 from benchmark.common.models import Product
 from benchmark.config import (
+    ACCURACY_METRICS,
+    METRIC_SEARCH,
+    METRIC_TOTAL,
+    METRIC_TOTAL_RETRIES,
     OPEN_WEIGHT_VARIANTS,
     SYSTEM_IDS,
     VARIANT_IDS,
@@ -59,9 +64,7 @@ from benchmark.io_csv import (
     RUN_MODE_REPLAY,
 )
 
-ACCURACY_METRICS = ("hit@1", "hit@5", "mrr@100")
 DESCRIPTIVE_METRICS = (*ACCURACY_METRICS, "hit@100")
-METRIC_TOTAL, METRIC_TOTAL_RETRIES, METRIC_SEARCH = "total_ms", "total_ms_incl_retries", "search_ms"
 COST_METRIC = "cost_per_1000_usd"
 #: The systems whose failure rate decides the failure limit (DESIGN.md §5.6).
 MAIN_SYSTEMS = SYSTEM_IDS
@@ -454,6 +457,7 @@ def _system_block(
     reasons = [exclusion_reason(r, system) for r in rows]
     block["latency_exclusions"] = {reason: sum(1 for x in reasons if x == reason) for reason in EXCLUSION_REASONS}
     block["refused_query_ids"] = sorted(r["query_id"] for r in rows if is_refused(r, system))
+    block["token_means"] = costs.token_means(rows, system, models, prices)
     return block, per_query_total
 
 
@@ -734,11 +738,15 @@ def analyze_run(
         except ValueError as exc:
             raise AnalysisError(str(exc)) from exc
 
+    families_now = _plain(settings.stats.families)
+    families_then = config["config"]["stats"]["families"]
+    preregistration_changed = families_now != families_then
     summary_flags = {
         "allow_high_failure_rate": flags.allow_high_failure_rate,
         "is_replay": config["run_mode"] == RUN_MODE_REPLAY,
         "is_smoke": is_smoke,
         "confirmatory": confirmatory,
+        "preregistration_changed": preregistration_changed,
     }
     summary: dict[str, Any] = {
         "run_id": config["run_id"],
@@ -765,6 +773,15 @@ def analyze_run(
             "latency_including_retries": {"systems": retry_systems, "contrasts": retry_rows},
         },
         "variability": variability_block,
+        "settings": {
+            "alpha": settings.stats.alpha,
+            "combined_alpha_bound": settings.stats.alpha * len(families_now),
+            "families": families_now,
+            "exploratory_contrasts": _plain(settings.stats.exploratory_contrasts),
+            "mde_warn_pp": settings.stats.power.mde_warn_pp,
+            "report": {"examples": asdict(settings.examples), "top_product_types": settings.top_product_types},
+            "families_at_run": families_then if preregistration_changed else None,
+        },
         "flags": summary_flags,
     }
     common_subsets = [
@@ -807,6 +824,11 @@ def analyze_run(
         analysis,
         summary,
     )
+
+
+def _plain(value: Any) -> Any:
+    """``value`` (dataclasses, tuples) as plain JSON data, the form of ``config.yaml`` and of a run's config snapshot."""
+    return json.loads(json.dumps(asdict(value) if hasattr(value, "__dataclass_fields__") else value))
 
 
 def _stats_settings(settings: Settings) -> dict[str, Any]:

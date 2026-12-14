@@ -19,10 +19,12 @@ from benchmark.evaluation.analysis import (
     analyze_run,
 )
 from benchmark.evaluation.stats import DegenerateFamilyMemberError
+from benchmark.io_csv import SUMMARY_KEYS
 from tests.unit.analyze_world import (
     analyze,
     build_run,
     call,
+    config_families,
     prepared,
     qid,
     settings_and_prices,
@@ -323,7 +325,7 @@ def test_other_runs_are_not_confirmatory_and_have_no_families(tmp_path: Path, co
 
 def test_replay_of_a_measured_run_is_confirmatory_and_a_replay_of_smoke_is_not(tmp_path: Path) -> None:
     assert analyze(build_run(N, run_mode="replay"), tmp_path).summary["flags"] == {
-        "allow_high_failure_rate": False, "is_replay": True, "is_smoke": False, "confirmatory": True,
+        "allow_high_failure_rate": False, "is_replay": True, "is_smoke": False, "confirmatory": True, "preregistration_changed": False,
     }  # fmt: skip
     smoke = analyze(build_run(20, run_mode="replay", is_smoke=True), tmp_path)
     assert smoke.summary["flags"]["confirmatory"] is False and smoke.summary["flags"]["is_replay"] is True
@@ -462,8 +464,9 @@ def test_documents_are_strict_json_and_have_the_designed_keys(tmp_path: Path) ->
     assert set(out.summary) == {
         "run_id", "replay_of", "query_set", "gallery", "n_queries", "systems", "actual_spend_usd", "manifest", "contrasts",
         "cost_contrasts", "indexing_cost", "example_bucket_sizes", "examples", "power", "by_product_type", "sensitivity",
-        "variability", "flags",
+        "variability", "settings", "flags",
     }  # fmt: skip
+    assert set(out.summary) == SUMMARY_KEYS
     assert set(out.analysis) == {
         "run_id", "confirmatory", "flags", "stats_settings", "families", "common_subsets", "degenerate_rows",
         "cost_tables", "observed_discordance", "caption_variability",
@@ -473,7 +476,7 @@ def test_documents_are_strict_json_and_have_the_designed_keys(tmp_path: Path) ->
     a = out.summary["systems"]["A"]
     assert set(a) == {
         "hit@1", "hit@5", "mrr@100", "hit@100", "latency_ms", "connection_reuse", "cost_per_1000_usd", "failures", "refusals",
-        "retries", "latency_exclusions", "refused_query_ids",
+        "retries", "latency_exclusions", "refused_query_ids", "token_means",
     }  # fmt: skip
     assert set(a["latency_ms"]) == {"n_latency_eligible", "median", "p95", "ecdf_ms", "stages"}
     assert set(a["latency_ms"]["stages"]) == {"caption", "embed", "search"}
@@ -586,3 +589,55 @@ def test_inconsistent_inputs_are_analysis_errors_not_tracebacks(tmp_path: Path) 
     settings, prices, _ = settings_and_prices(tmp_path)
     with pytest.raises(AnalysisError, match="not in the prepared data"):
         analyze_run(build_run(N), no_paths, {}, prices, settings, Flags(False, False), variability=None)
+
+
+# --- settings, pre-registration change and token means (DESIGN.md §10.4) ---------------------------------------------------
+
+
+def test_settings_record_what_the_report_may_not_hard_code(tmp_path: Path) -> None:
+    out = analyze(build_run(N), tmp_path)
+    _, _, config = settings_and_prices(tmp_path)
+    settings = out.summary["settings"]
+    assert settings["alpha"] == config.stats.alpha and settings["families_at_run"] is None
+    assert math.isclose(settings["combined_alpha_bound"], 2 * config.stats.alpha, abs_tol=1e-12)
+    assert settings["families"]["primary"] == {"correction": "holm", "metrics": ["hit@1"], "contrasts": [["B", "A"], ["C", "A"]]}
+    assert settings["exploratory_contrasts"][0] == ["C", "B"]
+    assert math.isclose(settings["mde_warn_pp"], 8.0, abs_tol=1e-9)
+    assert settings["report"] == {"examples": {"b_over_a": 3, "a_over_b": 1, "c_over_a": 3, "a_over_c": 1}, "top_product_types": 10}
+    assert out.summary["flags"]["preregistration_changed"] is False
+
+
+def test_changed_families_set_the_flag_and_keep_the_families_of_the_run(tmp_path: Path) -> None:
+    old = config_families()
+    old["primary"]["metrics"] = ["hit@5"]
+    old["secondary"]["metrics"] = ["hit@1", "mrr@100", "total_ms"]
+    out = analyze(build_run(N, families=old), tmp_path)
+    assert out.summary["flags"]["preregistration_changed"] is True
+    assert out.summary["settings"]["families_at_run"] == old
+    assert out.summary["settings"]["families"]["primary"]["metrics"] == ["hit@1"]  # the current ones drive this analysis
+
+
+def test_token_means_are_the_mean_per_completed_query_of_the_chains_columns(tmp_path: Path) -> None:
+    out = analyze(build_run(N, edit=lambda i, row: row.update(a_vlm_input_tokens=1000.0 + (i % 2) * 100)), tmp_path)
+    systems = out.summary["systems"]
+    assert math.isclose(systems["A"]["token_means"]["a_vlm_input_tokens"], 1050.0, abs_tol=1e-6)
+    assert set(systems["A"]["token_means"]) == {"a_vlm_input_tokens", "a_vlm_output_tokens", "a_embed_tokens"}
+    assert set(systems["A+R"]["token_means"]) == {"a_vlm_input_tokens", "a_vlm_output_tokens", "a_embed_tokens", "r_billed"}
+    assert math.isclose(systems["A+R"]["token_means"]["r_billed"], 80.0, abs_tol=1e-6)
+    assert systems["B"]["token_means"] == {"q_embed_tokens": 1000.0} == systems["C"]["token_means"]
+
+
+def test_token_means_leave_out_failed_and_refused_queries_and_are_null_without_any(tmp_path: Path) -> None:
+    def edit(i: int, row: dict[str, Any]) -> None:
+        if i == 0:  # refused: a_vlm_input_tokens would drag the mean down if it counted
+            row.update(a_refused=True, a_vlm_input_tokens=0.0)
+
+    out = analyze(build_run(N, edit=edit), tmp_path, allow_high_failure_rate=True)
+    assert math.isclose(out.summary["systems"]["A"]["token_means"]["a_vlm_input_tokens"], 1000.0, abs_tol=1e-6)
+    none_done = analyze(build_run(20, edit=lambda i, row: row.update(a_refused=True)), tmp_path, allow_high_failure_rate=True, allow_degenerate=True)
+    assert none_done.summary["systems"]["A"]["token_means"] == dict.fromkeys(("a_vlm_input_tokens", "a_vlm_output_tokens", "a_embed_tokens"))
+
+
+def test_open_weight_variants_have_no_token_columns(tmp_path: Path) -> None:
+    out = analyze(build_run(20, variants=("b-dinov2",)), tmp_path)
+    assert out.summary["systems"]["b-dinov2"]["token_means"] == {}

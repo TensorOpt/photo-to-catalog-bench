@@ -56,7 +56,7 @@ def test_analyze_writes_the_five_files_and_modifies_no_run_file(tmp_path: Path) 
     assert "summary.json" in new
     summary = json.loads((run_dir / "summary.json").read_text())
     assert summary["run_id"] == run_dir.name and summary["n_queries"] == 6
-    assert summary["flags"] == {"allow_high_failure_rate": False, "is_replay": False, "is_smoke": False, "confirmatory": True}
+    assert summary["flags"] == {"allow_high_failure_rate": False, "is_replay": False, "is_smoke": False, "confirmatory": True, "preregistration_changed": False}
     assert set(summary["indexing_cost"]) == {"text", "image"}
     assert summary["actual_spend_usd"]["by_phase"]["warmup"] > 0  # the warm-up calls are paid and reported
     assert summary["actual_spend_usd"]["by_phase"]["measured"] > 0

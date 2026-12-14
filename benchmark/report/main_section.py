@@ -5,16 +5,19 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from benchmark.report.contrasts import METRIC_ORDER, sentence
-from benchmark.report.examples import examples_markdown
+from benchmark.config import LATENCY_METRICS
+from benchmark.report.contrasts import sentence
+from benchmark.report.examples import Image, examples_markdown
 from benchmark.report.formatting import (
     NOT_AVAILABLE,
+    ReportError,
     md_escape,
     percent_interval,
     seconds,
     table,
     usd_interval,
 )
+from benchmark.report.settings import FAMILY_NAMES, preregistration_note
 
 MAIN_SYSTEMS = ("A", "A+R", "B", "C")
 SYSTEM_TITLES = {
@@ -24,11 +27,6 @@ SYSTEM_TITLES = {
     "C": "Match the photo to the catalog text (C)",
 }
 EXTRA_INDEX = {"A": "No", "A+R": "No", "B": "Yes (catalog images)", "C": "No (reuses A's)"}
-
-#: The contrasts of the pre-registered hypotheses (DESIGN.md §6.5): ``(first system, second system)``.
-PRE_REGISTERED_PAIRS = (("B", "A"), ("C", "A"))
-#: A+R is described as exploratory (DESIGN.md §7.1): its Hit@1 and total latency against each system.
-EXPLORATORY_METRICS = ("hit@1", "total_ms")
 
 STACK = (
     "- **A:** an LLM integration for the caption, plus a text-embedding inference endpoint and a vector field.\n"
@@ -56,24 +54,41 @@ def main_table(summary: Mapping[str, Any]) -> str:
     return table(["", *(SYSTEM_TITLES[s] for s in systems)], rows)
 
 
+def _find(rows: Sequence[Mapping[str, Any]], a: str, b: str, metric: str, where: str) -> Mapping[str, Any]:
+    for row in rows:
+        if (row["system_a"], row["system_b"], row["metric"]) == (a, b, metric):
+            return row
+    raise ReportError(f"summary.json has no {a} vs {b} row for {metric} in contrasts.{where}")
+
+
 def difference_rows(summary: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """The contrast rows described in words: the pre-registered pairs, then A+R against each system (exploratory)."""
-    contrasts = summary["contrasts"]
-    every = [*contrasts["primary"], *contrasts["secondary"], *contrasts["exploratory"]]
+    """The contrast rows described in words (DESIGN.md §7.1, §10.4).
+
+    The contrast x metric pairs of ``settings.families``: on a confirmatory run from ``contrasts.primary`` and
+    ``contrasts.secondary``, on any other run from the matching rows of ``contrasts.exploratory``. Then A+R against
+    each system it is configured to be compared with (``settings.exploratory_contrasts``), on the metrics of the
+    primary family and the latency metric of the secondary one; these are exploratory.
+    """
+    settings, contrasts = summary["settings"], summary["contrasts"]
+    confirmatory = summary["flags"]["confirmatory"]
     chosen: list[Mapping[str, Any]] = []
-    for a, b in PRE_REGISTERED_PAIRS:
-        for metric in METRIC_ORDER:
-            chosen += [r for r in every if (r["system_a"], r["system_b"], r["metric"]) == (a, b, metric)]
-    for system in MAIN_SYSTEMS:
-        if system == "A+R":
-            continue
-        for metric in EXPLORATORY_METRICS:
-            chosen += [r for r in every if (r["system_a"], r["system_b"], r["metric"]) == ("A+R", system, metric)]
+    for name in FAMILY_NAMES:
+        family = settings["families"][name]
+        where = name if confirmatory else "exploratory"
+        for a, b in family["contrasts"]:
+            chosen += [_find(contrasts[where], a, b, metric, where) for metric in family["metrics"]]
+    metrics = [
+        *settings["families"]["primary"]["metrics"],
+        *(m for m in settings["families"]["secondary"]["metrics"] if m in LATENCY_METRICS),
+    ]
+    for a, b in settings["exploratory_contrasts"]:
+        if a == "A+R":
+            chosen += [_find(contrasts["exploratory"], a, b, metric, "exploratory") for metric in metrics]
     return chosen
 
 
 def main_section(
-    summary: Mapping[str, Any], assets: Mapping[str, str], related_runs: Sequence[str], run_links: Mapping[str, str]
+    summary: Mapping[str, Any], images: Mapping[str, Image], related_runs: Sequence[str], run_links: Mapping[str, str]
 ) -> str:
     """The seven items of DESIGN.md §7.1; ``run_links`` maps a run ID to its relative report link."""
     flags = summary["flags"]
@@ -110,9 +125,12 @@ def main_section(
             "confidence interval only, without a verdict."),
             "",
         ]
+    note = preregistration_note(summary)
+    if note:
+        parts += [note, ""]
     rows = difference_rows(summary)
     parts += [f"- {sentence(r, confirmatory=confirmatory)}" for r in rows] or ["No difference could be computed."]
-    parts += ["", "## Side-by-side examples", "", examples_markdown(summary, assets), "## How each system maps onto a typical stack", "", STACK, ""]
+    parts += ["", "## Side-by-side examples", "", examples_markdown(summary, images), "", "## How each system maps onto a typical stack", "", STACK, ""]
     if related_runs:
         parts += ["## Related runs", "", *(f"- [{md_escape(r)}]({run_links[r]})" for r in related_runs), ""]
     parts += [

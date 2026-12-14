@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from benchmark.config import ACCURACY_METRICS, LATENCY_METRICS
 from benchmark.report.formatting import (
     NOT_AVAILABLE,
     ReportError,
@@ -19,14 +20,11 @@ from benchmark.report.formatting import (
     milliseconds,
     p_value,
     percent,
+    plural_queries,
     signed,
 )
 
 Row = Mapping[str, Any]
-
-ACCURACY_METRICS = ("hit@1", "hit@5", "mrr@100")
-LATENCY_METRICS = ("total_ms", "total_ms_incl_retries", "search_ms")
-METRIC_ORDER = (*ACCURACY_METRICS, "total_ms")
 
 METRIC_LABELS = {
     "hit@1": "Found the right product first",
@@ -106,17 +104,17 @@ def sentence(row: Row, *, confirmatory: bool) -> str:
     if metric in ACCURACY_METRICS:
         text = (
             f"{label}: {a} {_value(row, 'value_a')} versus {b} {_value(row, 'value_b')}; "
-            f"difference ({a} minus {b}) {difference_text(row)}, over {n} queries."
+            f"difference ({a} minus {b}) {difference_text(row)}, over {plural_queries(n)}."
         )
         if row.get("n_10") is not None:
-            text += f" In {row['n_10']} queries only {a} was right, in {row['n_01']} only {b}."
+            text += f" In {plural_queries(row['n_10'])} only {a} was right, in {row['n_01']} only {b}."
     elif row["delta"] is None:
         text = f"{label}: {a} and {b} could not be compared, since no query had a usable latency for both."
     else:
         # DESIGN.md §6.4: never "the medians differ significantly".
         text = (
             f"{label}: per query, {a} was faster than {b} in {percent(row['share_first_faster'])} of queries; "
-            f"the median per-query difference ({a} minus {b}) was {difference_text(row)}, over {n} queries."
+            f"the median per-query difference ({a} minus {b}) was {difference_text(row)}, over {plural_queries(n)}."
         )
     return f"{text} {tail}".strip()
 

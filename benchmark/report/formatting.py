@@ -39,6 +39,15 @@ def percent_interval(block: Mapping[str, Any], digits: int = 0) -> str:
     return f"{block['mean'] * 100:.{digits}f}% ({lo:.{digits}f}{RANGE_DASH}{high:.{digits}f}%)"
 
 
+def plural_queries(n: int) -> str:
+    return f"{n} query" if n == 1 else f"{n} queries"
+
+
+def number(value: float) -> str:
+    """A setting such as alpha or a threshold without trailing zeros (``0.05``, ``8``)."""
+    return f"{value:g}"
+
+
 def decimal(value: float | None, digits: int = 3) -> str:
     return NOT_AVAILABLE if value is None else f"{value:.{digits}f}"
 

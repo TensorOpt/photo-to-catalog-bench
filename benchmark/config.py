@@ -49,7 +49,12 @@ SYSTEM_IDS = ("A", "A+R", "B", "C")
 VARIANT_IDS = ("a-large", "a+r-fast", "b-dinov2", "b-siglip2")
 #: The variants that run a local open-weight model (DESIGN.md §4.6); the one home.
 OPEN_WEIGHT_VARIANTS = ("b-dinov2", "b-siglip2")
-FAMILY_METRICS = ("hit@1", "hit@5", "mrr@100", "total_ms")
+#: The metric names of the comparison files (DESIGN.md §6.1, §6.3); the one home, shared by analyze and report.
+ACCURACY_METRICS = ("hit@1", "hit@5", "mrr@100")
+METRIC_TOTAL, METRIC_TOTAL_RETRIES, METRIC_SEARCH = "total_ms", "total_ms_incl_retries", "search_ms"
+LATENCY_METRICS = (METRIC_TOTAL, METRIC_TOTAL_RETRIES, METRIC_SEARCH)
+#: The metrics a pre-registered family may test (DESIGN.md §6.5), in report order.
+FAMILY_METRICS = (*ACCURACY_METRICS, METRIC_TOTAL)
 
 
 class ConfigError(ValueError):

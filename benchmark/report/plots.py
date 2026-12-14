@@ -9,14 +9,11 @@ from __future__ import annotations
 
 import io
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
 import matplotlib
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
-
-from benchmark.io_csv import write_bytes_atomic
 
 PLOT_DIR = "plots"
 PLOT_NAMES = ("hit_at_k", "latency_ecdf", "cost_per_1000")
@@ -36,18 +33,18 @@ SVG_HASH_SALT = "photo-to-catalog-bench"
 _NAN = float("nan")
 
 
-def _render(figure: Figure, name: str, plot_dir: Path) -> list[Path]:
-    """Write ``name.png`` and ``name.svg`` of ``figure`` into ``plot_dir``."""
+def _render(figure: Figure, name: str) -> dict[str, bytes]:
+    """``{name.png: bytes, name.svg: bytes}`` of ``figure``."""
     FigureCanvasAgg(figure)
-    paths = []
+    files = {}
     for extension, metadata in (("png", {"Software": None}), ("svg", {"Date": None})):
         buffer = io.BytesIO()
         with matplotlib.rc_context():
             matplotlib.rcParams["svg.hashsalt"] = SVG_HASH_SALT
             matplotlib.rcParams["svg.fonttype"] = "none"
             figure.savefig(buffer, format=extension, metadata=metadata, dpi=120, bbox_inches="tight")
-        paths.append(write_bytes_atomic(plot_dir, f"{name}.{extension}", buffer.getvalue()))
-    return paths
+        files[f"{name}.{extension}"] = buffer.getvalue()
+    return files
 
 
 def _bar_with_ci(summary: Mapping[str, Any]) -> Figure:
@@ -111,10 +108,9 @@ def _cost(summary: Mapping[str, Any]) -> Figure:
     return figure
 
 
-def write_plots(summary: Mapping[str, Any], report_dir: Path) -> list[Path]:
-    """Write the three plots as PNG and SVG into ``report_dir/plots``; returns the six paths."""
-    plot_dir = report_dir / PLOT_DIR
-    paths: list[Path] = []
+def render_plots(summary: Mapping[str, Any]) -> dict[str, bytes]:
+    """The three plots as ``file name -> bytes`` (PNG and SVG of each); nothing is written."""
+    files: dict[str, bytes] = {}
     for name, draw in zip(PLOT_NAMES, (_bar_with_ci, _ecdf, _cost), strict=True):
-        paths.extend(_render(draw(summary), name, plot_dir))
-    return paths
+        files.update(_render(draw(summary), name))
+    return files
