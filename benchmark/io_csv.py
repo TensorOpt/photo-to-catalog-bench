@@ -824,3 +824,22 @@ SUMMARY_NAME = "summary.json"
 def write_summary_json(summary: Mapping[str, Any], output_dir: str | Path) -> Path:
     """Write ``summary.json``: strict JSON (``allow_nan=False``, a missing value is ``null``), sorted keys, indented."""
     return _write_json_document(summary, SUMMARY_NAME, output_dir)
+
+
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def read_summary_json(path: str | Path) -> dict[str, Any]:
+    """Read ``summary.json`` as strict JSON (``NaN`` and ``Infinity`` are errors); ``ValueError`` for anything else.
+
+    ``FileNotFoundError`` when the file does not exist: ``report`` needs ``bench analyze`` first (DESIGN.md §9.3).
+    """
+    text = Path(path).read_text(encoding="utf-8")
+    try:
+        loaded = json.loads(text, parse_constant=_reject_constant)
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+    if not isinstance(loaded, dict):
+        raise ValueError(f"{path}: the top level must be an object")  # noqa: TRY004 (every parse failure is a ValueError)
+    return loaded
