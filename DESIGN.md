@@ -1,8 +1,15 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.56, ready for implementation after the section 2 checks
+Status: design v2.8.57, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.57
+
+Settled with the M6 audit:
+- **Replay config drift is refused** (replaces the warning of v2.8.52). A replay recomputes rankings from recorded inputs, so everything that decided what ran must equal the source's snapshot: the `models`, `defaults`, `dataset`, `variants` and `seed` sections and the prompt hash; a difference is a config error naming the sections. Only `search` may differ (the settings a replay exists to change); `stats`, `report` and `run.max_failure_rate` are read by `analyze` from the current config anyway (v2.8.48). A replay's `run_config_{ts}.json` therefore prices, seeds and classifies exactly as its source.
+- **`summary.json -> settings`** also carries `ci_level` (`stats.ci_level`) and `power_target` (`stats.power.power`); the report reads them instead of printing "95%" and "80%".
+- **Report contents (7.2, 6.6):** the appendix lists the excluded and refused query IDs with their reason per system (from `systems.<s>.refused_query_ids` and the failure lists analyze writes), reads `p95.approximate` instead of printing a literal, shows open-weight token cells as "n/a", and notes `has_cache_hits` under the indexing table. Related runs (`--related-run`) are listed in the appendix under "Results for variants", not in the main section. Systems and stages are shown in the order of 5.2 (A, A+R, B, C, then variants; caption, embed, search, rerank), whatever the key order of `summary.json`.
 
 ### Changes in v2.8.56
 
@@ -1696,7 +1703,7 @@ Open-weight index builds log each GPU batch to `probe_log.jsonl` and `build_log.
                  "top1_instability": {"value": 0.0, "ci_lo": 0.0, "ci_high": 0.0},
                  "hit1_instability": {}, "caption_text_instability": {},
                  "actual_spend_usd": 0.0},
- "settings": {"alpha": 0.05, "combined_alpha_bound": 0.10,
+ "settings": {"alpha": 0.05, "combined_alpha_bound": 0.10, "ci_level": 0.95, "power_target": 0.80,
               "families": {"primary": {"correction": "holm", "metrics": ["hit@1"], "contrasts": [["B", "A"], ["C", "A"]]}, "secondary": {}},
               "exploratory_contrasts": [["C", "B"]], "mde_warn_pp": 8,
               "report": {"examples": {"b_over_a": 3, "a_over_b": 1, "c_over_a": 3, "a_over_c": 1}, "top_product_types": 10},
