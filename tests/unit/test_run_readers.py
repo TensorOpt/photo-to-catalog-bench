@@ -9,9 +9,9 @@ from typing import Any
 
 import pytest
 
+from benchmark.chains import chain_of, exclusion_reason, retry_ok
 from benchmark.common.models import RankedResult, ScoredDoc
 from benchmark.config import ConfigError, load_prices, rerank_unit_price, token_price
-from benchmark.evaluation.chains import chain_of, exclusion_reason, retry_ok
 from benchmark.evaluation.stats import Comparator, Contrast
 from benchmark.io_csv import (
     CALL_KEYS,

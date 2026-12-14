@@ -16,19 +16,31 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from benchmark.chains import chain_of
 from benchmark.common.logging_setup import get_logger
-from benchmark.common.usage import GPU_SECONDS_FIELD, SECONDS_PER_HOUR
+from benchmark.common.usage import SECONDS_PER_HOUR
 from benchmark.config import (
+    A_LARGE,
+    A_R_FAST,
     OPEN_WEIGHT_VARIANTS,
     Config,
     ConfigError,
     Prices,
     require_prices,
     rerank_unit_price,
-    token_price,
 )
-from benchmark.io_csv import RUN_MODE_SMOKE, variant_prefix
-from benchmark.pipelines import A_LARGE, A_R_FAST, SEARCH_UNIT_BLOCK_DOCUMENTS
+from benchmark.io_csv import RUN_MODE_SMOKE
+from benchmark.pipelines import SEARCH_UNIT_BLOCK_DOCUMENTS
+from benchmark.pricing import (
+    EMBED,
+    RERANK,
+    VLM_INPUT,
+    VLM_OUTPUT,
+    PricedModels,
+    components,
+    distinct_components,
+    gpu_seconds_column,
+)
 
 logger = get_logger(__name__)
 
@@ -36,13 +48,32 @@ logger = get_logger(__name__)
 _USAGE_DATASET_KEYS = ("query_long_side", "jpeg_quality", "doc_char_cap", "doc_byte_cap")
 
 
-def _vlm_ids(config: Config, variants: Sequence[str]) -> list[str]:
-    ids = [config.models.vlm.model_id]
+def priced_models(config: Config, variants: Sequence[str]) -> PricedModels:
+    """The models a run of ``variants`` bills, from the current config."""
+    large_vlm_id = None
     if A_LARGE in variants:
         large = config.variants.a_large.vlm
         assert large is not None, "check_variants refuses a-large without a model before any run"
-        ids.append(large.model_id)
-    return ids
+        large_vlm_id = large.model_id
+    return PricedModels(
+        embed_id=config.models.embed.model_id,
+        rerank_id=config.models.rerank.model_id,
+        vlm_id=config.models.vlm.model_id,
+        large_vlm_id=large_vlm_id,
+        fast_rerank_id=config.variants.a_r_fast.rerank_model_id if A_R_FAST in variants else None,
+        billing_unit=config.models.rerank.billing_unit,
+    )
+
+
+#: What a budget line is called in the log, by (system, component); the column and price come from :mod:`benchmark.pricing`.
+_LABEL_WORDS = {VLM_INPUT: "vlm input", VLM_OUTPUT: "vlm output", EMBED: "caption embedding", RERANK: "rerank"}
+
+
+def _label(system: str, component: str) -> str:
+    if system == "B":
+        return "query image embedding"  # B's only component; C shares its call
+    words = _LABEL_WORDS[component]
+    return words if system in ("A", "A+R") else f"{system} {words}"
 
 
 def require_run_prices(config: Config, prices: Prices, variants: Sequence[str]) -> None:
@@ -52,14 +83,12 @@ def require_run_prices(config: Config, prices: Prices, variants: Sequence[str]) 
     reranker, and the API-based variant models: ``a-large``'s VLM and the Fast reranker. The open-weight variants are
     priced from ``prices.yaml -> gpu`` (``type`` and ``price_per_hour``), not under ``models``.
     """
-    rerank_ids = [config.models.rerank.model_id]
-    if A_R_FAST in variants:
-        rerank_ids.append(config.variants.a_r_fast.rerank_model_id)
+    models = priced_models(config, variants)
     require_prices(
         prices,
-        model_ids=[config.models.embed.model_id, *rerank_ids],
-        generative_model_ids=_vlm_ids(config, variants),
-        image_input_for=[config.models.embed.model_id],
+        model_ids=[models.embed_id, *models.rerank_ids],
+        generative_model_ids=models.vlm_ids,
+        image_input_for=[models.embed_id],
         gpu=any(variant in OPEN_WEIGHT_VARIANTS for variant in variants),
     )
 
@@ -218,34 +247,18 @@ def estimate_cost(
     caption leaves its query out of the caption-pipeline averages only; the query-image embedding uses every query. ``ConfigError`` for a price in a unit that does not match the run's rerank
     billing unit.
     """
-    embed_id, vlm_id = config.models.embed.model_id, config.models.vlm.model_id
-    components: dict[str, tuple[str, float]] = {  # name -> (per_query_{ts}.csv column, price of one unit)
-        "vlm input": ("a_vlm_input_tokens", token_price(prices, vlm_id, "input")),
-        "vlm output": ("a_vlm_output_tokens", token_price(prices, vlm_id, "output")),
-        "caption embedding": ("a_embed_tokens", token_price(prices, embed_id, "input")),
-        "rerank": ("r_billed", rerank_unit_price(config.models.rerank.billing_unit, prices, config.models.rerank.model_id)),
-        "query image embedding": ("q_embed_tokens", token_price(prices, embed_id, "image_input")),
-    }
-    refused: dict[str, str | None] = {column: "a_refused" for column, _ in components.values()}
-    refused["q_embed_tokens"] = None  # the image pipeline does not depend on the caption
-    if A_LARGE in variants:
-        large_id = _vlm_ids(config, variants)[1]
-        for name, column, entry in (
-            ("a-large vlm input", "v_a_large_vlm_input_tokens", token_price(prices, large_id, "input")),
-            ("a-large vlm output", "v_a_large_vlm_output_tokens", token_price(prices, large_id, "output")),
-            ("a-large caption embedding", "v_a_large_embed_tokens", token_price(prices, embed_id, "input")),
-        ):
-            components[name] = (column, entry)
-            refused[column] = "v_a_large_refused"
-    if A_R_FAST in variants:
-        fast_id = config.variants.a_r_fast.rerank_model_id
-        components["a+r-fast rerank"] = ("v_a_r_fast_billed", rerank_unit_price(config.models.rerank.billing_unit, prices, fast_id))
-        refused["v_a_r_fast_billed"] = "a_refused"
+    models = priced_models(config, variants)
+    systems = ["A", "A+R", "B", *(v for v in (A_LARGE, A_R_FAST) if v in variants)]
+    components: dict[str, tuple[str, float]] = {}  # name -> (per_query_{ts}.csv column, price of one unit)
+    refused: dict[str, str | None] = {}
+    for system, component, column, unit_price in distinct_components(systems, models, prices):
+        components[_label(system, component)] = (column, unit_price)
+        refused[column] = chain_of(system).refused  # the image pipeline does not depend on the caption
     gpu_price = prices.gpu.price_per_hour
     for variant in (v for v in variants if v in OPEN_WEIGHT_VARIANTS):
         if gpu_price is None:
             raise ConfigError("prices.yaml: gpu.price_per_hour is null, but an open-weight variant runs on the GPU")
-        column = f"{variant_prefix(variant)}{GPU_SECONDS_FIELD}"
+        column = gpu_seconds_column(variant)
         components[f"{variant} gpu (lower bound)"] = (column, gpu_price / SECONDS_PER_HOUR)  # lower bound: full utilisation (DESIGN.md §5.4)
         refused[column] = None  # the image pipeline does not depend on the caption
     averages = _averages(smoke_run, [column for column, _ in components.values()], refused)
@@ -358,14 +371,10 @@ def estimate_variability_cost(config: Config, prices: Prices, source_run: Path, 
     Per pair: the VLM (input and output tokens) and the caption embedding, as measured in the source run's
     ``per_query_{ts}.csv`` (a refused caption leaves its query out of the averages). No warm-up.
     """
-    embed_id, vlm_id = config.models.embed.model_id, config.models.vlm.model_id
-    components = {  # name -> (per_query_{ts}.csv column, price of one unit)
-        "vlm input": ("a_vlm_input_tokens", token_price(prices, vlm_id, "input")),
-        "vlm output": ("a_vlm_output_tokens", token_price(prices, vlm_id, "output")),
-        "caption embedding": ("a_embed_tokens", token_price(prices, embed_id, "input")),
-    }
-    averages = _averages(source_run, [column for column, _ in components.values()], {column: "a_refused" for column, _ in components.values()})
-    per_query = {name: averages[column] * unit_price for name, (column, unit_price) in components.items()}
+    spec = components("A", priced_models(config, ()), prices)  # the caption call and the caption embedding
+    columns = {_label("A", component): (column, unit_price) for component, column, unit_price in spec}
+    averages = _averages(source_run, [column for column, _ in columns.values()], {column: chain_of("A").refused for column, _ in columns.values()})
+    per_query = {name: averages[column] * unit_price for name, (column, unit_price) in columns.items()}
     per_query_total = sum(per_query.values())
     return CostEstimate(
         source_run_id=source_run.name,

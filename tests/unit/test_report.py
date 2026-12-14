@@ -15,7 +15,7 @@ from PIL import Image
 
 from benchmark.io_csv import read_summary_json
 from benchmark.report.build import build_report, run_link
-from benchmark.report.contrasts import FAMILY_TEST_HEADER, family_test_row, sentence
+from benchmark.report.contrasts import family_test_header, family_test_row, sentence
 from benchmark.report.formatting import ReportError, md_escape
 from tests.unit.report_world import (
     EXPLORATORY_P_TEXT,
@@ -104,7 +104,7 @@ def test_a_non_confirmatory_run_shows_effects_without_verdicts_or_p_values(tmp_p
     assert "holds up" not in text and "does not hold up" not in text
     assert "Holm-adjusted p" not in text and "Raw p" not in text
     assert "no p-value is shown" in text
-    assert "95% CI" in text and "B 55.0%" in text  # the effects stay
+    assert "90% CI" in text and "B 55.0%" in text  # the effects stay
     for p in ("0.0123", "0.2468", "0.1357", EXPLORATORY_P_TEXT):
         assert p not in text
 
@@ -122,7 +122,7 @@ def test_confirmatory_run_states_holm_verdicts_in_words(tmp_path: Path) -> None:
 
 def test_latency_is_worded_per_query_and_never_as_medians_differing(tmp_path: Path) -> None:
     _, text = _build(tmp_path)
-    assert "per query, B was faster than A in 62% of queries; the median per-query difference (B minus A) was -1100 ms (95% CI -1150 to -1050 ms)" in text
+    assert "per query, B was faster than A in 62% of queries; the median per-query difference (B minus A) was -1100 ms (90% CI -1150 to -1050 ms)" in text
     assert "medians differ significantly" not in text
     assert "it does not test whether the two systems' medians are equal" in text
     assert "Wilcoxon signed-rank" in text and "compares local index scan time only" in text
@@ -180,6 +180,7 @@ def test_related_runs_are_links_only(tmp_path: Path) -> None:
     _, text = _build(tmp_path, related=("20261214T110000Z", "spin-run_1"))
     assert "[20261214T110000Z](../../20261214T110000Z/report/report.md)" in text
     assert "[spin-run\\_1](../../spin-run_1/report/report.md)" in text
+    assert "20261214T110000Z" not in text.split("# Technical appendix")[0]  # the main section carries no related run
     assert "## Related runs" not in _build(tmp_path / "other")[1]
 
 
@@ -348,7 +349,7 @@ def test_the_settings_of_summary_json_are_printed_not_hard_coded(tmp_path: Path)
     summary["settings"].update(alpha=0.2, combined_alpha_bound=0.4)
     summary["settings"]["report"] = {"examples": {"b_over_a": 9, "a_over_b": 8, "c_over_a": 7, "a_over_c": 6}, "top_product_types": 3}
     other = _build(tmp_path / "other", summary)[1]
-    assert "alpha 0.2" in other and "at most 0.4" in other and "up to 9" in other and "the 3 most frequent" in other
+    assert "alpha 0.2" in other and "at most 0.40" in other and "up to 9" in other and "the 3 most frequent" in other
 
 
 def test_a_changed_pre_registration_is_stated_in_the_main_section_and_the_appendix(tmp_path: Path) -> None:
@@ -462,10 +463,10 @@ def test_the_plots_draw_the_ecdf_and_the_cost_totals_of_summary_json(tmp_path: P
 
 def test_a_family_test_row_lists_raw_then_adjusted_p_in_column_order() -> None:
     row = make_summary(write_images_stub())["contrasts"]["primary"][0]
-    cells = dict(zip(FAMILY_TEST_HEADER, family_test_row("primary", row), strict=True))
-    assert cells["Raw p"] == "0.0123" and cells["Holm-adjusted p"] == "0.0246"
-    assert family_test_row("primary", row) == [
-        "primary", "B vs A", "hit@1", "sign-flip permutation", "+5.0 points (95% CI +0.0 to +10.0 points)",
+    cells = dict(zip(family_test_header("90%"), family_test_row("primary", row, "90%"), strict=True))
+    assert cells["Raw p"] == "0.0123" and cells["Holm-adjusted p"] == "0.0246" and "Effect (90% CI)" in cells
+    assert family_test_row("primary", row, "90%") == [
+        "primary", "B vs A", "hit@1", "sign-flip permutation", "+5.0 points (90% CI +0.0 to +10.0 points)",
         "0.0500", "0.0123", "0.0246", "yes", "12 / 4", "100",
     ]  # fmt: skip
 
@@ -477,7 +478,7 @@ def write_images_stub() -> dict[str, str]:
 def test_one_query_is_not_pluralised() -> None:
     row = make_summary(write_images_stub())["contrasts"]["primary"][0]
     row.update(n_common=1, n_10=1)
-    assert "over 1 query." in sentence(row, confirmatory=True) and "In 1 query only B was right" in sentence(row, confirmatory=True)
+    assert "over 1 query." in sentence(row, confirmatory=True, ci="95%") and "In 1 query only B was right" in sentence(row, confirmatory=True, ci="95%")
 
 
 def test_the_stack_mapping_follows_the_owners_answer(tmp_path: Path) -> None:

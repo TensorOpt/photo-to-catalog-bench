@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import logging
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -457,9 +456,37 @@ def test_a_variability_run_and_an_unmaterialised_run_are_refused_before_any_work
     assert world.stubs.modes == modes
 
 
-def test_a_billing_unit_that_differs_from_the_source_runs_is_refused(world: RunWorld, source: Path) -> None:
-    with pytest.raises(ConfigError, match="billing_unit"):
-        plan_replay(with_rerank(world.config, billing_unit="search_units"), source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
+def _drifted(config: Config, section: str) -> Config:
+    """``config`` with one value of ``section`` changed."""
+    if section == "models":
+        return with_rerank(config, billing_unit="search_units")
+    if section == "defaults":
+        return replace(config, defaults=replace(config.defaults, gallery="small-spin"))
+    if section == "dataset":
+        return replace(config, dataset=replace(config.dataset, doc_char_cap=config.dataset.doc_char_cap + 1))
+    if section == "variants":
+        return replace(config, variants=replace(config.variants, a_r_fast=replace(config.variants.a_r_fast, rerank_model_id=config.variants.a_r_fast.rerank_model_id + "-x")))
+    if section == "seed":
+        return replace(config, seed=config.seed + 1)
+    raise AssertionError(section)
+
+
+@pytest.mark.parametrize("section", ["models", "defaults", "dataset", "variants", "seed"])
+def test_a_replay_refuses_drift_in_each_section_a_run_depends_on(world: RunWorld, source: Path, section: str) -> None:
+    modes = list(world.stubs.modes)
+    with pytest.raises(ConfigError, match=f"differs.*{section}"):
+        plan_replay(_drifted(world.config, section), source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
+    assert world.stubs.modes == modes  # refused before any work
+
+
+def test_a_replay_refuses_a_changed_prompt_and_names_every_refused_section(
+    world: RunWorld, source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("benchmark.replay.prompt_sha256_of", lambda config: "0" * 64)  # the prompt file itself is the repository's
+    with pytest.raises(ConfigError, match="prompt"):
+        plan_replay(world.config, source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
+    with pytest.raises(ConfigError, match=r"models, seed.*prompt|models.*seed.*prompt"):
+        plan_replay(replace(_drifted(world.config, "models"), seed=world.config.seed + 1), source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
 
 
 # --- the indexes come from the source run, through the integrity check ---------------------------
@@ -481,12 +508,6 @@ def test_a_changed_index_file_fails_the_integrity_check(world: RunWorld, source:
     with pytest.raises(IndexIntegrityError):
         plan_replay(world.config, source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
     assert world.runs == [source]
-
-
-def test_replay_does_not_recompute_cfg8_from_the_config(world: RunWorld, source: Path) -> None:
-    """A replay at a config whose index-relevant settings differ still loads the recorded index: it never asks the config."""
-    other = replace(world.config, models=replace(world.config.models, embed=replace(world.config.models.embed, batch_size_text=7)))
-    plan_replay(other, source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
 
 
 def test_a_query_without_a_recorded_vector_is_a_replay_input_error(world: RunWorld, source: Path) -> None:
@@ -619,12 +640,6 @@ def test_a_replay_of_a_replay_prices_kept_slots_at_the_original_share(filled: tu
 # --- the v2.8.52 and v2.8.56 rules ---------------------------------------------------------------
 
 
-def test_a_different_embedding_dimension_in_the_config_is_a_config_error(world: RunWorld, source: Path) -> None:
-    other = replace(world.config, models=replace(world.config.models, embed=replace(world.config.models.embed, output_dimension=8)))
-    with pytest.raises(ConfigError, match="output_dimension"):
-        plan_replay(other, source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
-
-
 @pytest.mark.parametrize(
     ("what", "change"),
     [("gallery", {"gallery": "small-mvr"}), ("dimension", {"embedding_dimension": 99}), ("model_id", None)],
@@ -649,10 +664,9 @@ def test_a_run_must_record_exactly_one_text_and_one_image_index(world: RunWorld,
         _load_recorded_indexes(dataclasses.replace(loaded, stored={**loaded.stored, "indexes": [records[0], records[0]]}))
 
 
-def test_config_drift_only_warns(world: RunWorld, source: Path, caplog: pytest.LogCaptureFixture) -> None:
-    with caplog.at_level(logging.WARNING):
-        plan_replay(with_search(world.config, top_k=3), source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
-    assert "differs" in caplog.text and "search" in caplog.text
+def test_a_search_only_change_replays(world: RunWorld, source: Path) -> None:
+    plan = plan_replay(with_search(world.config, top_k=3), source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
+    assert plan.source.run_id == source.name
 
 
 def test_the_rerank_guard_is_checked_before_a_fill_in_and_only_then(top5: tuple[RunWorld, Path]) -> None:

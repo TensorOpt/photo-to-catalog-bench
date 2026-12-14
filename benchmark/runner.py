@@ -39,6 +39,7 @@ from urllib.parse import urlsplit
 import faiss
 import numpy as np
 
+from benchmark.chains import is_miss_without_result
 from benchmark.common.cache import (
     CacheMode,
     CachingCaptioner,
@@ -53,6 +54,8 @@ from benchmark.common.determinism import canonical_json, derive_rng
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import ImageQuery, RankedResult, ScoredDoc
 from benchmark.config import (
+    A_LARGE,
+    A_R_FAST,
     OPEN_WEIGHT_VARIANTS,
     QUERY_SETS,
     SYSTEM_IDS,
@@ -105,8 +108,6 @@ from benchmark.io_csv import (
     write_run_config,
 )
 from benchmark.pipelines import (
-    A_LARGE,
-    A_R_FAST,
     CAPTION_PIPELINE,
     IMAGE_PIPELINE,
     CaptionClient,
@@ -1171,20 +1172,6 @@ class Materialization:
     failures: Mapping[str, int]
 
 
-def _failed(record: Mapping[str, Any], system: str) -> bool:
-    """Whether ``system`` has no result for the query: an error or refusal in its chain (DESIGN.md §5.6)."""
-    caption_failed = record["a_error"] is not None or record["a_refused"] is True
-    match system:
-        case "A":
-            return caption_failed
-        case "A+R":
-            return caption_failed or record["r_error"] is not None
-        case "B" | "C":
-            return record["q_error"] is not None
-        case _:
-            raise ValueError(f"unknown system {system!r}; expected one of {SYSTEM_IDS}")
-
-
 def vector_keys(variants: Sequence[str]) -> list[str]:
     """The ``progress.jsonl`` vector keys of a run, main systems first (DESIGN.md §10.4)."""
     keys = ["caption", "image"]
@@ -1411,5 +1398,5 @@ def materialize(run_dir: Path) -> Materialization:
         updates["estimate_eligible"] = _estimate_eligible(lines, measured, config_json["config"]["dataset"]["reserved_groups"]["smoke"])
     update_run_config(run_dir, timestamp, updates)
 
-    failures = {system: sum(1 for line in measured if _failed(line["record"], system)) for system in SYSTEM_IDS}
+    failures = {system: sum(1 for line in measured if is_miss_without_result(line["record"], system)) for system in SYSTEM_IDS}
     return Materialization(len(measured), failures)

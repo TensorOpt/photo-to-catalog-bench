@@ -15,6 +15,8 @@ import matplotlib
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
+from benchmark.report.settings import ci_text, ordered_systems
+
 PLOT_DIR = "plots"
 PLOT_NAMES = ("hit_at_k", "latency_ecdf", "cost_per_1000")
 
@@ -50,7 +52,7 @@ def _render(figure: Figure, name: str) -> dict[str, bytes]:
 def _bar_with_ci(summary: Mapping[str, Any]) -> Figure:
     figure = Figure(figsize=(7, 4))
     axes = figure.subplots()
-    systems = list(summary["systems"])
+    systems = ordered_systems(summary["systems"])
     metrics = ("hit@1", "hit@5")
     width = 0.8 / max(len(systems), 1)
     for i, system in enumerate(systems):
@@ -64,7 +66,7 @@ def _bar_with_ci(summary: Mapping[str, Any]) -> Figure:
         positions = [j + (i - (len(systems) - 1) / 2) * width for j in range(len(metrics))]
         axes.bar(positions, means, width, yerr=[lower, upper], capsize=3, label=system, color=_COLOURS[system])
     axes.set_xticks(range(len(metrics)), ["Hit@1", "Hit@5"])
-    axes.set_ylabel("Queries answered (%), 95% bootstrap CI")
+    axes.set_ylabel(f"Queries answered (%), {ci_text(summary)} bootstrap CI")
     axes.set_ylim(0, 100)
     axes.legend(title="System")
     axes.set_title("Found the right product")
@@ -75,7 +77,8 @@ def _ecdf(summary: Mapping[str, Any]) -> Figure:
     figure = Figure(figsize=(7, 4))
     axes = figure.subplots()
     drawn = 0
-    for system, block in summary["systems"].items():
+    for system in ordered_systems(summary["systems"]):
+        block = summary["systems"][system]
         values = block["latency_ms"]["ecdf_ms"]
         if not values:
             continue
@@ -95,7 +98,11 @@ def _ecdf(summary: Mapping[str, Any]) -> Figure:
 def _cost(summary: Mapping[str, Any]) -> Figure:
     figure = Figure(figsize=(7, 4))
     axes = figure.subplots()
-    priced = [(s, b["cost_per_1000_usd"]) for s, b in summary["systems"].items() if b["cost_per_1000_usd"]["total"] is not None]
+    priced = [
+        (s, summary["systems"][s]["cost_per_1000_usd"])
+        for s in ordered_systems(summary["systems"])
+        if summary["systems"][s]["cost_per_1000_usd"]["total"] is not None
+    ]
     if priced:
         totals = [c["total"] for _, c in priced]
         lower = [c["total"] - c["ci_lo"] for _, c in priced]
@@ -103,7 +110,7 @@ def _cost(summary: Mapping[str, Any]) -> Figure:
         axes.bar([s for s, _ in priced], totals, yerr=[lower, upper], capsize=3, color=[_COLOURS[s] for s, _ in priced])
     else:
         axes.text(0.5, 0.5, "no priced system", ha="center", va="center", transform=axes.transAxes)
-    axes.set_ylabel("USD per 1,000 queries, 95% bootstrap CI")
+    axes.set_ylabel(f"USD per 1,000 queries, {ci_text(summary)} bootstrap CI")
     axes.set_title("Cost per 1,000 searches (per-token systems)")
     return figure
 

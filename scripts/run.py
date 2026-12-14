@@ -48,6 +48,7 @@ from benchmark.budget import (
 )
 from benchmark.common.logging_setup import get_logger, setup_logging
 from benchmark.config import (
+    A_LARGE,
     QUERY_SETS,
     VARIANT_IDS,
     Config,
@@ -58,7 +59,6 @@ from benchmark.config import (
 from benchmark.datasets.prepared import GALLERIES, GALLERY_FULL
 from benchmark.index import IndexIntegrityError
 from benchmark.io_csv import RUN_MODE_MEASURED, RUN_MODE_VARIABILITY
-from benchmark.pipelines import A_LARGE
 from benchmark.providers.local_image import LocalEmbeddingError, load_variant
 from benchmark.runner import (
     SMOKE_QUERY_SET,

@@ -232,7 +232,7 @@ def build_run(
 
 
 def _no_result(row: Mapping[str, Any], system: str) -> bool:
-    from benchmark.evaluation.chains import is_miss_without_result
+    from benchmark.chains import is_miss_without_result
 
     return is_miss_without_result(row, system)
 

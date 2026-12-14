@@ -15,17 +15,9 @@ from typing import Any
 
 from benchmark.common.determinism import derive_rng
 from benchmark.common.models import Product
-from benchmark.config import ReportExamples
+from benchmark.config import EXAMPLE_BUCKETS, EXAMPLE_SYSTEMS, ReportExamples
 
-#: ``(bucket, right system, wrong system)`` in processing order.
-BUCKETS: tuple[tuple[str, str, str], ...] = (
-    ("b_over_a", "B", "A"),
-    ("a_over_b", "A", "B"),
-    ("c_over_a", "C", "A"),
-    ("a_over_c", "A", "C"),
-)
 TOP_N = 3
-SHOWN_SYSTEMS = ("A", "B", "C")
 
 
 class ExampleError(ValueError):
@@ -74,7 +66,7 @@ def bucket_members(
     """The eligible query IDs of every bucket, sorted ascending (the sizes the report prints)."""
     eligible = sorted(r["query_id"] for r in rows if r["a_error"] is None and r["q_error"] is None)
     members: dict[str, list[str]] = {}
-    for bucket, right, wrong in BUCKETS:
+    for bucket, right, wrong in EXAMPLE_BUCKETS:
         members[bucket] = [
             qid for qid in eligible if hit1[right][qid] > 0.5 and hit1[wrong][qid] < 0.5  # 0/1 values
         ]
@@ -101,19 +93,13 @@ def select_examples(
     """
     by_query = {r["query_id"]: r for r in rows}
     members = bucket_members(rows, hit1)
-    quota = {
-        "b_over_a": quotas.b_over_a,
-        "a_over_b": quotas.a_over_b,
-        "c_over_a": quotas.c_over_a,
-        "a_over_c": quotas.a_over_c,
-    }
     chosen: list[tuple[str, str]] = []
     taken: set[str] = set()
-    for bucket, _, _ in BUCKETS:
+    for bucket, _, _ in EXAMPLE_BUCKETS:
         order = derive_rng(seed, "example_order", bucket).permutation(len(members[bucket]))
         picked = 0
         for index in order:
-            if picked >= quota[bucket]:
+            if picked >= quotas.quota(bucket):
                 break
             query_id = members[bucket][int(index)]
             if query_id in taken:
@@ -132,7 +118,7 @@ def select_examples(
         relevant = _lookup(groups, row["group_id"], f"the group of query {query_id}")
         shown = {
             product_id: image_path(product_id)
-            for system in SHOWN_SYSTEMS
+            for system in EXAMPLE_SYSTEMS
             for product_id, _ in rankings.get(system, {}).get(query_id, ())[:TOP_N]
         }
         correct = _product(products, row["product_id"], f"the query {query_id}")
@@ -145,7 +131,7 @@ def select_examples(
                 "a_refused": bool(row["a_refused"]),
                 "top3": {
                     system: _top3(system, rankings.get(system, {}).get(query_id, ()), relevant, products, shown)
-                    for system in SHOWN_SYSTEMS
+                    for system in EXAMPLE_SYSTEMS
                 },
                 "correct_product_id": correct.product_id,
                 "correct_item_name": correct.item_name,
@@ -153,4 +139,4 @@ def select_examples(
                 "group_size": len(relevant),
             }
         )
-    return {bucket: len(members[bucket]) for bucket, _, _ in BUCKETS}, examples
+    return {bucket: len(members[bucket]) for bucket, _, _ in EXAMPLE_BUCKETS}, examples

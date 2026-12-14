@@ -84,6 +84,8 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
     "benchmark.common": ("benchmark.common",),
     "benchmark.config": ("benchmark.common",),
     "benchmark.io_csv": ("benchmark.common", "benchmark.config"),
+    # The per-system call chains and the failed/refused rule (DESIGN.md §5.6): one home for the runner and the analysis.
+    "benchmark.chains": ("benchmark.io_csv",),
     "benchmark.search": ("benchmark.common",),
     # The index build and loader (DESIGN.md §9.2): above the providers, which only it constructs a RateLimiter for.
     "benchmark.index": (
@@ -109,6 +111,7 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.common",
         "benchmark.config",
         "benchmark.datasets.layout",
+        "benchmark.chains",
         "benchmark.datasets.prepared",
         "benchmark.index",
         "benchmark.io_csv",
@@ -118,7 +121,16 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.search",
     ),
     # The budget guard (DESIGN.md §9.6): prices and usage only; it never reaches a model.
-    "benchmark.budget": ("benchmark.common", "benchmark.config", "benchmark.io_csv", "benchmark.pipelines"),
+    "benchmark.budget": (
+        "benchmark.chains",
+        "benchmark.common",
+        "benchmark.config",
+        "benchmark.io_csv",
+        "benchmark.pipelines",
+        "benchmark.pricing",
+    ),
+    # The column-to-price mapping shared by the budget guard and the cost analysis (DESIGN.md §5.4, §9.6).
+    "benchmark.pricing": ("benchmark.common", "benchmark.config", "benchmark.io_csv"),
     # Replay (DESIGN.md §5.9): above the runner, whose searchers, call rows and materialisation it reuses; the
     # cache-decorated clients arrive from the command, so it never reaches the providers or the evaluation.
     "benchmark.replay": (
@@ -147,6 +159,46 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.search",
     ),
     "benchmark.providers": ("benchmark.common", "benchmark.config", "benchmark.providers"),
+    # The data modules (DESIGN.md §9.2). ``layout`` and ``images`` are leaves, ``abo`` and ``tar_index`` read the raw
+    # layout, ``documents`` renders from ``abo``, ``prepared`` is the reader every later command uses (it never reaches
+    # back into the writers), and ``fetch`` and ``prepare`` are the two commands' cores: ``fetch`` alone reaches the
+    # HTTP client, ``prepare`` alone the power check of the evaluation.
+    "benchmark.datasets": (),
+    "benchmark.datasets.layout": (),
+    "benchmark.datasets.images": (),
+    "benchmark.datasets.tar_index": ("benchmark.common", "benchmark.datasets.layout"),
+    "benchmark.datasets.abo": ("benchmark.common", "benchmark.config", "benchmark.datasets.layout"),
+    "benchmark.datasets.documents": ("benchmark.datasets.abo",),
+    "benchmark.datasets.prepared": ("benchmark.common", "benchmark.config", "benchmark.io_csv"),
+    "benchmark.datasets.fetch": (
+        "benchmark.common",
+        "benchmark.config",
+        "benchmark.datasets.abo",
+        "benchmark.datasets.layout",
+        "benchmark.datasets.tar_index",
+        "benchmark.io_csv",
+        "benchmark.providers.inference",
+    ),
+    "benchmark.datasets.prepare": (
+        "benchmark.common",
+        "benchmark.config",
+        "benchmark.datasets.abo",
+        "benchmark.datasets.documents",
+        "benchmark.datasets.fetch",
+        "benchmark.datasets.images",
+        "benchmark.datasets.layout",
+        "benchmark.datasets.prepared",
+        "benchmark.evaluation.stats",
+        "benchmark.io_csv",
+    ),
+    # The two paid verification checks (DESIGN.md §2, §9.3): they call the connectors directly.
+    "benchmark.verify": (
+        "benchmark.common",
+        "benchmark.config",
+        "benchmark.datasets.prepared",
+        "benchmark.io_csv",
+        "benchmark.providers.inference",
+    ),
     # The analysis loader (DESIGN.md §9.3): reads the run, the prepared data and the index metadata, and writes the
     # analysis files; it computes through benchmark.evaluation and never reaches a model.
     "benchmark.analyze": (
@@ -158,10 +210,12 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.evaluation",
     ),
     "benchmark.evaluation": (
+        "benchmark.chains",
         "benchmark.common",
         "benchmark.config",
         "benchmark.io_csv",
         "benchmark.evaluation",
+        "benchmark.pricing",
     ),
     "benchmark.report": ("benchmark.common", "benchmark.config", "benchmark.io_csv", "benchmark.report"),
     "scripts": ("benchmark", "scripts"),
@@ -261,6 +315,32 @@ def test_real_tree_respects_the_layering() -> None:
     assert layering_violations(read_import_map(_ROOT)) == []
 
 
+#: The rule keys that cover every module of their package; every other module needs a rule of its own.
+_PACKAGE_RULES = ("benchmark.common", "benchmark.providers", "benchmark.evaluation", "benchmark.report", "scripts")
+
+
+def _uncovered_modules(import_map: dict[str, set[str]], allowed: dict[str, tuple[str, ...]]) -> list[str]:
+    """The ``benchmark`` modules whose rule is neither their own nor one of a package that covers its modules."""
+    uncovered = []
+    for module in sorted(import_map):
+        if module == "benchmark" or not _under(module, "benchmark"):
+            continue  # the package root imports nothing; scripts are covered by their package rule
+        key = max((prefix for prefix in allowed if _under(module, prefix)), key=len, default=None)
+        if key is None or (key != module and key not in _PACKAGE_RULES):
+            uncovered.append(module)
+    return uncovered
+
+
+def test_every_benchmark_module_has_an_import_rule() -> None:
+    """A new module, such as one more under ``benchmark.datasets``, must get a rule: no module is unchecked."""
+    assert _uncovered_modules(read_import_map(_ROOT), ALLOWED_IMPORTS) == []
+
+
+def test_the_coverage_check_flags_a_module_without_a_rule() -> None:
+    planted = {**_CLEAN_MAP, "benchmark.datasets.newcomer": set(), "benchmark.newcomer": set()}
+    assert _uncovered_modules(planted, ALLOWED_IMPORTS) == ["benchmark.datasets.newcomer", "benchmark.newcomer"]
+
+
 def test_real_import_map_covers_the_checked_modules() -> None:
     """The rules are not vacuous: the modules they name exist and the reader sees their imports."""
     import_map = read_import_map(_ROOT)
@@ -287,6 +367,12 @@ _CLEAN_MAP: dict[str, set[str]] = {
     "benchmark.providers.inference": {"benchmark.config", "benchmark.common.models"},
     "benchmark.evaluation.metrics": {"benchmark.config"},
     "benchmark.evaluation.stats": {"benchmark.config", "benchmark.io_csv"},
+    "benchmark.datasets.layout": set(),
+    "benchmark.datasets.prepared": {"benchmark.config", "benchmark.io_csv"},
+    "benchmark.datasets.abo": {"benchmark.config", "benchmark.datasets.layout"},
+    "benchmark.datasets.documents": {"benchmark.datasets.abo"},
+    "benchmark.datasets.tar_index": {"benchmark.datasets.layout"},
+    "benchmark.verify": {"benchmark.providers.inference", "benchmark.datasets.prepared"},
     "benchmark.report.tables": {"benchmark.io_csv"},
     "scripts.run": {"benchmark.providers.inference", "benchmark.search", "scripts._cli"},
     "scripts._cli": {"benchmark.config"},
@@ -324,6 +410,13 @@ def test_checker_accepts_a_clean_map() -> None:
         ("benchmark.runner", "benchmark.report.tables"),
         ("benchmark.pipelines", "benchmark.runner"),
         ("benchmark.index", "benchmark.runner"),
+        ("benchmark.datasets.layout", "benchmark.config"),
+        ("benchmark.datasets.prepared", "benchmark.datasets.prepare"),
+        ("benchmark.datasets.abo", "benchmark.providers.inference"),
+        ("benchmark.datasets.documents", "benchmark.config"),
+        ("benchmark.datasets.tar_index", "benchmark.io_csv"),
+        ("benchmark.verify", "benchmark.runner"),
+        ("benchmark.verify", "benchmark.evaluation.stats"),
     ],
 )
 def test_checker_flags_a_planted_direct_violation(module: str, planted_import: str) -> None:

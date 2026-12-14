@@ -22,7 +22,8 @@ from pathlib import Path
 
 DEFAULT_FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 
-_configured = False
+#: The handlers the last :func:`setup_logging` call installed on the root logger, and the log file it opened.
+_installed: list[logging.Handler] = []
 _log_path: Path | None = None
 
 
@@ -33,8 +34,7 @@ def setup_logging(
     timestamp: str | None = None,
     name: str = "run",
 ) -> Path | None:
-    """Idempotently configure root logging: console (stderr) plus a per-run file
-    ``{log_dir}/{name}_{timestamp}.log``.
+    """Configure root logging: console (stderr) plus a per-run file ``{log_dir}/{name}_{timestamp}.log``.
 
     - ``level`` defaults to the ``LOG_LEVEL`` env var or ``INFO``.
     - ``timestamp`` defaults to the current UTC time as ``YYYYMMDDTHHMMSSZ``
@@ -43,20 +43,25 @@ def setup_logging(
     - ``name`` is ``run`` for the harness; the data commands pass ``data_fetch`` and ``data_prepare``.
     - Set ``LOG_TO_FILE=0`` to disable the file handler (console only).
 
-    Safe to call more than once; only the first call configures handlers.
+    Each call replaces the handlers of the previous call (and closes its file), so two entry points in one
+    process, as in a test session, each get their own log file and no handler is added twice.
     Returns the log file path, or ``None`` when file logging is disabled.
     """
-    global _configured, _log_path
-    if _configured:
-        return _log_path
-
+    global _log_path
     root = logging.getLogger()
+    for handler in _installed:
+        root.removeHandler(handler)
+        handler.close()
+    _installed.clear()
+    _log_path = None
+
     root.setLevel(level or os.environ.get("LOG_LEVEL", "INFO").upper())
     fmt = logging.Formatter(DEFAULT_FORMAT)
 
     console = logging.StreamHandler()  # stderr
     console.setFormatter(fmt)
     root.addHandler(console)
+    _installed.append(console)
 
     if os.environ.get("LOG_TO_FILE", "1") != "0":
         ts = timestamp or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -66,8 +71,8 @@ def setup_logging(
         file_handler = logging.FileHandler(_log_path, encoding="utf-8")
         file_handler.setFormatter(fmt)
         root.addHandler(file_handler)
+        _installed.append(file_handler)
 
-    _configured = True
     return _log_path
 
 

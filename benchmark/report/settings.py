@@ -8,9 +8,35 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from benchmark.report.formatting import ReportError
+from benchmark.config import STAGE_ORDER, SYSTEM_IDS, VARIANT_IDS
+from benchmark.report.formatting import ReportError, level_label
 
 FAMILY_NAMES = ("primary", "secondary")
+
+
+def ci_text(summary: Mapping[str, Any]) -> str:
+    """The confidence level of the run's intervals as a percentage (``settings.ci_level``)."""
+    return level_label(summary["settings"]["ci_level"])
+
+
+def power_text(summary: Mapping[str, Any]) -> str:
+    """The power the sample size check aimed for as a percentage (``settings.power_target``)."""
+    return level_label(summary["settings"]["power_target"])
+
+
+def ordered_systems(present: Mapping[str, Any]) -> list[str]:
+    """The keys of a per-system mapping of ``summary.json`` in the order of DESIGN.md §5.2 (A, A+R, B, C, then the variants)."""
+    known = (*SYSTEM_IDS, *VARIANT_IDS)
+    if unknown := [s for s in present if s not in known]:
+        raise ReportError(f"summary.json: unknown system {unknown[0]!r}; expected one of {list(known)}")
+    return [s for s in known if s in present]
+
+
+def ordered_stages(stages: Mapping[str, Any]) -> list[str]:
+    """The latency stages of a system in the order of DESIGN.md §5.2 (preprocess, caption, embed, search, rerank)."""
+    if unknown := [s for s in stages if s not in STAGE_ORDER]:
+        raise ReportError(f"summary.json: unknown latency stage {unknown[0]!r}; expected one of {list(STAGE_ORDER)}")
+    return [s for s in STAGE_ORDER if s in stages]
 
 
 def family_text(families: Mapping[str, Any]) -> str:

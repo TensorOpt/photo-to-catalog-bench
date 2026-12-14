@@ -72,6 +72,7 @@ def test_refused_caption_is_a_miss_for_a_and_a_plus_r_only(tmp_path: Path) -> No
     assert out.summary["systems"]["A"]["refusals"] == 1
     assert out.summary["systems"]["A"]["refused_query_ids"] == [qid(0)]
     assert out.summary["systems"]["B"]["refusals"] == 0
+    assert out.summary["systems"]["A"]["failed_query_ids"] == []
 
 
 def test_failed_query_embedding_is_a_miss_for_b_and_c(tmp_path: Path) -> None:
@@ -84,6 +85,7 @@ def test_failed_query_embedding_is_a_miss_for_b_and_c(tmp_path: Path) -> None:
         assert _metrics_of(out, system)[qid(1)]["n_results"] == 0
         assert _metrics_of(out, system)[qid(1)]["hit@100"] == 0
     assert _metrics_of(out, "A")[qid(1)]["n_results"] == 10
+    assert out.summary["systems"]["B"]["failed_query_ids"] == [qid(1)] and out.summary["systems"]["A"]["failed_query_ids"] == []
     # the failed query stays in the common subset of every contrast (a miss, not a dropped query)
     assert _by(out.summary["contrasts"]["primary"], "B", "A", "hit@1")["n_common"] == N
 
@@ -476,7 +478,7 @@ def test_documents_are_strict_json_and_have_the_designed_keys(tmp_path: Path) ->
     a = out.summary["systems"]["A"]
     assert set(a) == {
         "hit@1", "hit@5", "mrr@100", "hit@100", "latency_ms", "connection_reuse", "cost_per_1000_usd", "failures", "refusals",
-        "retries", "latency_exclusions", "refused_query_ids", "token_means",
+        "retries", "latency_exclusions", "refused_query_ids", "failed_query_ids", "token_means",
     }  # fmt: skip
     assert set(a["latency_ms"]) == {"n_latency_eligible", "median", "p95", "ecdf_ms", "stages"}
     assert set(a["latency_ms"]["stages"]) == {"caption", "embed", "search"}
@@ -603,6 +605,8 @@ def test_settings_record_what_the_report_may_not_hard_code(tmp_path: Path) -> No
     assert settings["families"]["primary"] == {"correction": "holm", "metrics": ["hit@1"], "contrasts": [["B", "A"], ["C", "A"]]}
     assert settings["exploratory_contrasts"][0] == ["C", "B"]
     assert math.isclose(settings["mde_warn_pp"], 8.0, abs_tol=1e-9)
+    assert math.isclose(settings["ci_level"], config.stats.ci_level, abs_tol=1e-12)
+    assert math.isclose(settings["power_target"], config.stats.power.power, abs_tol=1e-12)
     assert settings["report"] == {"examples": {"b_over_a": 3, "a_over_b": 1, "c_over_a": 3, "a_over_c": 1}, "top_product_types": 10}
     assert out.summary["flags"]["preregistration_changed"] is False
 

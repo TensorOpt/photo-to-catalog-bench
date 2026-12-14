@@ -68,11 +68,21 @@ def milliseconds(ms: float | None) -> str:
     return NOT_AVAILABLE if ms is None else f"{ms:.0f} ms"
 
 
+def level_label(level: float) -> str:
+    """A level in [0, 1] as a percentage, for ``settings.ci_level`` and ``settings.power_target``."""
+    return f"{level * 100:g}%"
+
+
 def ms_interval(block: Mapping[str, Any]) -> str:
     """``2100 ms (1900-2300)`` from a ``{value, ci_lo, ci_high}`` block."""
     if block["value"] is None:
         return NOT_AVAILABLE
     return f"{block['value']:.0f} ms ({block['ci_lo']:.0f}{RANGE_DASH}{block['ci_high']:.0f})"
+
+
+def p95_interval(block: Mapping[str, Any]) -> str:
+    """``ms_interval`` of a p95 block, marked approximate when ``summary.json`` says so (``approximate``, DESIGN.md §6.2)."""
+    return ms_interval(block) + (" (approximate)" if block["approximate"] else "")
 
 
 def usd(value: float | None, digits: int = 3) -> str:
@@ -86,7 +96,10 @@ def usd_interval(block: Mapping[str, Any], key: str = "total", digits: int = 3) 
 
 
 def signed(value: float, digits: int) -> str:
-    return f"{value:+.{digits}f}"
+    """``value`` with its sign (``+4.0``, ``-120``); a negative value that rounds to zero shows ``+0``, never ``-0``."""
+    text = f"{value:+.{digits}f}"
+    rounds_to_zero = not any(digit in text for digit in "123456789")  # decided on the text rounding gave
+    return "+" + text[1:] if rounds_to_zero else text
 
 
 def p_value(value: float | None) -> str:

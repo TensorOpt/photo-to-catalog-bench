@@ -15,20 +15,15 @@ from typing import Any, NamedTuple
 
 import jinja2
 
+from benchmark.config import EXAMPLE_BUCKETS, EXAMPLE_SYSTEMS
 from benchmark.io_csv import write_bytes_atomic
 from benchmark.report.formatting import ReportError, md_escape, table
 
 ASSETS_DIR = "assets"
-SHOWN_SYSTEMS = ("A", "B", "C")
 REFUSED_CAPTION = "[caption refused by the model]"
 EMPTY_CAPTION = "[no caption]"
 NO_RESULT = "no result"
-BUCKET_LABELS = {
-    "b_over_a": "B right, A wrong",
-    "a_over_b": "A right, B wrong",
-    "c_over_a": "C right, A wrong",
-    "a_over_c": "A right, C wrong",
-}
+BUCKET_LABELS = {bucket: f"{right} right, {wrong} wrong" for bucket, right, wrong in EXAMPLE_BUCKETS}
 MIME_BY_SUFFIX = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 
 def selection_rule(summary: Mapping[str, Any]) -> str:
@@ -58,7 +53,7 @@ def image_paths(examples: Sequence[Mapping[str, Any]]) -> list[str]:
     for example in examples:
         seen.setdefault(example["query_image_path"])
         seen.setdefault(example["correct_image_path"])
-        for system in SHOWN_SYSTEMS:
+        for system in EXAMPLE_SYSTEMS:
             for entry in example["top3"][system]:
                 seen.setdefault(entry["image_path"])
     return list(seen)
@@ -141,7 +136,7 @@ def examples_markdown(summary: Mapping[str, Any], images: Mapping[str, Image]) -
             "",
         ]
         rows = []
-        for system in SHOWN_SYSTEMS:
+        for system in EXAMPLE_SYSTEMS:
             entries = example["top3"][system]
             cells = [
                 f"![]({ASSETS_DIR}/{images[e['image_path']].name})<br>{md_escape(_label(e['item_name'], e['is_relevant']))}"
@@ -239,7 +234,7 @@ def examples_html(summary: Mapping[str, Any], images: Mapping[str, Image]) -> st
                             for x in e["top3"][system]
                         ],
                     }
-                    for system in SHOWN_SYSTEMS
+                    for system in EXAMPLE_SYSTEMS
                 ],
                 "correct_name": e["correct_item_name"],
                 "correct_id": e["correct_product_id"],

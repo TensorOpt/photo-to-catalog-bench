@@ -3,7 +3,7 @@
 A system's *chain* is the set of per-query columns of the calls it depends on: A needs the VLM and the caption
 embedding, A+R also the rerank, B and C the query-image embedding, a variant its own calls plus the main calls it
 builds on (``a+r-fast``: A's chain; ``a-large``, ``b-dinov2``, ``b-siglip2``: only their own). The rules here are the
-one home of those facts for ``bench analyze``; they read ``per_query_{ts}.csv`` rows as read by
+one home of those facts for ``bench run`` and ``bench analyze``; they read ``per_query_{ts}.csv`` rows as read by
 ``io_csv.read_per_query_csv`` (empty cells are ``None``).
 """
 

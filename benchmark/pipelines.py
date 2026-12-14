@@ -42,7 +42,12 @@ from benchmark.common.protocols import (
 )
 from benchmark.common.ranking import rerank_local
 from benchmark.common.usage import GPU_SECONDS_FIELD
-from benchmark.config import RERANK_BILLED_FIELD, VARIANT_IDS
+from benchmark.config import (
+    A_R_FAST,
+    RERANK_BILLED_FIELD,
+    SHARED_IMAGE_CALL_SYSTEM,
+    VARIANT_IDS,
+)
 from benchmark.io_csv import (
     A_RERANK_FAST_SUFFIXES,
     OPEN_WEIGHT_SUFFIXES,
@@ -62,8 +67,6 @@ PURPOSE_RERANK_ORDER = "rerank_order"
 CAPTION_PIPELINE = "caption"
 IMAGE_PIPELINE = "image"
 #: Variants that are their own pipeline (DESIGN.md §5.1); ``a+r-fast`` runs inside the caption pipeline.
-A_R_FAST = "a+r-fast"
-A_LARGE = "a-large"
 STANDALONE_VARIANTS = tuple(variant for variant in VARIANT_IDS if variant != A_R_FAST)
 
 #: One billing block of the search-unit rule: one unit per started block of 100 documents (DESIGN.md §5.2).
@@ -624,7 +627,7 @@ class ImagePipeline:
         except CallError as exc:
             raw_vectors, error = [], exc.error_code
         report = self._embedder.last_report()
-        calls = [StageCall(self._id, "B+C" if main else self._id, "embed_image" if main else "local_embed", report)]
+        calls = [StageCall(self._id, SHARED_IMAGE_CALL_SYSTEM if main else self._id, "embed_image" if main else "local_embed", report)]
         view = view_of(report)
         vector_key = "image" if main else variant_vector_key("image", self._id)
         systems = ("B", "C") if main else (self._id,)

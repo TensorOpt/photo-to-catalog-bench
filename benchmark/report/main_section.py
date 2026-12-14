@@ -5,21 +5,19 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from benchmark.config import LATENCY_METRICS
+from benchmark.config import LATENCY_METRICS, SYSTEM_IDS
 from benchmark.report.contrasts import sentence
 from benchmark.report.examples import Image, examples_markdown
 from benchmark.report.formatting import (
     NOT_AVAILABLE,
     ReportError,
-    md_escape,
     percent_interval,
     seconds,
     table,
     usd_interval,
 )
-from benchmark.report.settings import FAMILY_NAMES, preregistration_note
+from benchmark.report.settings import FAMILY_NAMES, ci_text, preregistration_note
 
-MAIN_SYSTEMS = ("A", "A+R", "B", "C")
 SYSTEM_TITLES = {
     "A": "Describe the photo, then search the text (A)",
     "A+R": "A plus reranking (A+R)",
@@ -43,13 +41,16 @@ STACK = (
 
 def main_table(summary: Mapping[str, Any]) -> str:
     """The summary table of DESIGN.md §7.1: one column per main system."""
-    systems = [s for s in MAIN_SYSTEMS if s in summary["systems"]]
+    systems = [s for s in SYSTEM_IDS if s in summary["systems"]]
     blocks = [summary["systems"][s] for s in systems]
     rows = [
         ["Found the right product first", *(percent_interval(b["hit@1"]) for b in blocks)],
         ["Found it in the first five", *(percent_interval(b["hit@5"]) for b in blocks)],
         ["Typical response time", *(seconds(b["latency_ms"]["median"]["value"]) for b in blocks)],
-        ["Slowest 5% of responses (approximate)", *(seconds(b["latency_ms"]["p95"]["value"]) for b in blocks)],
+        [
+            "Slowest 5% of responses" + (" (approximate)" if any(b["latency_ms"]["p95"]["approximate"] for b in blocks) else ""),
+            *(seconds(b["latency_ms"]["p95"]["value"]) for b in blocks),
+        ],
         [
             "Cost per 1,000 searches",
             *(usd_interval(b["cost_per_1000_usd"], "total", 2) if b["cost_per_1000_usd"]["total"] is not None else NOT_AVAILABLE for b in blocks),
@@ -92,10 +93,8 @@ def difference_rows(summary: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return chosen
 
 
-def main_section(
-    summary: Mapping[str, Any], images: Mapping[str, Image], related_runs: Sequence[str], run_links: Mapping[str, str]
-) -> str:
-    """The seven items of DESIGN.md §7.1; ``run_links`` maps a run ID to its relative report link."""
+def main_section(summary: Mapping[str, Any], images: Mapping[str, Image]) -> str:
+    """The items of DESIGN.md §7.1; related runs are listed in the appendix only (DESIGN.md §7.2)."""
     flags = summary["flags"]
     confirmatory = flags["confirmatory"]
     n = summary["n_queries"]
@@ -104,14 +103,14 @@ def main_section(
         "",
         (f"A customer sends a photo of a product and the shop must find that product in its catalog. This report compares "
         f"four ways of doing it on {n} test photos ({summary['query_set']} query set, {summary['gallery']} gallery): "
-        f"{', '.join(f'{SYSTEM_TITLES[s]}' for s in MAIN_SYSTEMS if s in summary['systems'])}. "
+        f"{', '.join(SYSTEM_TITLES[s] for s in SYSTEM_IDS if s in summary['systems'])}. "
         "It measures how often each finds the right product, how fast it answers and what it costs."),
         "",
         "## Results",
         "",
         main_table(summary),
         "",
-        ("Figures in brackets are 95% bootstrap confidence intervals; plots are in the technical appendix "
+        (f"Figures in brackets are {ci_text(summary)} bootstrap confidence intervals; plots are in the technical appendix "
         "([accuracy](plots/hit_at_k.png), [latency](plots/latency_ecdf.png), [cost](plots/cost_per_1000.png))."),
         "",
         "## How the systems differ",
@@ -134,10 +133,8 @@ def main_section(
     if note:
         parts += [note, ""]
     rows = difference_rows(summary)
-    parts += [f"- {sentence(r, confirmatory=confirmatory)}" for r in rows] or ["No difference could be computed."]
+    parts += [f"- {sentence(r, confirmatory=confirmatory, ci=ci_text(summary))}" for r in rows] or ["No difference could be computed."]
     parts += ["", "## Side-by-side examples", "", examples_markdown(summary, images), "", "## How each system maps onto a typical stack", "", STACK, ""]
-    if related_runs:
-        parts += ["## Related runs", "", *(f"- [{md_escape(r)}]({run_links[r]})" for r in related_runs), ""]
     parts += [
         "## What this does not show",
         "",

@@ -56,6 +56,7 @@ def _system(hit1: float, *, has_rerank: bool = False, total_ms: float = 2000.0, 
         "retries": 0,
         "latency_exclusions": {"retry": 0, "failure": 0, "refusal": 1, "cache_hit": 0},
         "refused_query_ids": [],
+        "failed_query_ids": [],
     }
 
 
@@ -82,6 +83,7 @@ def _slot(name: str, image: str, relevant: bool) -> dict[str, Any]:
 
 
 ALPHA, COMBINED, MDE_WARN_PP, TOP_TYPES = 0.03, 0.06, 9, 7
+CI_LEVEL, POWER_TARGET = 0.90, 0.85  # not the 0.95 and 0.80 of config.yaml: the report must read them
 QUOTAS = {"b_over_a": 2, "a_over_b": 1, "c_over_a": 5, "a_over_c": 4}
 FAMILIES = {
     "primary": {"correction": "holm", "metrics": ["hit@1"], "contrasts": [["B", "A"], ["C", "A"]]},
@@ -172,7 +174,7 @@ def make_summary(
         },
         "variability": None,
         "settings": {
-            "alpha": ALPHA, "combined_alpha_bound": COMBINED, "families": copy.deepcopy(FAMILIES),
+            "alpha": ALPHA, "combined_alpha_bound": COMBINED, "ci_level": CI_LEVEL, "power_target": POWER_TARGET, "families": copy.deepcopy(FAMILIES),
             "exploratory_contrasts": [["C", "B"], ["A+R", "A"]], "mde_warn_pp": MDE_WARN_PP,
             "report": {"examples": dict(QUOTAS), "top_product_types": TOP_TYPES},
             "families_at_run": families_at_run,

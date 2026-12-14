@@ -45,11 +45,29 @@ _ENV_PLACEHOLDER = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 #: a string under such a key is rejected, so no secret hides in a config value.
 _SECRET_KEY_RE = re.compile(r"(api_key|token|secret|password|credential)", re.IGNORECASE)
 
+#: The four main systems in the order of DESIGN.md §5.2; the one home of the list.
 SYSTEM_IDS = ("A", "A+R", "B", "C")
-VARIANT_IDS = ("a-large", "a+r-fast", "b-dinov2", "b-siglip2")
+#: The systems the side-by-side examples and the per-product-type breakdown show (DESIGN.md §7.1, §7.2, §10.4).
+EXAMPLE_SYSTEMS = ("A", "B", "C")
+#: ``system`` of the one shared image-embedding call of B and C in ``calls_{ts}.jsonl`` (DESIGN.md §10.4).
+SHARED_IMAGE_CALL_SYSTEM = "B+C"
+#: The stages of a system's latency breakdown in the order of DESIGN.md §5.2.
+STAGE_ORDER = ("preprocess", "caption", "embed", "search", "rerank")
+#: The side-by-side example buckets as (bucket ID, right system, wrong system), in processing order (DESIGN.md §7.1).
+EXAMPLE_BUCKETS = (
+    ("b_over_a", "B", "A"),
+    ("a_over_b", "A", "B"),
+    ("c_over_a", "C", "A"),
+    ("a_over_c", "A", "C"),
+)
+A_LARGE = "a-large"
+A_R_FAST = "a+r-fast"
+VARIANT_IDS = (A_LARGE, A_R_FAST, "b-dinov2", "b-siglip2")
 #: The variants that run a local open-weight model (DESIGN.md §4.6); the one home.
 OPEN_WEIGHT_VARIANTS = ("b-dinov2", "b-siglip2")
 #: The metric names of the comparison files (DESIGN.md §6.1, §6.3); the one home, shared by analyze and report.
+#: The 0/1 metrics: one hit-or-miss value per query (DESIGN.md §6.1); the others are ranks or times.
+HIT_METRICS = ("hit@1", "hit@5", "hit@100")
 ACCURACY_METRICS = ("hit@1", "hit@5", "mrr@100")
 METRIC_TOTAL, METRIC_TOTAL_RETRIES, METRIC_SEARCH = "total_ms", "total_ms_incl_retries", "search_ms"
 LATENCY_METRICS = (METRIC_TOTAL, METRIC_TOTAL_RETRIES, METRIC_SEARCH)
@@ -302,10 +320,18 @@ class StatsConfig:
 
 @dataclass(frozen=True)
 class ReportExamples:
+    """The example quotas; one field per bucket ID of ``EXAMPLE_BUCKETS`` (a test checks they agree)."""
+
     b_over_a: int
     a_over_b: int
     c_over_a: int
     a_over_c: int
+
+    def quota(self, bucket: str) -> int:
+        """The quota of bucket ID ``bucket``; ``ValueError`` for an unknown bucket."""
+        if bucket not in {b for b, _, _ in EXAMPLE_BUCKETS}:
+            raise ValueError(f"unknown example bucket {bucket!r}; expected one of {[b for b, _, _ in EXAMPLE_BUCKETS]}")
+        return int(getattr(self, bucket))
 
 
 @dataclass(frozen=True)
@@ -950,12 +976,7 @@ def _parse_stats(b: _Block) -> StatsConfig:
 
 def _parse_report(b: _Block) -> ReportConfig:
     ex = b.block("examples")
-    examples = ReportExamples(
-        b_over_a=ex.take("b_over_a", _int(ge=0)),
-        a_over_b=ex.take("a_over_b", _int(ge=0)),
-        c_over_a=ex.take("c_over_a", _int(ge=0)),
-        a_over_c=ex.take("a_over_c", _int(ge=0)),
-    )
+    examples = ReportExamples(**{bucket: ex.take(bucket, _int(ge=0)) for bucket, _, _ in EXAMPLE_BUCKETS})
     ex.done()
     cfg = ReportConfig(examples=examples, top_product_types=b.take("top_product_types", _int(ge=1)))
     b.done()

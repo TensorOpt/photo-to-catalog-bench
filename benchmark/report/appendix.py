@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from benchmark.config import DISCORDANCE_MATCH_TOL, WARN_DISCORDANCE
+from benchmark.config import DISCORDANCE_MATCH_TOL, EXAMPLE_SYSTEMS, WARN_DISCORDANCE
 from benchmark.report.contrasts import (
-    EFFECT_HEADER,
-    FAMILY_TEST_HEADER,
+    effect_header,
     effect_row,
+    family_test_header,
     family_test_row,
 )
 from benchmark.report.formatting import (
@@ -22,13 +22,20 @@ from benchmark.report.formatting import (
     md_escape,
     ms_interval,
     number,
+    p95_interval,
     percent,
     percent_interval,
     table,
     usd,
     usd_interval,
 )
-from benchmark.report.settings import preregistration_note
+from benchmark.report.settings import (
+    ci_text,
+    ordered_stages,
+    ordered_systems,
+    power_text,
+    preregistration_note,
+)
 
 #: Float tolerance, in percentage points, when comparing a minimum detectable difference with ``settings.mde_warn_pp``
 #: (DESIGN.md §6.7): a value equal to the threshold gives no warning.
@@ -50,6 +57,9 @@ LIMITATIONS = (
     "**Query count is limited** by the number of ABO groups with 3D models. Small accuracy differences may be undetectable.",
     "**Open-weight variant costs are a range** and depend on traffic.",
 )
+
+#: The systems whose tokens and billed units the appendix lists (DESIGN.md §7.2).
+TOKEN_SYSTEMS = ("A", "A+R")
 
 LICENCE = (
     "The data (Amazon Berkeley Objects) is treated as non-commercial, under CC BY-NC 4.0 terms: the bucket's files say "
@@ -73,7 +83,7 @@ def multiplicity_note(settings: Mapping[str, Any]) -> str:
     return (
         f"The two families are controlled independently, each with Holm-Bonferroni at family-wise alpha "
         f"{number(settings['alpha'])}, not gated one after the other, so the chance of at least one false positive across "
-        f"both families together is at most {number(settings['combined_alpha_bound'])}."
+        f"both families together is at most {settings['combined_alpha_bound']:.2f}."
     )
 
 
@@ -85,7 +95,7 @@ def _metrics_table(summary: Mapping[str, Any]) -> str:
             decimal_interval(block["mrr@100"], "mean"),
             percent_interval(block["hit@100"], 1),
         ]
-        for system, block in summary["systems"].items()
+        for system, block in ((s, summary["systems"][s]) for s in ordered_systems(summary["systems"]))
     ]
     return table(["System", "Hit@1", "Hit@5", "MRR@100", "Hit@100"], rows)
 
@@ -103,13 +113,13 @@ def _ceiling(summary: Mapping[str, Any]) -> str:
 
 
 def _contrast_tables(summary: Mapping[str, Any]) -> list[str]:
-    contrasts = summary["contrasts"]
+    contrasts, ci = summary["contrasts"], ci_text(summary)
     parts = []
     for name in ("primary", "secondary", "exploratory"):
         rows = contrasts[name]
         if not rows:
             continue
-        parts += [f"**{name.capitalize()} contrasts**", "", table(EFFECT_HEADER, [effect_row(r) for r in rows]), ""]
+        parts += [f"**{name.capitalize()} contrasts**", "", table(effect_header(ci), [effect_row(r, ci) for r in rows]), ""]
     if not parts:
         parts = ["No contrast was computed."]
     if any(r["metric"] == "search_ms" for name in contrasts for r in contrasts[name]):
@@ -121,10 +131,10 @@ def _tests(summary: Mapping[str, Any]) -> list[str]:
     """The 8 pre-registered tests, on a confirmatory run only; every other row shows effects and CIs, never p-values."""
     if not summary["flags"]["confirmatory"]:
         return ["This run is not confirmatory, so it has no pre-registered tests and no p-value is shown.", ""]
-    contrasts = summary["contrasts"]
-    rows = [family_test_row(name, r) for name in ("primary", "secondary") for r in contrasts[name]]
+    contrasts, ci = summary["contrasts"], ci_text(summary)
+    rows = [family_test_row(name, r, ci) for name in ("primary", "secondary") for r in contrasts[name]]
     return [
-        table(FAMILY_TEST_HEADER, rows),
+        table(family_test_header(ci), rows),
         "",
         "Exploratory rows (B vs C, A+R, variants, product types) show effects and CIs only.",
         "",
@@ -136,19 +146,21 @@ def _tests(summary: Mapping[str, Any]) -> list[str]:
 
 
 def _latency(summary: Mapping[str, Any]) -> list[str]:
-    rows, reuse = [], []
-    for system, block in summary["systems"].items():
+    rows, reuse, ci = [], [], ci_text(summary)
+    for system in ordered_systems(summary["systems"]):
+        block = summary["systems"][system]
         lat = block["latency_ms"]
-        rows.append([system, "total", str(lat["n_latency_eligible"]), ms_interval(lat["median"]), ms_interval(lat["p95"]) + " (approximate)"])
-        for stage, values in lat["stages"].items():
-            rows.append([system, stage, "", ms_interval(values["median"]), ms_interval(values["p95"]) + " (approximate)"])
+        rows.append([system, "total", str(lat["n_latency_eligible"]), ms_interval(lat["median"]), p95_interval(lat["p95"])])
+        for stage in ordered_stages(lat["stages"]):
+            values = lat["stages"][stage]
+            rows.append([system, stage, "", ms_interval(values["median"]), p95_interval(values["p95"])])
         share = block["connection_reuse"]["share_fresh"]
         reuse.append([system, percent(share, 1), str(block["connection_reuse"]["stale_reconnects"])])
     return [
-        table(["System", "Stage", "Latency-eligible queries", "Median (95% CI)", "p95 (95% CI)"], rows),
+        table(["System", "Stage", "Latency-eligible queries", f"Median ({ci} CI)", f"p95 ({ci} CI)"], rows),
         "",
-        ("The p95 intervals are approximate: percentile bootstrap intervals for a tail quantile are unstable on skewed "
-        "API latencies, so no conclusion rests on a p95 interval alone."),
+        ("An interval marked approximate is a percentile bootstrap interval for a tail quantile, which is unstable on "
+        "skewed API latencies, so no conclusion rests on a p95 interval alone."),
         "",
         "![Latency ECDF](plots/latency_ecdf.png) ([SVG](plots/latency_ecdf.svg))",
         "",
@@ -176,7 +188,7 @@ def _token_table(summary: Mapping[str, Any]) -> list[str]:
     """Mean tokens and billed units per completed query of A and A+R (DESIGN.md §7.2, §10.4)."""
     rows = [
         [system, column, decimal(mean, 1)]
-        for system in ("A", "A+R")
+        for system in TOKEN_SYSTEMS
         if system in summary["systems"]
         for column, mean in summary["systems"][system]["token_means"].items()
     ]
@@ -198,8 +210,8 @@ def _costs(summary: Mapping[str, Any]) -> list[str]:
         ),
         "",
         table(
-            ["System", "Cost per 1,000 queries (95% CI)", "Breakdown", "Completed queries"],
-            [[s, *_cost_cell(b)] for s, b in summary["systems"].items()],
+            ["System", f"Cost per 1,000 queries ({ci_text(summary)} CI)", "Breakdown", "Completed queries"],
+            [[s, *_cost_cell(summary["systems"][s])] for s in ordered_systems(summary["systems"])],
         ),
         "",
         "![Cost per 1,000](plots/cost_per_1000.png) ([SVG](plots/cost_per_1000.svg))",
@@ -211,7 +223,7 @@ def _costs(summary: Mapping[str, Any]) -> list[str]:
             "**Cost differences** (mean paired difference of per-query cost per 1,000; no test)",
             "",
             table(
-                ["Contrast", "First system", "Second system", "Difference (95% CI)", "Queries"],
+                ["Contrast", "First system", "Second system", f"Difference ({ci_text(summary)} CI)", "Queries"],
                 [
                     [
                         f"{c['system_a']} vs {c['system_b']}",
@@ -238,7 +250,7 @@ def _costs(summary: Mapping[str, Any]) -> list[str]:
         rows.append(
             [
                 name,
-                str(paid["tokens"]),
+                NOT_AVAILABLE if paid["tokens"] is None else str(paid["tokens"]),  # an open-weight index bills GPU seconds
                 str(paid["n_calls"]),
                 usd(paid["cost_usd"]),
                 decimal(scratch["tokens"], 0),
@@ -257,12 +269,40 @@ def _costs(summary: Mapping[str, Any]) -> list[str]:
         else "No index cost was recorded.",
         "",
     ]
+    cached = [name for name, entry in summary["indexing_cost"].items() if entry["has_cache_hits"]]
+    if cached:
+        parts += [
+            (f"The build of {', '.join(f'`{md_escape(name)}`' for name in cached)} had cache hits: its paid cost is lower than "
+            "the from-scratch cost, which is what the build would cost without any cache hit."),
+            "",
+        ]
     return parts
 
 
-def _errors(summary: Mapping[str, Any]) -> list[str]:
+def _id_cell(query_ids: Sequence[str]) -> str:
+    return ", ".join(f"`{md_escape(q)}`" for q in query_ids) if query_ids else "none"
+
+
+def _excluded_ids(summary: Mapping[str, Any]) -> list[str]:
+    """The query IDs left out of a system's results, each with its reason (DESIGN.md §6.6, §7.2)."""
     rows = []
-    for system, block in summary["systems"].items():
+    for system in ordered_systems(summary["systems"]):
+        block = summary["systems"][system]
+        rows.append([system, "transport failure (scored as a miss; left out of the examples)", _id_cell(block["failed_query_ids"])])
+        rows.append([system, "caption refused (scored as a miss; stays in the examples)", _id_cell(block["refused_query_ids"])])
+    return [
+        "**Excluded and refused queries** (the IDs behind the counts above)",
+        "",
+        table(["System", "Reason", "Query IDs"], rows),
+        "",
+    ]
+
+
+def _errors(summary: Mapping[str, Any]) -> list[str]:
+    ci = ci_text(summary)
+    rows = []
+    for system in ordered_systems(summary["systems"]):
+        block = summary["systems"][system]
         excl = block["latency_exclusions"]
         rows.append(
             [system, str(block["failures"]), str(block["refusals"]), str(block["retries"])]
@@ -274,29 +314,31 @@ def _errors(summary: Mapping[str, Any]) -> list[str]:
             rows,
         ),
         "",
+        *_excluded_ids(summary),
     ]
     sens = summary["sensitivity"]
     acc = sens["accuracy_excluding_failures"]
+    retry_systems = sens["latency_including_retries"]["systems"]
     parts += [
         (f"**Sensitivity: accuracy without the queries that had a transport failure** ({acc['n_queries']} queries kept; "
         "refusals stay in). Effects and CIs only."),
         "",
-        table(EFFECT_HEADER, [effect_row(r) for r in acc["contrasts"]]) if acc["contrasts"] else "No contrast.",
+        table(effect_header(ci), [effect_row(r, ci) for r in acc["contrasts"]]) if acc["contrasts"] else "No contrast.",
         "",
         "**Sensitivity: latency with retried queries included.** Effects and CIs only.",
         "",
         table(
-            ["System", "Queries", "Median (95% CI)", "p95 (95% CI)"],
+            ["System", "Queries", f"Median ({ci} CI)", f"p95 ({ci} CI)"],
             [
-                [s, str(v["n"]), ms_interval(v["median"]), ms_interval(v["p95"]) + " (approximate)"]
-                for s, v in sens["latency_including_retries"]["systems"].items()
+                [s, str(retry_systems[s]["n"]), ms_interval(retry_systems[s]["median"]), p95_interval(retry_systems[s]["p95"])]
+                for s in ordered_systems(retry_systems)
             ],
         ),
         "",
     ]
     contrasts = sens["latency_including_retries"]["contrasts"]
     if contrasts:
-        parts += [table(EFFECT_HEADER, [effect_row(r) for r in contrasts]), ""]
+        parts += [table(effect_header(ci), [effect_row(r, ci) for r in contrasts]), ""]
     return parts
 
 
@@ -304,7 +346,7 @@ def _power(summary: Mapping[str, Any]) -> list[str]:
     power = summary["power"]
     mde = power["mde_by_discordance"]
     parts = [
-        (f"{power['n_groups']} usable query groups, alpha {power['alpha']}, 80% power. Minimum detectable Hit@1 "
+        (f"{power['n_groups']} usable query groups, alpha {power['alpha']}, {power_text(summary)} power. Minimum detectable Hit@1 "
         "difference by assumed discordance rate:"),
         "",
         table(
@@ -343,8 +385,8 @@ def _product_types(summary: Mapping[str, Any]) -> list[str]:
         "queries; exploratory, CIs only."),
         "",
         table(
-            ["Product type", "Queries", "A", "B", "C"],
-            [[md_escape(r["product_type"]), str(r["n"]), *(percent_interval(r["hit@1"][s], 1) for s in ("A", "B", "C"))] for r in rows],
+            ["Product type", "Queries", *EXAMPLE_SYSTEMS],
+            [[md_escape(r["product_type"]), str(r["n"]), *(percent_interval(r["hit@1"][s], 1) for s in EXAMPLE_SYSTEMS)] for r in rows],
         ),
         "",
     ]
@@ -359,7 +401,7 @@ def _variability(summary: Mapping[str, Any]) -> list[str]:
         (f"Variability run {md_escape(str(block['variability_run_id']))}: {block['n_queries']} queries, {block['repeats']} repeats; "
         f"its own spend {usd(block['actual_spend_usd'])}."),
         "",
-        table(["Measure", "Share (95% CI)"], [[label, decimal_interval(block[key], "value")] for key, label in names]),
+        table(["Measure", f"Share ({ci_text(summary)} CI)"], [[label, decimal_interval(block[key], "value")] for key, label in names]),
         "",
     ]
 
@@ -373,16 +415,35 @@ def _manifest(summary: Mapping[str, Any]) -> list[str]:
     return lines + [""]
 
 
-def appendix(summary: Mapping[str, Any]) -> str:
-    """The appendix of DESIGN.md §7.2 followed by the limitations of §8."""
+def _variants(summary: Mapping[str, Any], related_runs: Sequence[str], run_links: Mapping[str, str]) -> list[str]:
+    """Variants of this run, then the related runs of ``report --related-run`` (links only, DESIGN.md §7.2)."""
     variants = summary["manifest"]["variants"]
+    parts = [
+        f"Variants run: {', '.join(variants)}. They appear in the tables above under their IDs; all their contrasts are exploratory."
+        if variants
+        else "No variant was run.",
+        "",
+    ]
+    if related_runs:
+        parts += [
+            ("Runs on a `small` gallery, the spin query set or the `original` resolution are separate runs with their own "
+            "analysis and report:"),
+            "",
+            *(f"- [{md_escape(r)}]({run_links[r]})" for r in related_runs),
+            "",
+        ]
+    return parts
+
+
+def appendix(summary: Mapping[str, Any], related_runs: Sequence[str], run_links: Mapping[str, str]) -> str:
+    """The appendix of DESIGN.md §7.2 followed by the limitations of §8; ``run_links`` maps a run ID to its relative report link."""
     sections: list[tuple[str, list[str]]] = [
         ("Metrics per system", [_metrics_table(summary), "", _ceiling(summary), ""]),
         ("Paired differences", _contrast_tables(summary)),
         ("Pre-registered tests", _tests(summary)),
         ("Latency", _latency(summary)),
         ("Cost", _costs(summary)),
-        ("Variants", [f"Variants run: {', '.join(variants)}. They appear in the tables above under their IDs; all their contrasts are exploratory." if variants else "No variant was run.", ""]),
+        ("Results for variants", _variants(summary, related_runs, run_links)),
         ("Errors, retries and refusals", _errors(summary)),
         ("Sample size", _power(summary)),
         ("Hit@1 by product type", _product_types(summary)),

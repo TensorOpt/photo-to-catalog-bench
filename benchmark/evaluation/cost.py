@@ -12,13 +12,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from benchmark.chains import has_error, is_refused
 from benchmark.common.usage import (
+    GPU_SECONDS_FIELD,
     IMAGE_TOKEN_FIELD,
     SECONDS_PER_HOUR,
     TEXT_TOKEN_FIELD,
     vlm_tokens,
 )
 from benchmark.config import (
+    A_LARGE,
+    A_R_FAST,
     OPEN_WEIGHT_VARIANTS,
     RERANK_BILLED_FIELD,
     ConfigError,
@@ -27,35 +31,21 @@ from benchmark.config import (
     rerank_unit_price,
     token_price,
 )
-from benchmark.evaluation.chains import has_error, is_refused
-from benchmark.io_csv import variant_prefix
+from benchmark.pricing import PricedModels, components, gpu_seconds_column
 
 QUERIES_PER_1000 = 1000.0
 
 
 @dataclass(frozen=True)
-class RunModels:
+class RunModels(PricedModels):
     """The models a run used and the facts needed to price them, from ``run_config_{ts}.json`` (never ``config.yaml``).
 
     ``vlm_providers`` maps a VLM model ID to its provider (for the raw usage fields of ``calls_{ts}.jsonl``).
     """
 
-    embed_id: str
-    rerank_id: str
-    vlm_id: str
-    large_vlm_id: str | None
-    fast_rerank_id: str | None
-    billing_unit: str
+    billing_unit: str  # a run's ``rerank_billing_unit`` is never null
     vlm_providers: Mapping[str, str]
     variants: tuple[str, ...]
-
-    @property
-    def rerank_ids(self) -> tuple[str, ...]:
-        return (self.rerank_id,) if self.fast_rerank_id is None else (self.rerank_id, self.fast_rerank_id)
-
-    @property
-    def vlm_ids(self) -> tuple[str, ...]:
-        return (self.vlm_id,) if self.large_vlm_id is None else (self.vlm_id, self.large_vlm_id)
 
 
 def run_models(run_config: Mapping[str, Any]) -> RunModels:
@@ -66,8 +56,8 @@ def run_models(run_config: Mapping[str, Any]) -> RunModels:
         vlm = snapshot["models"]["vlm"]
         providers = {vlm["model_id"]: vlm["provider"]}
         large_id: str | None = None
-        if "a-large" in variants:
-            large = snapshot["variants"]["a-large"]["vlm"]
+        if A_LARGE in variants:
+            large = snapshot["variants"][A_LARGE]["vlm"]
             large_id = large["model_id"]
             providers[large["model_id"]] = large["provider"]
         return RunModels(
@@ -75,7 +65,7 @@ def run_models(run_config: Mapping[str, Any]) -> RunModels:
             rerank_id=snapshot["models"]["rerank"]["model_id"],
             vlm_id=vlm["model_id"],
             large_vlm_id=large_id,
-            fast_rerank_id=snapshot["variants"]["a+r-fast"]["rerank_model_id"] if "a+r-fast" in variants else None,
+            fast_rerank_id=snapshot["variants"][A_R_FAST]["rerank_model_id"] if A_R_FAST in variants else None,
             billing_unit=run_config["rerank_billing_unit"],
             vlm_providers=providers,
             variants=variants,
@@ -102,46 +92,6 @@ def check_prices(models: RunModels, prices: Prices) -> None:
 
 
 # --- per-query cost (steady state) -----------------------------------------------------------------------------
-
-
-def components(system: str, models: RunModels, prices: Prices) -> list[tuple[str, str, float]]:
-    """``(component, per-query column, price of one unit)`` of a token-priced system."""
-    embed_text = token_price(prices, models.embed_id, "input")
-
-    def caption_parts(prefix: str, vlm_id: str) -> list[tuple[str, str, float]]:
-        return [
-            ("vlm_input", f"{prefix}vlm_input_tokens", token_price(prices, vlm_id, "input")),
-            ("vlm_output", f"{prefix}vlm_output_tokens", token_price(prices, vlm_id, "output")),
-            ("embed", f"{prefix}embed_tokens", embed_text),
-        ]
-
-    match system:
-        case "A":
-            return caption_parts("a_", models.vlm_id)
-        case "A+R":
-            return [
-                *caption_parts("a_", models.vlm_id),
-                ("rerank", "r_billed", rerank_unit_price(models.billing_unit, prices, models.rerank_id)),
-            ]
-        case "B" | "C":
-            return [("embed", "q_embed_tokens", token_price(prices, models.embed_id, "image_input"))]
-        case "a-large":
-            if models.large_vlm_id is None:
-                raise ValueError("a-large is not active in this run")
-            return caption_parts(variant_prefix("a-large"), models.large_vlm_id)
-        case "a+r-fast":
-            if models.fast_rerank_id is None:
-                raise ValueError("a+r-fast is not active in this run")
-            return [
-                *caption_parts("a_", models.vlm_id),
-                (
-                    "rerank",
-                    f"{variant_prefix('a+r-fast')}billed",
-                    rerank_unit_price(models.billing_unit, prices, models.fast_rerank_id),
-                ),
-            ]
-        case _:
-            raise ValueError(f"system {system!r} is not priced per token: expected one of A, A+R, B, C, a-large, a+r-fast")
 
 
 def query_costs(
@@ -192,7 +142,7 @@ def token_means(
 
 def gpu_seconds(rows: Sequence[Mapping[str, Any]], variant: str) -> dict[str, float]:
     """GPU seconds per query of an open-weight variant, for queries without an error and with the cell filled."""
-    column = f"{variant_prefix(variant)}gpu_seconds"
+    column = gpu_seconds_column(variant)
     return {
         row["query_id"]: row[column]
         for row in rows
@@ -282,7 +232,7 @@ def actual_spend(calls: Sequence[Mapping[str, Any]], models: RunModels, prices: 
     for call in calls:
         by_phase[call["phase"]] = by_phase.get(call["phase"], 0.0) + call_cost(call, models, prices)
         if call["call"] == "local_embed" and not call["local_cache_hit"]:
-            gpu_total += _number(call["usage"], "gpu_seconds", call)
+            gpu_total += _number(call["usage"], GPU_SECONDS_FIELD, call)
     return Spend(sum(by_phase.values(), 0.0), dict(sorted(by_phase.items())), gpu_total)
 
 
@@ -298,7 +248,7 @@ def index_cost(meta: Mapping[str, Any], models: RunModels, prices: Prices, *, va
 
     def priced(usage: Mapping[str, Any]) -> float:
         if variant is not None:
-            seconds = usage["gpu_seconds"]
+            seconds = usage[GPU_SECONDS_FIELD]
             return float(seconds) / SECONDS_PER_HOUR * _gpu_price_per_hour(prices)
         field = "input" if meta["index"] == "text" else "image_input"
         return float(usage["tokens"]) * token_price(prices, models.embed_id, field)
@@ -307,13 +257,13 @@ def index_cost(meta: Mapping[str, Any], models: RunModels, prices: Prices, *, va
     return {
         "paid": {
             "tokens": paid["tokens"],
-            "gpu_seconds": paid["gpu_seconds"],
+            GPU_SECONDS_FIELD: paid[GPU_SECONDS_FIELD],
             "n_calls": paid["n_calls"],
             "cost_usd": priced(paid),
         },
         "from_scratch": {
             "tokens": scratch["tokens"],
-            "gpu_seconds": scratch["gpu_seconds"],
+            GPU_SECONDS_FIELD: scratch[GPU_SECONDS_FIELD],
             "n_items_by_batch_share": scratch["n_items_by_batch_share"],
             "cost_usd": priced(scratch),
         },

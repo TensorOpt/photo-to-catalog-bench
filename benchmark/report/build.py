@@ -85,8 +85,8 @@ def render_markdown(
     links = {r: run_link(r) for r in related_runs}
     parts = [
         *_title_block(summary),
-        main_section(summary, images, related_runs, links),
-        appendix(summary),
+        main_section(summary, images),
+        appendix(summary, related_runs, links),
     ]
     return "\n".join(parts).rstrip("\n") + "\n"
 

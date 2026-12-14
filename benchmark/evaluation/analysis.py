@@ -4,7 +4,7 @@ Everything here is a pure function of in-memory inputs; reading the run, the pre
 prices, and writing the files, is :mod:`benchmark.analyze`. Nothing calls a model.
 
 The one home of the analysis rules: one metrics row per (system, measured query) with failures as misses; latency
-eligibility per system chain (:mod:`benchmark.evaluation.chains`); contrasts, the two Holm families (confirmatory runs
+eligibility per system chain (:mod:`benchmark.chains`); contrasts, the two Holm families (confirmatory runs
 only) and the sensitivity rows; cost per 1,000 queries and actual spend (:mod:`benchmark.evaluation.cost`); power for
 the run's own query count; example selection (:mod:`benchmark.evaluation.examples`); caption variability.
 """
@@ -17,23 +17,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from benchmark.common.models import Product
-from benchmark.config import (
-    ACCURACY_METRICS,
-    METRIC_SEARCH,
-    METRIC_TOTAL,
-    METRIC_TOTAL_RETRIES,
-    OPEN_WEIGHT_VARIANTS,
-    SYSTEM_IDS,
-    VARIANT_IDS,
-    ConfigError,
-    Families,
-    Prices,
-    ReportExamples,
-    StatsConfig,
-)
-from benchmark.evaluation import cost as costs
-from benchmark.evaluation.chains import (
+from benchmark.chains import (
     EXCLUSION_REASONS,
     VARIANT_BASE,
     chain_of,
@@ -43,6 +27,25 @@ from benchmark.evaluation.chains import (
     is_refused,
     retry_ok,
 )
+from benchmark.common.models import Product
+from benchmark.config import (
+    ACCURACY_METRICS,
+    EXAMPLE_SYSTEMS,
+    HIT_METRICS,
+    METRIC_SEARCH,
+    METRIC_TOTAL,
+    METRIC_TOTAL_RETRIES,
+    OPEN_WEIGHT_VARIANTS,
+    SHARED_IMAGE_CALL_SYSTEM,
+    SYSTEM_IDS,
+    VARIANT_IDS,
+    ConfigError,
+    Families,
+    Prices,
+    ReportExamples,
+    StatsConfig,
+)
+from benchmark.evaluation import cost as costs
 from benchmark.evaluation.examples import ExampleError, select_examples
 from benchmark.evaluation.metrics import metrics_row
 from benchmark.evaluation.stats import (
@@ -66,14 +69,12 @@ from benchmark.io_csv import (
 
 DESCRIPTIVE_METRICS = (*ACCURACY_METRICS, "hit@100")
 COST_METRIC = "cost_per_1000_usd"
-#: The systems whose failure rate decides the failure limit (DESIGN.md §5.6).
-MAIN_SYSTEMS = SYSTEM_IDS
 #: Calls of a system's own chain, by the ``system`` field of ``calls_{ts}.jsonl`` (DESIGN.md §10.4).
 CHAIN_CALL_SYSTEMS: Mapping[str, tuple[str, ...]] = {
     "A": ("A",),
     "A+R": ("A", "A+R"),
-    "B": ("B+C",),
-    "C": ("B+C",),
+    "B": (SHARED_IMAGE_CALL_SYSTEM,),
+    "C": (SHARED_IMAGE_CALL_SYSTEM,),
     "a-large": ("a-large",),
     "a+r-fast": ("A", "a+r-fast"),
 }
@@ -217,7 +218,7 @@ def build_metrics(
 def failure_rates(rows: Sequence[Row]) -> dict[str, float]:
     """Share of queries that failed or were refused, per main system (DESIGN.md §5.6)."""
     n = len(rows)
-    return {s: sum(1 for r in rows if is_miss_without_result(r, s)) / n for s in MAIN_SYSTEMS}
+    return {s: sum(1 for r in rows if is_miss_without_result(r, s)) / n for s in SYSTEM_IDS}
 
 
 # --- contrasts ---------------------------------------------------------------------------------------------
@@ -302,7 +303,7 @@ def _accuracy_entry(
     entry = _clean(comparison_row(result))
     entry["statistic"] = _finite(result.statistic)
     n_10 = n_01 = None
-    if result.metric.startswith("hit@") and result.n_common > 0:
+    if result.metric in HIT_METRICS and result.n_common > 0:
         n_10, n_01 = _discordant(metrics, (result.system_a, result.system_b), result.metric, qids)
     entry["n_10"], entry["n_01"] = n_10, n_01
     return entry
@@ -457,6 +458,7 @@ def _system_block(
     reasons = [exclusion_reason(r, system) for r in rows]
     block["latency_exclusions"] = {reason: sum(1 for x in reasons if x == reason) for reason in EXCLUSION_REASONS}
     block["refused_query_ids"] = sorted(r["query_id"] for r in rows if is_refused(r, system))
+    block["failed_query_ids"] = sorted(r["query_id"] for r in rows if has_error(r, system))
     block["token_means"] = costs.token_means(rows, system, models, prices)
     return block, per_query_total
 
@@ -525,7 +527,7 @@ def _product_type_breakdown(
             "n": len(by_type[product_type]),
             "hit@1": {
                 system: _mean_block(comparator, [metrics[system][q]["hit@1"] for q in by_type[product_type]])
-                for system in ("A", "B", "C")
+                for system in EXAMPLE_SYSTEMS
             },
         }
         for product_type in ranked
@@ -575,7 +577,7 @@ def analyze_run(
 
     rates = failure_rates(rows)
     if not is_smoke and not flags.allow_high_failure_rate:
-        over = [s for s in MAIN_SYSTEMS if rates[s] > settings.max_failure_rate]
+        over = [s for s in SYSTEM_IDS if rates[s] > settings.max_failure_rate]
         if over:
             raise HighFailureRateError(
                 f"{', '.join(over)} failed or were refused for more than {settings.max_failure_rate:.1%} of the queries "
@@ -699,7 +701,7 @@ def analyze_run(
         "observed_discordance": observed,
     }
 
-    hit1 = {s: {q: v["hit@1"] for q, v in metrics[s].items()} for s in ("A", "B", "C")}
+    hit1 = {s: {q: v["hit@1"] for q, v in metrics[s].items()} for s in EXAMPLE_SYSTEMS}
     try:
         bucket_sizes, examples = select_examples(
             rows,
@@ -784,6 +786,8 @@ def analyze_run(
         "settings": {
             "alpha": settings.stats.alpha,
             "combined_alpha_bound": settings.stats.alpha * len(families_now),
+            "ci_level": settings.stats.ci_level,
+            "power_target": settings.stats.power.power,
             "families": families_now,
             "exploratory_contrasts": _plain(settings.stats.exploratory_contrasts),
             "mde_warn_pp": settings.stats.power.mde_warn_pp,

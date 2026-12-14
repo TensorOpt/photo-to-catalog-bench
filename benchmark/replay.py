@@ -7,6 +7,9 @@ measured again: the new run directory carries the source run's timings, usage, f
   (``query_vectors_{ts}.npz``) and the recorded rerank scores (``result_{ts}.csv``), never from the cache, which a
   later live run may have overwritten. The indexes are the directories the source run recorded, loaded through the
   checked loader without recomputing ``<cfg8>`` (:func:`~benchmark.index.load_recorded_index`).
+- **Config** must equal the source run's snapshot in ``models``, ``defaults``, ``dataset``, ``variants`` and ``seed`` and
+  in the prompt hash; a difference is a ``ConfigError`` naming the sections, raised before any work. Only ``search``
+  may differ (DESIGN.md §5.9), so the replay prices, seeds and classifies exactly as its source.
 - **Search** is recomputed for A, B, C, ``a-large`` and the open-weight variants from the recorded vectors, as in the live
   pass (:func:`~benchmark.runner.make_searchers`, :func:`~benchmark.runner.make_variant_searchers`), with ``b_k_final``,
   ``b_n_images_kept`` and the variants' ``_k_final`` and ``_n_images_kept`` recomputed. No model is loaded and the GPU is
@@ -53,11 +56,12 @@ from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import CallError, ScoredDoc
 from benchmark.common.ranking import ranking_sort_key
 from benchmark.config import (
+    A_LARGE,
+    A_R_FAST,
     OPEN_WEIGHT_VARIANTS,
     SYSTEM_IDS,
     Config,
     ConfigError,
-    output_dimension_of,
     owning_variants,
 )
 from benchmark.datasets.layout import prepared_path
@@ -90,8 +94,6 @@ from benchmark.io_csv import (
     write_run_config,
 )
 from benchmark.pipelines import (
-    A_LARGE,
-    A_R_FAST,
     CAPTION_PIPELINE,
     PRO_PREFIX,
     PRO_SYSTEM,
@@ -119,6 +121,7 @@ from benchmark.runner import (
     make_variant_searchers,
     materialize,
     progress_line,
+    prompt_sha256_of,
     rerank_billing_unit,
     rerank_model_id,
     run_config_json,
@@ -147,6 +150,10 @@ MISSING_KEYS_SHOWN = 50
 
 #: The record-field prefix of the Fast rerank stage (DESIGN.md §5.2); it exists only when the source run had ``a+r-fast``.
 _FAST_PREFIX = variant_prefix(A_R_FAST)
+
+#: The config sections a replay must share with its source (DESIGN.md §5.9); the prompt hash is the eighth check.
+REFUSED_DRIFT_SECTIONS = ("dataset", "defaults", "models", "seed", "variants")
+PROMPT_DRIFT_NAME = "prompt"
 
 
 class ReplayInputError(RuntimeError):
@@ -267,24 +274,22 @@ def _read_vectors(path: Path, variants: Sequence[str]) -> tuple[dict[str, np.nda
 
 
 def _check_config(config: Config, source: Source) -> None:
-    """The settings the new run's numbers share with the source run's; a difference elsewhere only warns.
+    """Refuse a config that differs from the source run's in anything that decided what ran (DESIGN.md §5.9).
 
-    A replay is meant to run after a code change, so the config normally equals the source's. The rerank billing unit
-    and the embedding dimension cannot differ: recorded usage and vectors would be read in the wrong unit or shape.
+    A replay recomputes rankings from recorded inputs, so its ``run_config_{ts}.json`` must price, seed and classify
+    exactly as its source: the ``models``, ``defaults``, ``dataset``, ``variants`` and ``seed`` sections and the
+    prompt hash must be equal. Only ``search`` (and the sections ``analyze`` reads from the current config anyway)
+    may differ. A ``ConfigError`` names every refused section.
     """
     stored = source.stored
-    if stored["rerank_billing_unit"] != config.models.rerank.billing_unit:
+    refused = [section for section in differing_sections(config, stored["config"]) if section in REFUSED_DRIFT_SECTIONS]
+    if prompt_sha256_of(config) != stored["prompt"]["sha256"]:
+        refused.append(PROMPT_DRIFT_NAME)
+    if refused:
         raise ConfigError(
-            f"models.rerank.billing_unit is {config.models.rerank.billing_unit!r}, run {source.run_id} recorded "
-            f"{stored['rerank_billing_unit']!r}: its rerank usage cannot be read in another unit"
+            f"the config differs from the one run {source.run_id} used in: {', '.join(refused)}; a replay may change "
+            f"only the search section ({', '.join(REFUSED_DRIFT_SECTIONS)} and the prompt must stay the same)"
         )
-    if stored["embedding_dimension"] != output_dimension_of(config.models.embed):
-        raise ConfigError(
-            f"models.embed.output_dimension is {output_dimension_of(config.models.embed)}, run {source.run_id} recorded "
-            f"{stored['embedding_dimension']}"
-        )
-    if differing := differing_sections(config, stored["config"]):
-        logger.warning("the config differs from the one run %s used in: %s", source.run_id, ", ".join(differing))
 
 
 def _variant_of(source: Source, index: LoadedIndex) -> str:
