@@ -29,9 +29,14 @@ SYSTEM_TITLES = {
 EXTRA_INDEX = {"A": "No", "A+R": "No", "B": "Yes (catalog images)", "C": "No (reuses A's)"}
 
 STACK = (
-    "- **A:** an LLM integration for the caption, plus a text-embedding inference endpoint and a vector field.\n"
-    "- **C:** the same text index as A; the query photo goes to a multimodal embedding endpoint (in the search engine if "
-    "its version supports image input, otherwise called from the application) and is searched against the existing vectors.\n"
+    "The search engine (Elasticsearch 9.5.x or 8.19.x behind Liferay) only stores vectors and runs the nearest-neighbour "
+    "search; the application calls every model (VLM, embedding, rerank) itself.\n"
+    "\n"
+    "- **A:** the application captions the photo with the VLM and embeds the caption; one vector field holds the product "
+    "documents' text embeddings.\n"
+    "- **A+R:** as A, plus the application reranks A's top 100 with the reranker.\n"
+    "- **C:** the same text vector field as A; the application embeds the query photo with the multimodal model and "
+    "searches the existing text vectors.\n"
     "- **B:** as C, plus a second vector field holding the embedded catalog images."
 )
 

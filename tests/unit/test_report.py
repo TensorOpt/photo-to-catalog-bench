@@ -477,3 +477,19 @@ def test_one_query_is_not_pluralised() -> None:
     row = make_summary(write_images_stub())["contrasts"]["primary"][0]
     row.update(n_common=1, n_10=1)
     assert "over 1 query." in sentence(row, confirmatory=True) and "In 1 query only B was right" in sentence(row, confirmatory=True)
+
+
+def test_the_stack_mapping_follows_the_owners_answer(tmp_path: Path) -> None:
+    _, text = _build(tmp_path)
+    section = text.split("## How each system maps onto a typical stack")[1].split("## What this does not show")[0]
+    assert "only stores vectors and runs the nearest-neighbour search" in section
+    assert "Elasticsearch 9.5.x or 8.19.x behind Liferay" in section
+    assert "the application calls every model (VLM, embedding, rerank) itself" in section
+    for bullet in (
+        "- **A:** the application captions the photo with the VLM and embeds the caption;",
+        "- **A+R:** as A, plus the application reranks A's top 100 with the reranker.",
+        "- **C:** the same text vector field as A; the application embeds the query photo with the multimodal model",
+        "- **B:** as C, plus a second vector field holding the embedded catalog images.",
+    ):
+        assert bullet in section
+    assert "inference endpoint" not in text and "supports image input" not in text
