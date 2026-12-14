@@ -106,6 +106,7 @@ def make_summary(
         "B": _system(0.45, total_ms=900.0, cost=1.0),
         "C": _system(0.3, total_ms=800.0, cost=0.9),
         "a-large": _system(0.42, cost=9.0),
+        "a+r-fast": _system(0.48, has_rerank=True, total_ms=2200.0, cost=3.2),  # sorts before a-large in a sorted JSON
     }
     primary_family = "primary" if confirmatory else None
     secondary_family = "secondary" if confirmatory else None

@@ -605,10 +605,18 @@ def test_settings_record_what_the_report_may_not_hard_code(tmp_path: Path) -> No
     assert settings["families"]["primary"] == {"correction": "holm", "metrics": ["hit@1"], "contrasts": [["B", "A"], ["C", "A"]]}
     assert settings["exploratory_contrasts"][0] == ["C", "B"]
     assert math.isclose(settings["mde_warn_pp"], 8.0, abs_tol=1e-9)
-    assert math.isclose(settings["ci_level"], config.stats.ci_level, abs_tol=1e-12)
-    assert math.isclose(settings["power_target"], config.stats.power.power, abs_tol=1e-12)
     assert settings["report"] == {"examples": {"b_over_a": 3, "a_over_b": 1, "c_over_a": 3, "a_over_c": 1}, "top_product_types": 10}
     assert out.summary["flags"]["preregistration_changed"] is False
+
+
+def test_the_ci_level_and_the_power_target_of_the_config_reach_the_settings(tmp_path: Path) -> None:
+    """A config at 0.90 and 0.85 (not the 0.95 and 0.80 of ``config.yaml``): the values are read, not hard-coded."""
+    settings, prices, _ = settings_and_prices(tmp_path)
+    stats = dataclasses.replace(settings.stats, ci_level=0.90, power=dataclasses.replace(settings.stats.power, power=0.85))
+    run = build_run(N)
+    out = analyze_run(run, prepared(N, None), {}, prices, dataclasses.replace(settings, stats=stats), Flags(False, False), variability=None)
+    assert math.isclose(out.summary["settings"]["ci_level"], 0.90, abs_tol=1e-12)
+    assert math.isclose(out.summary["settings"]["power_target"], 0.85, abs_tol=1e-12)
 
 
 def test_changed_families_set_the_flag_and_keep_the_families_of_the_run(tmp_path: Path) -> None:

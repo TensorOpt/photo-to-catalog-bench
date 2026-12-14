@@ -10,7 +10,7 @@ import pytest
 
 from benchmark.report.build import build_report
 from benchmark.report.formatting import signed
-from tests.unit.report_world import make_summary, write_images, write_summary
+from tests.unit.report_world import clone, make_summary, write_images, write_summary
 
 REPORT_SOURCE = Path(__file__).resolve().parents[2] / "benchmark" / "report"
 
@@ -47,14 +47,19 @@ def test_the_appendix_lists_failed_and_refused_query_ids_with_their_reason(tmp_p
         summary["systems"]["A"].update(failed_query_ids=["mvr-failed-1", "mvr-failed-2"], refused_query_ids=["mvr-refused-1"], failures=2, refusals=1)
         summary["systems"]["B"].update(failed_query_ids=["mvr-b-failed"], failures=1)
         summary["systems"]["A+R"].update(failed_query_ids=["mvr-r-only"], failures=1)
+        summary["systems"]["b-dinov2"] = clone(summary["systems"]["B"])
 
     _, text = _build(tmp_path, mutate)
-    rows = {tuple(c.strip() for c in line.strip("|").split("|")) for line in _appendix(text).splitlines() if line.startswith("| ") and "mvr-" in line}
+    rows = {tuple(c.strip() for c in line.strip("|").split("|")) for line in _appendix(text).splitlines() if line.startswith("| ") and "Query IDs" not in line}
+    rows = {r for r in rows if len(r) == 3 and r[1].startswith(("transport failure", "caption refused"))}
     assert ("A", "transport failure in the system's chain (scored as a miss)", "`mvr-failed-1`, `mvr-failed-2`") in rows
     assert ("A", "caption refused (scored as a miss; stays in the examples)", "`mvr-refused-1`") in rows
     assert ("B", "transport failure in the system's chain (scored as a miss)", "`mvr-b-failed`") in rows
     assert ("A+R", "transport failure in the system's chain (scored as a miss)", "`mvr-r-only`") in rows
-    assert not any(r[0] == "B" and r[1].startswith("caption refused") for r in rows)  # B cannot be refused
+    refusing = {system for system, reason, _ in rows if reason.startswith("caption refused")}
+    assert refusing == {"A", "A+R", "a-large", "a+r-fast"}  # B, C and the open-weight variants cannot be refused
+    failing = {system for system, reason, _ in rows if reason.startswith("transport failure")}
+    assert failing == {"A", "A+R", "B", "C", "a-large", "a+r-fast", "b-dinov2"}
     assert not any("mvr-" in line for line in text.split("# Technical appendix")[0].splitlines() if "query_id" in line)  # IDs only in the appendix
 
 
@@ -113,21 +118,54 @@ def _reversed_keys(summary: dict[str, Any]) -> None:
     summary["sensitivity"]["latency_including_retries"]["systems"] = dict(reversed(list(retry.items())))
 
 
+def _first_column(section: str, pattern: str = r"(A|A\+R|B|C|a-large|a\+r-fast)") -> list[str]:
+    return [line.split("|")[1].strip() for line in section.splitlines() if re.match(rf"^\| {pattern} \|", line)]
+
+
+def _distinct(names: list[str]) -> list[str]:
+    return list(dict.fromkeys(names))
+
+
 def test_systems_and_stages_follow_the_design_order_whatever_the_key_order(tmp_path: Path) -> None:
-    _, shuffled = _build(tmp_path / "a", _reversed_keys)
-    _, plain = _build(tmp_path / "b", lambda s: s["sensitivity"]["latency_including_retries"]["systems"].update(C=s["sensitivity"]["latency_including_retries"]["systems"]["A"]))
+    def retried(summary: dict[str, Any]) -> None:
+        retry = summary["sensitivity"]["latency_including_retries"]["systems"]
+        for system in ("C", "a-large", "a+r-fast"):
+            retry[system] = retry["A"]
+
+    def shuffled_retried(summary: dict[str, Any]) -> None:
+        retried(summary)
+        _reversed_keys(summary)
+
+    _, shuffled = _build(tmp_path / "a", shuffled_retried)
+    _, plain = _build(tmp_path / "b", retried)
     assert shuffled == plain
-    latency = _appendix(plain).split("## A4. Latency")[1].split("Connection reuse")[0]
+    appendix = _appendix(plain)
+    # summary.json is written with sorted keys, which would put "a+r-fast" before "a-large": the §5.2 order must come from the report
+    expected = ["A", "A+R", "B", "C", "a-large", "a+r-fast"]
+    assert _first_column(appendix.split("## A2")[0]) == expected  # metrics
+    latency = appendix.split("## A4. Latency")[1].split("**Connection reuse**")[0]
+    assert _distinct(_first_column(latency)) == expected
+    reuse = appendix.split("**Connection reuse**")[1].split("## A5")[0]
+    assert _first_column(reuse) == expected
+    costs = appendix.split("## A5. Cost")[1].split("## A6")[0]
+    assert _first_column(costs.split("**Mean usage")[0]) == expected
+    errors = appendix.split("## A7. Errors, retries and refusals")[1].split("**Sensitivity: accuracy")[0]
+    assert _first_column(errors.split("**Excluded and refused")[0]) == expected
+    assert _distinct(_first_column(errors.split("**Excluded and refused")[1])) == expected
+    retry_table = appendix.split("**Sensitivity: latency with retried queries included.**")[1]
+    assert _first_column(retry_table) == ["A", "C", "a-large", "a+r-fast"]  # the systems the sensitivity block holds
     stages = re.findall(r"^\| A\+R \| (\w+) \|", latency, flags=re.MULTILINE)
     assert stages == ["total", "caption", "embed", "search", "rerank"]
-    metrics = [line.split("|")[1].strip() for line in _appendix(plain).split("## A2")[0].splitlines() if re.match(r"^\| (A|A\+R|B|C|a-large) \|", line)]
-    assert metrics == ["A", "A+R", "B", "C", "a-large"]
 
 
 def test_the_plots_follow_the_system_order_too(tmp_path: Path) -> None:
     first, _ = _build(tmp_path / "a", _reversed_keys)
     second, _ = _build(tmp_path / "b")
-    assert (first / "plots" / "hit_at_k.svg").read_bytes() == (second / "plots" / "hit_at_k.svg").read_bytes()
+    for name in ("hit_at_k", "latency_ecdf", "cost_per_1000"):
+        svg = (first / "plots" / f"{name}.svg").read_text(encoding="utf-8")
+        assert svg == (second / "plots" / f"{name}.svg").read_text(encoding="utf-8")
+        positions = [svg.index(f">{system}<") for system in ("A", "A+R", "B", "C", "a-large", "a+r-fast") if f">{system}<" in svg]
+        assert positions == sorted(positions) and svg.index(">a-large<") < svg.index(">a+r-fast<")
 
 
 @pytest.mark.parametrize(("value", "digits", "text"), [(-0.2, 0, "+0"), (-0.0004, 3, "+0.000"), (0.0, 1, "+0.0"), (-1.5, 1, "-1.5"), (4.0, 0, "+4")])
