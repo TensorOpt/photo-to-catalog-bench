@@ -125,6 +125,36 @@ def test_an_invalid_combination_fails_at_once_before_any_work(cli: Cli, argument
     assert not (cli.world.root / "cache").exists() and cli.starts == 1  # no cache file, no run directory
 
 
+FLAG_WITH_SOURCE = [
+    (["--resume", "{src}", "--query-set", "mvr"], "--query-set"),
+    (["--resume", "{src}", "--gallery", "full"], "--gallery"),
+    (["--resume", "{src}", "--variant", "a+r-fast"], "--variant"),
+    (["--materialize", "{src}", "--query-set", "spin"], "--query-set"),
+    (["--materialize", "{src}", "--gallery", "small"], "--gallery"),
+    (["--materialize", "{src}", "--variant", "a-large"], "--variant"),
+    (["--variability", "{src}", "--query-set", "mvr"], "--query-set"),
+    (["--variability", "{src}", "--gallery", "full"], "--gallery"),
+    (["--variability", "{src}", "--variant", "a-large"], "--variant"),
+    (["--variability", "{src}", "--estimate-from", "{src}"], "--estimate-from"),
+    (["--variability", "{src}", "--smoke"], "--smoke"),
+    (["--variability", "{src}", "--resume", "{src}"], "--resume"),
+    (["--variability", "{src}", "--materialize", "{src}"], "--materialize"),
+]
+
+
+@pytest.mark.parametrize("arguments, flag", FLAG_WITH_SOURCE, ids=[" ".join(a) for a, _ in FLAG_WITH_SOURCE])
+def test_a_flag_that_clashes_with_a_mode_is_refused_for_that_reason_even_when_the_run_exists(
+    cli: Cli, arguments: list[str], flag: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert cli.main("--smoke") == 0
+    source = cli.runs[-1].name  # a real run: only the combination can be what is refused
+    calls, runs = cli.calls, len(cli.runs)
+    with caplog.at_level(logging.ERROR):
+        assert cli.main(*[source if a == "{src}" else a for a in arguments]) == 2
+    assert "cannot be combined" in caplog.text and flag in caplog.text
+    assert cli.calls == calls and len(cli.runs) == runs
+
+
 def test_a_large_needs_its_model_in_the_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     cli = Cli(tmp_path, monkeypatch, large=False)
     with caplog.at_level(logging.ERROR):

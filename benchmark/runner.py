@@ -825,7 +825,7 @@ def _plan(
         doc_texts={product.product_id: product.doc_text for product in read_products(prepared)},
         source_checksums=source_checksums,
         query_set_sha256=file_sha256(prepared / queries_name(query_set)),
-        prompt_sha256=hashlib.sha256(config.models.vlm.prompt_file.read_bytes()).hexdigest(),
+        prompt_sha256=prompt_sha256_of(config),
         resume=resume,
     )
 
@@ -855,6 +855,11 @@ def differing_sections(config: Config, stored: Mapping[str, Any]) -> list[str]:
     )
 
 
+def prompt_sha256_of(config: Config) -> str:
+    """The SHA-256 of the VLM prompt file, as every run records and checks it (DESIGN.md §5.7, §9.6)."""
+    return hashlib.sha256(config.models.vlm.prompt_file.read_bytes()).hexdigest()
+
+
 def stored_run_config(config: Config, run_id: str) -> dict[str, Any]:
     """The parsed ``run_config_{ts}.json`` of run ``run_id``; ``ConfigError`` when there is no such run."""
     run_dir = config.paths.runs_dir / run_id
@@ -879,7 +884,7 @@ def plan_resume(config: Config, run_id: str) -> RunPlan:
     mode = _MODES[stored["run_mode"]]
     if differing := differing_sections(config, stored["config"]):
         raise ConfigError(f"the config differs from the one run {run_id} started with in: {', '.join(differing)}")
-    prompt_sha256 = hashlib.sha256(config.models.vlm.prompt_file.read_bytes()).hexdigest()
+    prompt_sha256 = prompt_sha256_of(config)
     if prompt_sha256 != stored["prompt"]["sha256"]:
         raise ConfigError(f"the prompt file {config.models.vlm.prompt_file} differs from the one run {run_id} started with")
     prepared = prepared_path(config.paths.data_dir)
@@ -1243,7 +1248,8 @@ def materialize(run_dir: Path) -> Materialization:
     temporary name, then renamed), then sets ``materialized`` and the diagnostics in ``run_config_{ts}.json``
     (DESIGN.md §5.7). Warm-up lines contribute only their calls. A replay run (``bench replay``) is materialised the same
     way: its lines keep the phase of the run they replay, its calls list the copied ones first and then the
-    ``replay_fill`` ones, and its diagnostics cover its fill-in calls only (DESIGN.md §5.9). It needs nothing but the two files, so it also
+    ``replay_fill`` ones, and its diagnostics cover its fill-in calls only (DESIGN.md §5.9). It needs nothing but ``progress.jsonl`` and ``run_config_{ts}.json`` (a replay's progress log also carries the
+    source run's calls, so a replay reads no other file), so it also
     serves a run that was killed mid-pass, and running it again gives the same files. A partial final line of the
     log is dropped with a warning; an unparseable earlier one is a :class:`ProgressLogError`.
     """

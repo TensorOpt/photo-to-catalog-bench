@@ -28,7 +28,12 @@ from benchmark.io_csv import (
     update_run_config,
     write_groups_csv,
 )
-from benchmark.runner import ProxyCacheHitError, plan_resume, read_progress
+from benchmark.runner import (
+    ProgressLogError,
+    ProxyCacheHitError,
+    plan_resume,
+    read_progress,
+)
 from benchmark.variability_run import (
     VariabilityPlan,
     execute_variability,
@@ -488,3 +493,44 @@ def test_the_run_and_analyze_share_one_repeat_system_id(tmp_path: Path) -> None:
     var = _vary(world, source)
     written = list(read_results_csv(next(var.glob("result_*.csv"))))
     assert written == [repeat_system_id(r) for r in range(3)]  # what the run writes is what analyze looks up
+
+
+# --- the source rules and the checks of a resume --------------------------------------------------
+
+
+def test_a_changed_embedding_setting_is_refused_like_a_changed_vlm_setting(tmp_path: Path) -> None:
+    world = _world(tmp_path)
+    source = _source(world)
+    models = world.config.models
+    changed = dataclasses.replace(world.config, models=dataclasses.replace(models, embed=dataclasses.replace(models.embed, model_id="other-embed")))
+    with pytest.raises(ConfigError, match="models.embed"):
+        plan_variability(changed, source.name)
+
+
+def test_a_replay_of_a_smoke_run_is_refused_and_a_replay_of_a_measured_run_is_accepted(tmp_path: Path) -> None:
+    world = _world(tmp_path)
+    source = _source(world)
+    update_run_config(source, source.name, {"run_mode": "replay", "is_smoke": True})
+    with pytest.raises(ConfigError, match="smoke"):
+        plan_variability(world.config, source.name)
+    update_run_config(source, source.name, {"run_mode": "replay", "is_smoke": False})
+    assert plan_variability(world.config, source.name).source_run_id == source.name
+
+
+def test_a_resume_refuses_a_progress_line_of_another_phase(tmp_path: Path) -> None:
+    world = _world(tmp_path)
+    source = _source(world)
+    var = _vary(world, source)
+    line = read_progress(var / "progress.jsonl")[0]
+    with (var / "progress.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({**line, "phase": "measured"}) + "\n")
+    with pytest.raises(ProgressLogError, match="phase"):
+        plan_variability_resume(world.config, var.name)
+
+
+def test_a_changed_query_set_file_is_refused(tmp_path: Path) -> None:
+    world = _world(tmp_path)
+    source = _source(world)
+    update_run_config(source, source.name, {"query_set_sha256": "0" * 64})
+    with pytest.raises(ConfigError, match="differs"):
+        plan_variability(world.config, source.name)

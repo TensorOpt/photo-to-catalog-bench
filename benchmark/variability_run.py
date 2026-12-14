@@ -17,7 +17,6 @@ per-query file and no query vectors: it has no image pipeline and no single pass
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -74,6 +73,7 @@ from benchmark.runner import (
     differing_sections,
     open_run,
     progress_line,
+    prompt_sha256_of,
     read_progress,
     read_progress_and_size,
     retries,
@@ -147,7 +147,7 @@ def _check_settings(config: Config, stored: Mapping[str, Any], source_run_id: st
     for key in ("vlm", "embed"):
         if canonical_json(snapshot[key]) != canonical_json(stored["config"]["models"][key]):
             raise ConfigError(f"models.{key} differs from the one run {source_run_id} used: the repeats must use its settings")
-    prompt_sha256 = hashlib.sha256(config.models.vlm.prompt_file.read_bytes()).hexdigest()
+    prompt_sha256 = prompt_sha256_of(config)
     if prompt_sha256 != stored["prompt"]["sha256"]:
         raise ConfigError(f"the prompt file {config.models.vlm.prompt_file} differs from the one run {source_run_id} used")
     return prompt_sha256
@@ -327,8 +327,8 @@ def execute_variability(
         )  # fmt: skip
         assert_faiss_threads(config.search.faiss_threads)
         logger.info(
-            "variability run %s of run %s, session %d: %d of %d queries x %d repeats, %d pairs to run",
-            run_id, plan.source_run_id, session, plan.n_queries, plan.n_queries, plan.repeats, len(plan.pairs),
+            "variability run %s of run %s, session %d: %d queries x %d repeats, %d pairs to run",
+            run_id, plan.source_run_id, session, plan.n_queries, plan.repeats, len(plan.pairs),
         )  # fmt: skip
         with ProgressLog(run_dir / PROGRESS_NAME) as log:
             for number, (image, repeat) in enumerate(plan.pairs, start=1):

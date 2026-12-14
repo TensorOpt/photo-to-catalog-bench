@@ -132,6 +132,19 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.runner",
         "benchmark.search",
     ),
+    # The caption variability run (DESIGN.md §5.8): above the runner, whose progress log, call rows and run directory
+    # it reuses; the clients arrive from the command.
+    "benchmark.variability_run": (
+        "benchmark.common",
+        "benchmark.config",
+        "benchmark.datasets.layout",
+        "benchmark.datasets.prepared",
+        "benchmark.index",
+        "benchmark.io_csv",
+        "benchmark.pipelines",
+        "benchmark.runner",
+        "benchmark.search",
+    ),
     "benchmark.providers": ("benchmark.common", "benchmark.config", "benchmark.providers"),
     # The analysis loader (DESIGN.md §9.3): reads the run, the prepared data and the index metadata, and writes the
     # analysis files; it computes through benchmark.evaluation and never reaches a model.

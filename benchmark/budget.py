@@ -176,12 +176,12 @@ class CostEstimate:
 
 
 def _averages(run_dir: Path, columns: Sequence[str], refused_column: Mapping[str, str | None]) -> dict[str, float]:
-    """The mean of each of ``columns`` over the rows of a smoke run's ``per_query_{ts}.csv`` with the cell filled.
+    """The mean of each of ``columns`` over the rows of the source run's ``per_query_{ts}.csv`` (a smoke run, or the measured run a variability run repeats) with the cell filled.
     ``refused_column`` names the ``*_refused`` column that leaves a refused query out of a caption-pipeline column;
     ``None`` (the image pipeline) uses every query (DESIGN.md §9.6)."""
     paths = sorted(run_dir.glob("per_query_*.csv"))
     if not paths:
-        raise ConfigError(f"{run_dir} has no per_query_{{ts}}.csv: the smoke run is not materialised")
+        raise ConfigError(f"{run_dir} has no per_query_{{ts}}.csv: the run is not materialised")
     path = paths[0]
     with path.open(newline="", encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
