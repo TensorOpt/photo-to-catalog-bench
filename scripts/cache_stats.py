@@ -11,6 +11,7 @@ import sys
 from benchmark.common.logging_setup import get_logger, setup_logging
 from benchmark.config import ConfigError
 from scripts._cache_cli import load_existing_cache, parse_args
+from scripts._cli import EXIT_OK, EXIT_REFUSED
 
 logger = get_logger(__name__)
 
@@ -22,7 +23,7 @@ def main(argv: list[str] | None = None) -> int:
         _, cache = load_existing_cache(args.config)
     except ConfigError as exc:
         logger.error("%s", exc)
-        return 2
+        return EXIT_REFUSED
     try:
         stats = cache.stats()
     finally:
@@ -31,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     lines += [f"| {s.namespace} | {s.entries} | {s.stored_bytes} |" for s in stats]
     lines.append(f"| total | {sum(s.entries for s in stats)} | {sum(s.stored_bytes for s in stats)} |")
     sys.stdout.write("\n".join(lines) + "\n")
-    return 0
+    return EXIT_OK
 
 
 if __name__ == "__main__":

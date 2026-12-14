@@ -29,7 +29,7 @@ from benchmark.verify import (
     select_cross_modal,
     write_report,
 )
-from scripts._cli import make_http_client
+from scripts._cli import EXIT_FAILED, EXIT_OK, make_http_client
 from scripts._verify_cli import add_common_arguments, run_verify_command
 
 
@@ -55,7 +55,7 @@ def check(_args: argparse.Namespace, config: Config, prices: Prices | None, chec
         http.close()
     write_report(report, CROSS_MODAL_FILE, checked_at, config.paths.verify_dir)
     sys.stdout.write(render_cross_modal(report, embed_cost(prices, config.models.embed.model_id, usage)))
-    return 0 if report["passed"] else 1
+    return EXIT_OK if report["passed"] else EXIT_FAILED
 
 
 def main(argv: list[str] | None = None) -> int:

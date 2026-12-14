@@ -43,6 +43,7 @@ from benchmark.common.protocols import (
 from benchmark.common.ranking import rerank_local
 from benchmark.common.usage import GPU_SECONDS_FIELD
 from benchmark.config import (
+    A_LARGE,
     A_R_FAST,
     RERANK_BILLED_FIELD,
     SHARED_IMAGE_CALL_SYSTEM,
@@ -435,7 +436,7 @@ class CaptionPipeline:
         clock: Clock = time.perf_counter_ns,
     ) -> CaptionPipeline:
         """The ``a-large`` variant: its own VLM call, caption embedding and text search, no rerank (DESIGN.md §5.1)."""
-        variant = "a-large"
+        variant = A_LARGE
         return cls(
             pipeline_id=variant, system=variant, field_prefix=variant_prefix(variant), vector_key=variant_vector_key("caption", variant),
             captioner=captioner, embedder=embedder, searcher=searcher, seed=seed, top_k=top_k, clock=clock,

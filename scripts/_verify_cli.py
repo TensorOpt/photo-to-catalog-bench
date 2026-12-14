@@ -13,9 +13,16 @@ from pathlib import Path
 
 from benchmark.common.logging_setup import get_logger, setup_logging
 from benchmark.common.models import CallError
+from benchmark.common.timestamps import timestamp_of
 from benchmark.config import Config, ConfigError, Prices, load_config, load_prices
 from benchmark.verify import VerifyError
-from scripts._cli import DEFAULT_CONFIG, DEFAULT_PRICES, utc_now
+from scripts._cli import (
+    DEFAULT_CONFIG,
+    DEFAULT_PRICES,
+    EXIT_FAILED,
+    EXIT_REFUSED,
+    utc_now,
+)
 
 logger = get_logger(__name__)
 
@@ -47,16 +54,16 @@ def run_verify_command(parser: argparse.ArgumentParser, argv: list[str] | None, 
         prices = load_prices_if_present(args.prices)
     except FileNotFoundError as exc:  # raised by the loaders for a missing file; any other one is a bug
         logger.error("file not found: %s", exc.filename)
-        return 2
+        return EXIT_REFUSED
     except ConfigError as exc:
         logger.error("%s", exc)
-        return 2
-    setup_logging(log_dir=config.paths.logs_dir, timestamp=checked_at.strftime("%Y%m%dT%H%M%SZ"), name=log_name)
+        return EXIT_REFUSED
+    setup_logging(log_dir=config.paths.logs_dir, timestamp=timestamp_of(checked_at), name=log_name)
     try:
         return check(args, config, prices, checked_at)
     except ConfigError as exc:  # includes PreparedDataError and a missing API key
         logger.error("%s", exc)
-        return 2
+        return EXIT_REFUSED
     except (CallError, VerifyError) as exc:
         logger.error("the check did not finish, no report written: %s", exc)
-        return 1
+        return EXIT_FAILED

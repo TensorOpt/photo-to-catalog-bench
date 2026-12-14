@@ -302,7 +302,7 @@ def test_a_smoke_run_without_rows_or_file_is_a_config_error(tmp_path: Path) -> N
     with pytest.raises(ConfigError, match="no queries"):
         estimate_cost(world.config, prices(world), (), empty, n_queries=1, n_warmup=0)
     (empty / "per_query_x.csv").unlink()
-    with pytest.raises(ConfigError, match="no per_query"):
+    with pytest.raises(ConfigError, match=r"per_query_\*\.csv.*not materialised"):
         estimate_cost(world.config, prices(world), (), empty, n_queries=1, n_warmup=0)
 
 

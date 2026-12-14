@@ -23,21 +23,22 @@ Modes:
   ``--confirm-cost`` is given. Needs ``COHERE_API_KEY`` and ``VLM_API_KEY``. ``bench analyze --variability-run`` reads it.
 - ``--resume <run_id>``: continues an interrupted run (a variability run from its next (query, repeat) pair) from its
   ``progress.jsonl``; inherits the approval of the run (no ``--confirm-cost``), still checks prices and logs the estimate
-  of what is left before its first call.
+  of what is left before its first call, or that no estimate is available when no matching smoke run is left. Open-weight
+  variants are loaded at the revision the run recorded in ``resolved_models``, never at the current ``main``.
 - ``--materialize <run_id>``: rebuilds the CSVs of a killed run from its ``progress.jsonl``; makes no call.
 
 Exit codes: 0 success (or the estimate, when ``--confirm-cost`` is missing), 1 when a main system is above
-``run.max_failure_rate``, a smoke run was stopped by ``empty_output`` or the proxy answered from its cache, 2 for a
-config, price, prepared-data, index or progress-log problem found before a paid call. Logs to ``logs/run_{ts}.log``.
+``run.max_failure_rate``, a smoke run was stopped by ``empty_output``, the proxy answered from its cache or an open-weight
+model failed (``LocalEmbeddingError``: ``progress.jsonl`` keeps the finished queries, ``--resume`` continues), 2 for a
+config, price, prepared-data, index or progress-log problem found before a paid call, ``--materialize`` of a replay, or a run
+ID (the start second) that names an existing run directory. Logs to ``logs/run_{ts}.log``.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
 
 from benchmark.budget import (
     estimate_cost,
@@ -47,6 +48,7 @@ from benchmark.budget import (
     require_variability_prices,
 )
 from benchmark.common.logging_setup import get_logger, setup_logging
+from benchmark.common.timestamps import timestamp_of
 from benchmark.config import (
     A_LARGE,
     QUERY_SETS,
@@ -58,7 +60,7 @@ from benchmark.config import (
 )
 from benchmark.datasets.prepared import GALLERIES, GALLERY_FULL
 from benchmark.index import IndexIntegrityError
-from benchmark.io_csv import RUN_MODE_MEASURED, RUN_MODE_VARIABILITY
+from benchmark.io_csv import RUN_MODE_MEASURED, RUN_MODE_REPLAY, RUN_MODE_VARIABILITY
 from benchmark.providers.local_image import LocalEmbeddingError, load_variant
 from benchmark.runner import (
     SMOKE_QUERY_SET,
@@ -71,6 +73,7 @@ from benchmark.runner import (
     make_client_factory,
     plan_resume,
     plan_run,
+    require_free_run_dir,
     stored_run_config,
 )
 from benchmark.variability_run import (
@@ -80,14 +83,20 @@ from benchmark.variability_run import (
     plan_variability,
     plan_variability_resume,
 )
-from scripts._cli import DEFAULT_CONFIG, DEFAULT_PRICES, make_http_client, utc_now
+from scripts._cli import (
+    DEFAULT_CONFIG,
+    DEFAULT_PRICES,
+    EXIT_FAILED,
+    EXIT_OK,
+    EXIT_REFUSED,
+    make_http_client,
+    starting_clock,
+    utc_now,
+)
 
 logger = get_logger(__name__)
 
-EXIT_FAILED = 1
-EXIT_REFUSED = 2
 _GALLERY_CHOICES = (GALLERY_FULL, "small", *(g for g in GALLERIES if g != GALLERY_FULL))
-_TIMESTAMP = "%Y%m%dT%H%M%SZ"
 
 
 @dataclass(frozen=True)
@@ -180,12 +189,6 @@ def _require_api_keys(config: Config, variants: tuple[str, ...], *, rerank: bool
         secret.value()
 
 
-def _clock(first: datetime) -> Callable[[], datetime]:
-    """A clock whose first reading is ``first``, so the run's ID and the log file's timestamp are one."""
-    pending = [first]
-    return lambda: pending.pop() if pending else utc_now()
-
-
 def _prepare_variability(config: Config, request: Request, args: argparse.Namespace) -> VariabilityPlan | None:
     """The checked plan of a variability run (or its resume), the prices and the estimate (DESIGN.md §9.6).
 
@@ -232,7 +235,14 @@ def _prepare(config: Config, request: Request, args: argparse.Namespace) -> RunP
         )  # fmt: skip
     if plan.run_mode != RUN_MODE_MEASURED or not plan.queries:
         return plan  # a smoke run is the source of estimates and needs none; a finished run has nothing left to price
-    smoke_run = find_smoke_run(config, plan.variants, plan.prompt_sha256, estimate_from=args.estimate_from)
+    try:
+        smoke_run = find_smoke_run(config, plan.variants, plan.prompt_sha256, estimate_from=args.estimate_from)
+    except ConfigError:
+        if plan.resume is None or args.estimate_from is not None:
+            raise
+        # A resume inherits the approval of its run, so a smoke run that is gone only costs the estimate (DESIGN.md §9.6).
+        logger.info("no estimate is available for the rest of the run, continuing on the run's own approval (no matching smoke run)")
+        return plan
     estimate = estimate_cost(
         config, prices, plan.variants, smoke_run, n_queries=len(plan.queries), n_warmup=len(plan.warmup)
     )
@@ -255,21 +265,26 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         logger.error("%s", exc)
         return EXIT_REFUSED
-    setup_logging(log_dir=config.paths.logs_dir, timestamp=started.strftime(_TIMESTAMP), name="run")
+    setup_logging(log_dir=config.paths.logs_dir, timestamp=timestamp_of(started), name="run")
     try:
         if request.kind == "materialize":
             assert request.run_id is not None
             run_dir = config.paths.runs_dir / request.run_id
-            if stored_run_config(config, request.run_id)["run_mode"] == RUN_MODE_VARIABILITY:
+            run_mode = stored_run_config(config, request.run_id)["run_mode"]
+            if run_mode == RUN_MODE_REPLAY:
+                raise ConfigError(f"run {request.run_id} is a replay: a replay is materialised when it finishes, there is nothing to rebuild")
+            if run_mode == RUN_MODE_VARIABILITY:
                 return finish_variability(run_dir).exit_code
             return finish(config, run_dir).exit_code
         plan = _prepare(config, request, args)
         if plan is None:
-            return 0
+            return EXIT_OK
         if isinstance(plan, VariabilityPlan):
             _require_api_keys(config, (), rerank=False)
         else:
             _require_api_keys(config, plan.variants)
+        if plan.resume is None:
+            require_free_run_dir(config, started)  # before the HTTP client and any model client
     except FileNotFoundError as exc:
         logger.error("file not found: %s", exc.filename)
         return EXIT_REFUSED
@@ -279,9 +294,9 @@ def main(argv: list[str] | None = None) -> int:
     http = make_http_client(config)
     try:
         if isinstance(plan, VariabilityPlan):
-            result = execute_variability(plan, make_clients=make_client_factory(config, http), now=_clock(started))
+            result = execute_variability(plan, make_clients=make_client_factory(config, http), now=starting_clock(started, utc_now))
         else:
-            result = execute(plan, make_clients=make_client_factory(config, http), now=_clock(started))
+            result = execute(plan, make_clients=make_client_factory(config, http), now=starting_clock(started, utc_now))
     except ProxyCacheHitError as exc:
         logger.error("%s", exc)
         return EXIT_FAILED

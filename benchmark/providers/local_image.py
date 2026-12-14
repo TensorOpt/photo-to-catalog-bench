@@ -59,7 +59,8 @@ _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 class LocalEmbeddingError(RuntimeError):
-    """A local model returned something unusable (wrong shape or non-finite values); never retried, it aborts the run."""
+    """A local model failed or returned something unusable (an exception while preprocessing or running it, a wrong
+    shape, non-finite values); never retried, it aborts the run; the original exception is the ``__cause__``."""
 
 
 # --- preprocessing (DESIGN.md §3.6) ---------------------------------------------------------------------------------
@@ -238,15 +239,20 @@ class LocalImageEmbedder(ImageEmbedder):
             return []
         self._meta = None
         resolved, clock = self._resolved, self._clock
-        started = clock()
-        squares = [square_input(data, size=resolved.image_size, resample=resolved.resample) for data in images]
-        pixel_values = self._backend.preprocess(squares)
-        preprocessed = clock()
-        self._backend.synchronize()
-        embed_started = clock()
-        features = self._backend.forward(pixel_values)
-        self._backend.synchronize()
-        embed_finished = clock()
+        try:
+            started = clock()
+            squares = [square_input(data, size=resolved.image_size, resample=resolved.resample) for data in images]
+            pixel_values = self._backend.preprocess(squares)
+            preprocessed = clock()
+            self._backend.synchronize()
+            embed_started = clock()
+            features = self._backend.forward(pixel_values)
+            self._backend.synchronize()
+            embed_finished = clock()
+        except LocalEmbeddingError:
+            raise
+        except Exception as exc:  # CUDA out-of-memory, shape errors, a bad image: all abort the run (DESIGN.md §4.8, §5.6)
+            raise LocalEmbeddingError(f"{resolved.variant} failed on a batch of {len(images)} images: {type(exc).__name__}: {exc}") from exc
         vectors = np.asarray(features, dtype=np.float32)
         if vectors.shape != (len(images), resolved.dimension):
             raise LocalEmbeddingError(
@@ -321,7 +327,9 @@ def load_variant(variant: str, config: OpenWeightVariant) -> LoadedVariant:
     ``ConfigError`` without a CUDA GPU, without the optional dependency group (``torch``, ``transformers``), or when the
     revision does not resolve to a commit SHA.
 
-    The revision is resolved once with ``HfApi.resolve_revision`` (``huggingface_hub`` is a dependency of the pinned
+    A configured revision that is a 40-character commit SHA is used as it is (no hub request): the owner's pin, or the
+    revision a resume read from ``resolved_models`` (DESIGN.md §4.8, §5.7). Any other value (null, a branch or a tag) is
+    resolved once with ``HfApi.resolve_revision`` (``huggingface_hub`` is a dependency of the pinned
     ``transformers``) and every file of the load is fetched at that commit (DESIGN.md §4.8; ``model.config._commit_hash`` no longer exists in
     transformers 5.27.1, docs/data-notes.md).
     """
@@ -342,7 +350,10 @@ def load_variant(variant: str, config: OpenWeightVariant) -> LoadedVariant:
             dtype = torch.float16
         case _:
             raise ConfigError(f"variants.{variant}.dtype {config.dtype!r} is not supported; expected 'fp16'")
-    revision = HfApi().resolve_revision(config.hf_model, revision=config.revision).resolved
+    if config.revision is not None and _COMMIT_SHA.fullmatch(config.revision):
+        revision = config.revision  # a commit SHA is already resolved: a resume loads the recorded one, never `main` again
+    else:
+        revision = HfApi().resolve_revision(config.hf_model, revision=config.revision).resolved
     if not _COMMIT_SHA.fullmatch(revision):
         raise ConfigError(f"{config.hf_model} revision {config.revision!r} did not resolve to a commit SHA (got {revision!r})")
     match variant:

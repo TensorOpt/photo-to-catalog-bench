@@ -8,9 +8,13 @@ stand-in images.
 from __future__ import annotations
 
 import hashlib
+import io
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+from PIL import Image
 
 from benchmark.common.cache import CacheScope, CallMeta
 from benchmark.common.models import CallRecord
@@ -25,6 +29,7 @@ from benchmark.providers.local_image import (
 )
 from tests.unit.index_world import DIM, PRICES_YAML
 
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 SHA = "0123456789abcdef0123456789abcdef01234567"
 GPU_SECONDS_PER_IMAGE = 0.01
 EMBED_MS = 12.5
@@ -85,7 +90,7 @@ class GpuStubEmbedder(ImageEmbedder):
         self.events.append(self.resolved.variant)
         self.sent.append(list(images))
         if self.fail_on_call == len(self.sent):
-            raise self.failure
+            self._fail()
         gpu_seconds = GPU_SECONDS_PER_IMAGE * len(images)
         record = CallRecord(
             attempts=1, failed_attempts=(), ms=EMBED_MS, ms_incl_retries=EMBED_MS, usage={"gpu_seconds": gpu_seconds},
@@ -96,6 +101,38 @@ class GpuStubEmbedder(ImageEmbedder):
             [b / 255.0 / 3.0 + 0.1 for b in hashlib.sha256(self.resolved.variant.encode() + b"|" + image).digest()[: self.dim]]
             for image in images
         ]
+
+
+    def _fail(self) -> None:
+        """Run the failure through the real connector, so the tests see what it makes of a model exception."""
+        real = LocalImageEmbedder(self.resolved, _RaisingBackend(self.failure), batch_size=self._batch_size)
+        real.embed_image_documents([_TINY_PNG])
+        raise AssertionError("the raising backend did not raise")
+
+
+def _tiny_png() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (2, 2), (9, 9, 9)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+_TINY_PNG = _tiny_png()
+
+
+class _RaisingBackend:
+    """A model whose forward pass raises ``error`` (a ``RuntimeError`` for CUDA out-of-memory)."""
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    def preprocess(self, images: Sequence[Any]) -> Any:
+        return images
+
+    def synchronize(self) -> None:
+        return None
+
+    def forward(self, pixel_values: Any) -> Any:
+        raise self._error
 
 
 class _NoBackend:
@@ -132,6 +169,8 @@ class Loader:
     revision: str = SHA
     dimension: int = DIM
     calls: list[str] | None = None
+    #: The ``variants.<id>`` config of every call: a SHA in ``revision`` is loaded as it is, like the real loader.
+    configs: list[OpenWeightVariant] = field(default_factory=list)
     embedders: list[GpuStubEmbedder] | None = None
     #: Makes the n-th call of every embedder this loader's models hand out raise ``failure``.
     fail_on_call: int | None = None
@@ -144,8 +183,10 @@ class Loader:
     def __call__(self, variant: str, config: OpenWeightVariant) -> LoadedVariant:
         assert self.calls is not None
         self.calls.append(variant)
+        self.configs.append(config)
+        revision = config.revision if config.revision is not None and _COMMIT_SHA.fullmatch(config.revision) else self.revision
         return StubLoadedVariant(
-            resolved_for(variant, config, revision=self.revision, dimension=self.dimension),
+            resolved_for(variant, config, revision=revision, dimension=self.dimension),
             config,
             _NoBackend(),
             GPU_DESCRIPTION,

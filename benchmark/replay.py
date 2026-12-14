@@ -38,7 +38,7 @@ import shutil
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +55,7 @@ from benchmark.common.cache import (
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import CallError, ScoredDoc
 from benchmark.common.ranking import ranking_sort_key
+from benchmark.common.timestamps import timestamp_of
 from benchmark.config import (
     A_LARGE,
     A_R_FAST,
@@ -86,6 +87,8 @@ from benchmark.io_csv import (
     RUN_MODE_REPLAY,
     RUN_MODE_SMOKE,
     RUN_MODE_VARIABILITY,
+    artifact_name,
+    find_run_config,
     per_query_header,
     read_calls_jsonl,
     read_per_query_csv,
@@ -107,7 +110,6 @@ from benchmark.pipelines import (
 )
 from benchmark.runner import (
     PROGRESS_NAME,
-    RUN_ID_FORMAT,
     ClientFactory,
     Indexes,
     ModelClients,
@@ -125,7 +127,6 @@ from benchmark.runner import (
     rerank_billing_unit,
     rerank_model_id,
     run_config_json,
-    run_config_path,
     stamp,
     vector_keys,
 )
@@ -227,19 +228,19 @@ def load_source(config: Config, run_id: str) -> Source:
     if stored.get("materialized") is not True:
         raise ConfigError(f"run {run_id} is not materialised (materialized is not true): run `bench run --materialize {run_id}` first")
     variants = tuple(stored["variants"])
-    _, timestamp = run_config_path(run_dir)
-    records = _read_per_query(run_dir / f"per_query_{timestamp}.csv", variants)
-    rankings = read_results_csv(run_dir / f"result_{timestamp}.csv")
-    calls = read_calls_jsonl(run_dir / f"calls_{timestamp}.jsonl")
-    vectors, row_of = _read_vectors(run_dir / f"query_vectors_{timestamp}.npz", variants)
+    _, timestamp = find_run_config(run_dir)
+    records = _read_per_query(run_dir / artifact_name("per_query", timestamp), variants)
+    rankings = read_results_csv(run_dir / artifact_name("result", timestamp))
+    calls = read_calls_jsonl(run_dir / artifact_name("calls", timestamp))
+    vectors, row_of = _read_vectors(run_dir / artifact_name("query_vectors", timestamp), variants)
     ids = [record["query_id"] for record in records]
     if len(set(ids)) != len(ids):
-        raise ReplayInputError(f"{run_dir}: per_query_{timestamp}.csv repeats a query ID")
+        raise ReplayInputError(f"{run_dir}: {artifact_name('per_query', timestamp)} repeats a query ID")
     if absent := [query_id for query_id in ids if query_id not in row_of]:
-        raise ReplayInputError(f"{run_dir}: query_vectors_{timestamp}.npz has no row for {absent[0]}")
+        raise ReplayInputError(f"{run_dir}: {artifact_name('query_vectors', timestamp)} has no row for {absent[0]}")
     known = set(ids)
     if stray := next((call["query_id"] for call in calls if call["phase"] != PHASE_WARMUP and call["query_id"] not in known), None):
-        raise ReplayInputError(f"{run_dir}: calls_{timestamp}.jsonl holds calls of {stray}, which has no per-query row")
+        raise ReplayInputError(f"{run_dir}: {artifact_name('calls', timestamp)} holds calls of {stray}, which has no per-query row")
     return Source(run_dir, run_id, timestamp, stored, variants, records, rankings, calls, vectors, row_of)
 
 
@@ -760,7 +761,7 @@ def execute_replay(
     if plan.missing and not plan.fill_missing_rerank:
         raise MissingRerankScoresError(plan.missing)
     started = now()
-    run_id = started.astimezone(UTC).strftime(RUN_ID_FORMAT)
+    run_id = timestamp_of(started)
     target = config.paths.runs_dir / run_id
     if target.exists():
         raise ConfigError(f"{target} already exists: a replay needs a run ID of its own")

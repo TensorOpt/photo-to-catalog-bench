@@ -24,6 +24,7 @@ import sys
 
 from benchmark.common.cache import DiskCache
 from benchmark.common.logging_setup import get_logger, setup_logging
+from benchmark.common.timestamps import timestamp_of
 from benchmark.config import VARIANT_IDS, ConfigError, load_config, load_prices
 from benchmark.datasets.prepared import GALLERIES
 from benchmark.index import (
@@ -37,7 +38,15 @@ from benchmark.index import (
     plan_build,
 )
 from benchmark.providers.local_image import load_variant
-from scripts._cli import DEFAULT_CONFIG, DEFAULT_PRICES, make_http_client, utc_now
+from scripts._cli import (
+    DEFAULT_CONFIG,
+    DEFAULT_PRICES,
+    EXIT_FAILED,
+    EXIT_OK,
+    EXIT_REFUSED,
+    make_http_client,
+    utc_now,
+)
 
 logger = get_logger(__name__)
 
@@ -59,11 +68,11 @@ def main(argv: list[str] | None = None) -> int:
         prices = load_prices(args.prices)
     except FileNotFoundError as exc:  # raised by the loaders for a missing file; any other one is a bug
         logger.error("file not found: %s", exc.filename)
-        return 2
+        return EXIT_REFUSED
     except ConfigError as exc:
         logger.error("%s", exc)
-        return 2
-    setup_logging(log_dir=config.paths.logs_dir, timestamp=started.strftime("%Y%m%dT%H%M%SZ"), name="index_build")
+        return EXIT_REFUSED
+    setup_logging(log_dir=config.paths.logs_dir, timestamp=timestamp_of(started), name="index_build")
     try:
         # Every check, before any request; a variant's model is loaded last, once the cheaper checks pass.
         plan = plan_build(config, prices, index=args.index, gallery=args.gallery, variant=args.variant, load=load_variant)
@@ -71,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
             config.models.embed.api_key.value()  # a missing key stops the command before the cache file is created
         if existing_index(plan) is not None:
             logger.info("index %s is complete and matches the current settings; nothing to do", plan.settings.index_id)
-            return 0
+            return EXIT_OK
         cache = DiskCache(config.paths.cache_file)
         try:
             if plan.variant is not None:
@@ -86,11 +95,11 @@ def main(argv: list[str] | None = None) -> int:
             cache.close()
     except ConfigError as exc:  # includes PreparedDataError and a missing API key
         logger.error("%s", exc)
-        return 2
+        return EXIT_REFUSED
     except (IndexBuildError, IndexIntegrityError) as exc:
         logger.error("%s", exc)
-        return 1
-    return 0
+        return EXIT_FAILED
+    return EXIT_OK
 
 
 if __name__ == "__main__":

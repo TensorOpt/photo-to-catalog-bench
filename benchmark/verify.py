@@ -21,6 +21,7 @@ import numpy as np
 from benchmark.common.determinism import derive_rng
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import ImageQuery, Product
+from benchmark.common.timestamps import timestamp_of
 from benchmark.config import (
     PRICE_UNIT_BILLING,
     RERANK_BILLED_FIELD,
@@ -424,7 +425,7 @@ def render_rerank_pointwise(report: Mapping[str, Any], costs: Mapping[str, float
 
 def write_report(report: Mapping[str, Any], name: str, checked_at: datetime, verify_dir: Path) -> Path:
     """Write ``<name>_{ts}.json`` below ``verify_dir`` and return its path."""
-    timestamp = checked_at.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    timestamp = timestamp_of(checked_at)
     text = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     path = write_bytes_atomic(verify_dir, f"{name}_{timestamp}.json", text.encode("utf-8"))
     logger.info("wrote %s", path)

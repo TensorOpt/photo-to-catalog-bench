@@ -288,7 +288,7 @@ def test_a_failed_gpu_batch_writes_no_final_file(tmp_path: Path, cache: DiskCach
     embedder = make_embedder(plan, cache, load_world_config(tmp_path))
     assert loader.embedders and BATCH  # the stub handed out by the plan's loaded variant
     loader.embedders[-1].fail_on_call = 1
-    with pytest.raises(RuntimeError, match="gave up"):
+    with pytest.raises(IndexBuildError, match="LocalEmbeddingError.*gave up"):
         build_index(plan, embedder, confirm_cost=True, clock=FakeClock())
     assert not (plan.directory / "index.faiss").exists() and not (plan.directory / "index_meta.json").exists()
 

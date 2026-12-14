@@ -13,6 +13,7 @@ import sys
 from benchmark.common.logging_setup import get_logger, setup_logging
 from benchmark.config import ConfigError
 from scripts._cache_cli import load_existing_cache, parse_args
+from scripts._cli import EXIT_FAILED, EXIT_OK, EXIT_REFUSED
 
 logger = get_logger(__name__)
 
@@ -26,16 +27,16 @@ def main(argv: list[str] | None = None) -> int:
         _, cache = load_existing_cache(args.config)
     except ConfigError as exc:
         logger.error("%s", exc)
-        return 2
+        return EXIT_REFUSED
     try:
         deleted = cache.delete_namespace(args.namespace)
     finally:
         cache.close()
     if deleted == 0:
         logger.error("no entries in namespace %r; nothing deleted", args.namespace)
-        return 1
+        return EXIT_FAILED
     logger.info("deleted %d entries of namespace %r", deleted, args.namespace)
-    return 0
+    return EXIT_OK
 
 
 if __name__ == "__main__":

@@ -23,12 +23,11 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Callable
-from datetime import datetime
 
 from benchmark.budget import estimate_replay_fill, require_replay_prices
 from benchmark.common.cache import CacheCorruptionError
 from benchmark.common.logging_setup import get_logger, setup_logging
+from benchmark.common.timestamps import timestamp_of
 from benchmark.config import ConfigError, load_config, load_prices
 from benchmark.index import IndexIntegrityError
 from benchmark.replay import (
@@ -39,19 +38,19 @@ from benchmark.replay import (
     plan_replay,
 )
 from benchmark.runner import make_client_factory
-from scripts._cli import DEFAULT_CONFIG, DEFAULT_PRICES, make_http_client, utc_now
+from scripts._cli import (
+    DEFAULT_CONFIG,
+    DEFAULT_PRICES,
+    EXIT_FAILED,
+    EXIT_OK,
+    EXIT_REFUSED,
+    make_http_client,
+    starting_clock,
+    utc_now,
+)
 
 logger = get_logger(__name__)
 
-EXIT_FAILED = 1
-EXIT_REFUSED = 2
-_TIMESTAMP = "%Y%m%dT%H%M%SZ"
-
-
-def _clock(first: datetime) -> Callable[[], datetime]:
-    """A clock whose first reading is ``first``, so the run's ID and the log file's timestamp are one."""
-    pending = [first]
-    return lambda: pending.pop() if pending else utc_now()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -73,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         logger.error("%s", exc)
         return EXIT_REFUSED
-    setup_logging(log_dir=config.paths.logs_dir, timestamp=started.strftime(_TIMESTAMP), name="replay")
+    setup_logging(log_dir=config.paths.logs_dir, timestamp=timestamp_of(started), name="replay")
     http = make_http_client(config)
     try:
         make_clients = make_client_factory(config, http)
@@ -86,9 +85,9 @@ def main(argv: list[str] | None = None) -> int:
                 logger.info("%s", estimate_replay_fill(config, prices, plan.demands).describe())
                 if not args.confirm_cost:
                     logger.info("nothing was run: pass --confirm-cost to score them live for this estimate")
-                    return 0
+                    return EXIT_OK
                 config.models.rerank.api_key.value()  # a missing key stops here, before any run directory
-        execute_replay(plan, make_clients=make_clients, now=_clock(started))
+        execute_replay(plan, make_clients=make_clients, now=starting_clock(started, utc_now))
     except FileNotFoundError as exc:
         logger.error("file not found: %s", exc.filename)
         return EXIT_REFUSED
@@ -100,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_FAILED
     finally:
         http.close()
-    return 0
+    return EXIT_OK
 
 
 if __name__ == "__main__":

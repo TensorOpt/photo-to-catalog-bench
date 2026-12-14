@@ -67,6 +67,8 @@ from benchmark.common.models import CALL_TYPES, Product, RankedResult
 from benchmark.config import (
     _ENV_PLACEHOLDER,
     _SECRET_KEY_RE,
+    A_LARGE,
+    A_R_FAST,
     OPEN_WEIGHT_VARIANTS,
     QUERY_SETS,
     VARIANT_IDS,
@@ -150,6 +152,43 @@ LATENCY_COMPARISON_HEADER: tuple[str, ...] = (
     "p_value",
     *_FAMILY_FLAGS,
 )
+
+#: The run-directory artifacts that carry the run's timestamp: stem -> extension (DESIGN.md §10.4). The one home of
+#: their file names: ``{stem}_{ts}.{extension}``.
+RUN_ARTIFACT_EXTENSIONS: Mapping[str, str] = {
+    "run_config": "json",
+    "per_query": "csv",
+    "result": "csv",
+    "calls": "jsonl",
+    "variability": "csv",
+    "query_vectors": "npz",
+    "metrics": "csv",
+    "comparison": "csv",
+    "latency_comparison": "csv",
+    "analysis": "json",
+}
+
+
+def artifact_name(stem: str, timestamp: str) -> str:
+    """The file name ``{stem}_{timestamp}.{extension}`` of a run artifact; ``ValueError`` for a stem that is not one."""
+    if stem not in RUN_ARTIFACT_EXTENSIONS:
+        raise ValueError(f"unknown run artifact {stem!r}; expected one of {sorted(RUN_ARTIFACT_EXTENSIONS)}")
+    return f"{stem}_{timestamp}.{RUN_ARTIFACT_EXTENSIONS[stem]}"
+
+
+def find_artifact(run_dir: Path, stem: str) -> tuple[Path, str]:
+    """``(path, timestamp)`` of the one ``{stem}_{ts}`` file of ``run_dir``; ``FileNotFoundError`` unless there is exactly one."""
+    pattern = artifact_name(stem, "*")
+    paths = sorted(run_dir.glob(pattern))
+    if len(paths) != 1:
+        raise FileNotFoundError(f"{run_dir} must hold exactly one {pattern}, found {len(paths)}")
+    return paths[0], paths[0].name.removeprefix(f"{stem}_").removesuffix(f".{RUN_ARTIFACT_EXTENSIONS[stem]}")
+
+
+def find_run_config(run_dir: Path) -> tuple[Path, str]:
+    """``(path, timestamp)`` of the one ``run_config_{ts}.json`` of ``run_dir``; ``FileNotFoundError`` unless there is exactly one."""
+    return find_artifact(run_dir, "run_config")
+
 
 # --- per_query_{ts}.csv (DESIGN.md §5.2) ------------------------------------------------------
 
@@ -237,9 +276,9 @@ def variant_prefix(variant_id: str) -> str:
 def _variant_columns(variant_id: str) -> tuple[str, ...]:
     """Columns of one variant (DESIGN.md §5.2), in the order of the section."""
     prefix = variant_prefix(variant_id)
-    if variant_id == "a-large":
+    if variant_id == A_LARGE:
         return tuple(prefix + c[len("a_") :] for c in PER_QUERY_CAPTION if c.startswith("a_"))
-    if variant_id == "a+r-fast":
+    if variant_id == A_R_FAST:
         return tuple(prefix + s for s in A_RERANK_FAST_SUFFIXES)
     if variant_id in OPEN_WEIGHT_VARIANTS:
         return tuple(prefix + s for s in OPEN_WEIGHT_SUFFIXES)
@@ -436,7 +475,7 @@ def write_results_csv(
         for result in results
         for position, doc in enumerate(result.docs, start=1)
     ]
-    return _write_atomic(output_dir, f"result_{timestamp}.csv", _table_text(RESULT_HEADER, rows))
+    return _write_atomic(output_dir, artifact_name("result", timestamp), _table_text(RESULT_HEADER, rows))
 
 
 def write_per_query_csv(
@@ -451,7 +490,7 @@ def write_per_query_csv(
     ``variants`` are the active variant IDs; their columns follow the fixed variant order.
     Every row must hold exactly the columns of :func:`per_query_header`, ``None`` for an empty cell.
     """
-    return _write_table(per_query_header(variants), rows, f"per_query_{timestamp}.csv", output_dir)
+    return _write_table(per_query_header(variants), rows, artifact_name("per_query", timestamp), output_dir)
 
 
 def write_calls_jsonl(
@@ -474,7 +513,7 @@ def write_calls_jsonl(
         if call["call"] not in CALL_TYPES:
             raise ValueError(f"unknown call type {call['call']!r}; expected one of {CALL_TYPES}")
         lines.append(canonical_json(call) + "\n")
-    path = write_bytes_atomic(output_dir, f"calls_{timestamp}.jsonl", copied + "".join(lines).encode("utf-8"))
+    path = write_bytes_atomic(output_dir, artifact_name("calls", timestamp), copied + "".join(lines).encode("utf-8"))
     logger.info("wrote %s", path)
     return path
 
@@ -484,14 +523,14 @@ def write_variability_csv(rows: Iterable[Mapping[str, Any]], timestamp: str, out
 
     Rows are written in the order given; each must hold exactly these columns.
     """
-    return _write_table(VARIABILITY_HEADER, rows, f"variability_{timestamp}.csv", output_dir)
+    return _write_table(VARIABILITY_HEADER, rows, artifact_name("variability", timestamp), output_dir)
 
 
 def write_metrics_csv(
     rows: Iterable[Mapping[str, Any]], timestamp: str, output_dir: str | Path
 ) -> Path:
     """Write ``metrics_{ts}.csv``: one row per (system, measured query), columns of DESIGN.md §10.4."""
-    return _write_table(METRICS_HEADER, rows, f"metrics_{timestamp}.csv", output_dir)
+    return _write_table(METRICS_HEADER, rows, artifact_name("metrics", timestamp), output_dir)
 
 
 def write_comparison_csv(
@@ -502,7 +541,7 @@ def write_comparison_csv(
     Cells are empty for ``None`` or NaN; flags are lowercase ``true`` and ``false``;
     ``p_value_adjusted`` and ``significant`` are ``None`` on rows outside a family.
     """
-    return _write_table(COMPARISON_HEADER, rows, f"comparison_{timestamp}.csv", output_dir)
+    return _write_table(COMPARISON_HEADER, rows, artifact_name("comparison", timestamp), output_dir)
 
 
 def write_latency_comparison_csv(
@@ -510,7 +549,7 @@ def write_latency_comparison_csv(
 ) -> Path:
     """Write ``latency_comparison_{ts}.csv``: one row per (contrast, latency metric), DESIGN.md §10.4."""
     return _write_table(
-        LATENCY_COMPARISON_HEADER, rows, f"latency_comparison_{timestamp}.csv", output_dir
+        LATENCY_COMPARISON_HEADER, rows, artifact_name("latency_comparison", timestamp), output_dir
     )
 
 
@@ -540,7 +579,7 @@ def write_run_config(
 
 def _write_run_config_payload(payload: Mapping[str, Any], timestamp: str, output_dir: str | Path) -> Path:
     text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
-    return _write_atomic(output_dir, f"run_config_{timestamp}.json", text + "\n")
+    return _write_atomic(output_dir, artifact_name("run_config", timestamp), text + "\n")
 
 
 #: The top-level key holding the resolved config in ``run_config_{ts}.json`` (DESIGN.md §10.4).
@@ -559,7 +598,7 @@ def update_run_config(output_dir: str | Path, timestamp: str, updates: Mapping[s
     :func:`write_run_config`. The config and the items fixed at the start (:data:`RUN_CONFIG_FIXED_KEYS`) are never
     touched: such a key in ``updates`` is a ``ValueError``, and secret-named keys go through :func:`_redact_secrets`.
     """
-    path = Path(output_dir) / f"run_config_{timestamp}.json"
+    path = Path(output_dir) / artifact_name("run_config", timestamp)
     payload = json.loads(path.read_text(encoding="utf-8"))
     clash = sorted(set(updates) & RUN_CONFIG_FIXED_KEYS)
     if clash:
@@ -588,7 +627,7 @@ def write_query_vectors_npz(
             )
     buffer = io.BytesIO()
     np.savez(buffer, **{QUERY_IDS_ARRAY: np.array(list(query_ids), dtype=str)}, **arrays)
-    path = write_bytes_atomic(output_dir, f"query_vectors_{timestamp}.npz", buffer.getvalue())
+    path = write_bytes_atomic(output_dir, artifact_name("query_vectors", timestamp), buffer.getvalue())
     logger.info("wrote %s", path)
     return path
 
@@ -841,7 +880,7 @@ def read_variability_csv(path: str | Path) -> list[dict[str, Any]]:
 
 def write_analysis_json(analysis: Mapping[str, Any], timestamp: str, output_dir: str | Path) -> Path:
     """Write ``analysis_{ts}.json``: strict JSON (no NaN), sorted keys, indented, ending with a newline."""
-    return _write_json_document(analysis, f"analysis_{timestamp}.json", output_dir)
+    return _write_json_document(analysis, artifact_name("analysis", timestamp), output_dir)
 
 
 SUMMARY_NAME = "summary.json"

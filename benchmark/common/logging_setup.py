@@ -20,6 +20,8 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
+from benchmark.common.timestamps import timestamp_of
+
 DEFAULT_FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 
 #: The handlers the last :func:`setup_logging` call installed on the root logger, and the log file it opened.
@@ -64,7 +66,7 @@ def setup_logging(
     _installed.append(console)
 
     if os.environ.get("LOG_TO_FILE", "1") != "0":
-        ts = timestamp or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        ts = timestamp or timestamp_of(datetime.now(UTC))
         directory = Path(log_dir)
         directory.mkdir(parents=True, exist_ok=True)
         _log_path = directory / f"{name}_{ts}.log"

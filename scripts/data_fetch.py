@@ -13,6 +13,7 @@ import sys
 from benchmark.common.logging_setup import get_logger, setup_logging
 from benchmark.config import ConfigError, load_config
 from benchmark.datasets.fetch import FetchError, run_fetch
+from scripts._cli import EXIT_FAILED, EXIT_OK, EXIT_REFUSED
 
 logger = get_logger(__name__)
 
@@ -32,20 +33,20 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config(args.config)
     except FileNotFoundError as exc:  # raised by load_config for a missing config.yaml; any other one is a bug
         logger.error("config file not found: %s", exc.filename)
-        return 2
+        return EXIT_REFUSED
     except ConfigError as exc:
         logger.error("%s", exc)
-        return 2
+        return EXIT_REFUSED
     try:
         setup_logging(log_dir=config.paths.logs_dir, name="data_fetch")
         run_fetch(config, allow_large_fetch=args.allow_large_fetch)
     except ConfigError as exc:
         logger.error("%s", exc)
-        return 2
+        return EXIT_REFUSED
     except FetchError as exc:
         logger.error("%s", exc)
-        return 1
-    return 0
+        return EXIT_FAILED
+    return EXIT_OK
 
 
 if __name__ == "__main__":

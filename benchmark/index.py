@@ -379,20 +379,31 @@ def open_weight_index_settings(gallery_rows: GalleryRows, resolved: ResolvedVari
     )
 
 
-def _resolve(
-    config: Config, prepared_dir: Path, *, index: str, gallery: str, variant: ResolvedVariant | None = None
-) -> tuple[GalleryRows, IndexSettings]:
+def _gallery_rows(config: Config, prepared_dir: Path, *, index: str, gallery: str) -> GalleryRows:
+    """The checked gallery rows of an index: everything that is checked without a model (DESIGN.md §4.8)."""
     _check_kind(index, gallery)
     meta = read_prepare_meta(prepared_dir)  # a prepare that failed half-way left none
     if index == INDEX_TEXT:
         check_doc_caps(meta, config)  # the hash claims the config's caps, so the documents must have them
     resolution = catalog_resolution(config, gallery) if index == INDEX_IMAGE else None
-    rows = read_gallery_rows(prepared_dir, index=index, gallery=gallery, resolution=resolution)
+    return read_gallery_rows(prepared_dir, index=index, gallery=gallery, resolution=resolution)
+
+
+def _settings(
+    config: Config, rows: GalleryRows, *, index: str, gallery: str, variant: ResolvedVariant | None = None
+) -> IndexSettings:
     if variant is not None:
         if index != INDEX_IMAGE:
             raise ConfigError(f"variant {variant.variant} has an image index only, not a {index} index")
-        return rows, open_weight_index_settings(rows, variant, gallery=gallery)
-    return rows, cohere_index_settings(config, rows, index=index, gallery=gallery)
+        return open_weight_index_settings(rows, variant, gallery=gallery)
+    return cohere_index_settings(config, rows, index=index, gallery=gallery)
+
+
+def _resolve(
+    config: Config, prepared_dir: Path, *, index: str, gallery: str, variant: ResolvedVariant | None = None
+) -> tuple[GalleryRows, IndexSettings]:
+    rows = _gallery_rows(config, prepared_dir, index=index, gallery=gallery)
+    return rows, _settings(config, rows, index=index, gallery=gallery, variant=variant)
 
 
 def expected_settings(
@@ -628,11 +639,9 @@ def _plan_variant_build(
     require_prices(prices, model_ids=(), generative_model_ids=(), gpu=True)
     price = prices.gpu.price_per_hour
     assert price is not None  # require_prices checked it
-    prepared = config.paths.data_dir / "prepared"
-    read_prepare_meta(prepared)
-    rows = read_gallery_rows(prepared, index=index, gallery=gallery, resolution=catalog_resolution(config, gallery))
+    rows = _gallery_rows(config, config.paths.data_dir / "prepared", index=index, gallery=gallery)
     loaded = load(variant, open_weight_config(config, variant))  # last: it puts a model on the GPU
-    settings = open_weight_index_settings(rows, loaded.resolved, gallery=gallery)
+    settings = _settings(config, rows, index=index, gallery=gallery, variant=loaded.resolved)
     return BuildPlan(
         settings=settings,
         gallery=rows,
@@ -653,6 +662,10 @@ class BoundEmbedder:
     embed: Callable[[Sequence[Any]], list[list[float]]]
     last_report: Callable[[], CacheReport]
     batch_limit: int
+
+
+#: The one cache mode of an index build: a rerun resumes from the cache (DESIGN.md §5.9).
+INDEX_BUILD_CACHE_MODE = CacheMode.READ_WRITE
 
 
 def bind_embedder(index: str, caching: CachingEmbedder | CachingImageEmbedder) -> BoundEmbedder:
@@ -685,7 +698,7 @@ def make_cohere_embedder(config: Config, http: HttpClient, cache: DiskCache, *, 
         caching: CachingEmbedder | CachingImageEmbedder = CachingEmbedder(
             connector,
             cache,
-            mode=CacheMode.READ_WRITE,
+            mode=INDEX_BUILD_CACHE_MODE,
             scope=connector.cache_scope("embed_text", config.proxy),
             read_call=connector.read_call,
         )
@@ -693,7 +706,7 @@ def make_cohere_embedder(config: Config, http: HttpClient, cache: DiskCache, *, 
         caching = CachingImageEmbedder(
             connector,
             cache,
-            mode=CacheMode.READ_WRITE,
+            mode=INDEX_BUILD_CACHE_MODE,
             scope=connector.cache_scope("embed_image", config.proxy),
             read_call=connector.read_call,
         )
@@ -710,7 +723,7 @@ def make_local_embedder(config: Config, cache: DiskCache, loaded: LoadedVariant)
     """
     connector = loaded.embedder(batch_size=open_weight_config(config, loaded.resolved.variant).batch_size)
     caching = CachingImageEmbedder(
-        connector, cache, mode=CacheMode.READ_WRITE, scope=connector.cache_scope(), read_call=connector.read_call
+        connector, cache, mode=INDEX_BUILD_CACHE_MODE, scope=connector.cache_scope(), read_call=connector.read_call
     )
     return bind_embedder(INDEX_IMAGE, caching)
 

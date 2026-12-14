@@ -47,6 +47,8 @@ from benchmark.io_csv import (
     ROLE_MEASURED,
     ROLE_SMOKE,
     RUN_MODE_VARIABILITY,
+    artifact_name,
+    find_run_config,
     read_calls_jsonl,
     read_per_query_csv,
     read_results_csv,
@@ -63,11 +65,12 @@ logger = get_logger(__name__)
 
 def _run_config(run_dir: Path) -> tuple[dict[str, Any], str]:
     """``(run_config_{ts}.json, ts)`` of a run directory; ``ConfigError`` when there is not exactly one."""
-    paths = sorted(run_dir.glob("run_config_*.json"))
-    if len(paths) != 1:
-        raise ConfigError(f"{run_dir} must hold exactly one run_config_{{ts}}.json, found {len(paths)}")
-    loaded = json.loads(paths[0].read_text(encoding="utf-8"))
-    return loaded, paths[0].stem.removeprefix("run_config_")
+    try:
+        path, timestamp = find_run_config(run_dir)
+    except FileNotFoundError as exc:
+        raise ConfigError(str(exc)) from exc
+    loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return loaded, timestamp
 
 
 def _run_dir(config: Config, run_id: str) -> Path:
@@ -89,9 +92,9 @@ def load_run(config: Config, run_id: str) -> RunInputs:
         return RunInputs(
             run_config=run_config,
             timestamp=timestamp,
-            per_query=read_per_query_csv(run_dir / f"per_query_{timestamp}.csv", run_config["variants"]),
-            rankings=read_results_csv(run_dir / f"result_{timestamp}.csv"),
-            calls=read_calls_jsonl(run_dir / f"calls_{timestamp}.jsonl"),
+            per_query=read_per_query_csv(run_dir / artifact_name("per_query", timestamp), run_config["variants"]),
+            rankings=read_results_csv(run_dir / artifact_name("result", timestamp)),
+            calls=read_calls_jsonl(run_dir / artifact_name("calls", timestamp)),
         )
     except FileNotFoundError as exc:
         raise ConfigError(f"run {run_id} lacks {exc.filename}: it is not a materialised run") from exc
@@ -161,9 +164,9 @@ def load_variability(config: Config, run: RunInputs, variability_run_id: str) ->
     try:
         return VariabilityInputs(
             run_config=var_config,
-            rows=read_variability_csv(run_dir / f"variability_{timestamp}.csv"),
-            rankings=read_results_csv(run_dir / f"result_{timestamp}.csv"),
-            calls=read_calls_jsonl(run_dir / f"calls_{timestamp}.jsonl"),
+            rows=read_variability_csv(run_dir / artifact_name("variability", timestamp)),
+            rankings=read_results_csv(run_dir / artifact_name("result", timestamp)),
+            calls=read_calls_jsonl(run_dir / artifact_name("calls", timestamp)),
         )
     except FileNotFoundError as exc:
         raise ConfigError(f"variability run {variability_run_id} lacks {exc.filename}") from exc

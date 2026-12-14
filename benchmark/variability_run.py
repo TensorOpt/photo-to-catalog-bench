@@ -49,6 +49,8 @@ from benchmark.io_csv import (
     RUN_MODE_MEASURED,
     RUN_MODE_REPLAY,
     RUN_MODE_VARIABILITY,
+    artifact_name,
+    find_run_config,
     queries_name,
     read_per_query_csv,
     repeat_system_id,
@@ -59,6 +61,8 @@ from benchmark.io_csv import (
 )
 from benchmark.pipelines import CaptionPipeline
 from benchmark.runner import (
+    FIRST_SESSION,
+    LOG_EVERY,
     PROGRESS_NAME,
     ClientFactory,
     ProgressLog,
@@ -77,7 +81,6 @@ from benchmark.runner import (
     read_progress,
     read_progress_and_size,
     retries,
-    run_config_path,
     stamp,
     stored_run_config,
 )
@@ -89,8 +92,6 @@ logger = get_logger(__name__)
 PURPOSE_VARIABILITY_SAMPLE = "variability_sample"
 #: The one cache mode of a variability run: every repeat must be a live call (DESIGN.md §5.9).
 VARIABILITY_CACHE_MODE = CacheMode.WRITE_ONLY
-FIRST_SESSION = 0
-_LOG_EVERY = 25
 
 
 @dataclass(frozen=True)
@@ -171,9 +172,9 @@ def _sample(config: Config, prepared: Path, source_dir: Path, stored: Mapping[st
     query_file = prepared / queries_name(stored["query_set"])
     if file_sha256(query_file) != stored["query_set_sha256"]:
         raise ConfigError(f"{query_file.name} differs from the one run {source_run_id} used")
-    _, timestamp = run_config_path(source_dir)
+    _, timestamp = find_run_config(source_dir)
     try:
-        records = read_per_query_csv(source_dir / f"per_query_{timestamp}.csv", stored["variants"])
+        records = read_per_query_csv(source_dir / artifact_name("per_query", timestamp), stored["variants"])
     except FileNotFoundError as exc:
         raise ConfigError(f"run {source_run_id} lacks {exc.filename}: it is not a materialised run") from exc
     ids = sorted(record["query_id"] for record in records)
@@ -356,7 +357,7 @@ def execute_variability(
                         record=record, rankings=outcome.rankings, vectors=outcome.vectors, repeat=repeat,
                     )
                 )  # fmt: skip
-                if number % _LOG_EVERY == 0 or number == len(plan.pairs):
+                if number % LOG_EVERY == 0 or number == len(plan.pairs):
                     logger.info("variability run %s: %d of %d pairs done", run_id, number, len(plan.pairs))
     finally:
         cache.close()
@@ -379,7 +380,7 @@ def materialize_variability(run_dir: Path) -> int:
     pairs). A partial final line is dropped with a warning; an unparseable earlier one is a
     :class:`~benchmark.runner.ProgressLogError`. Returns the number of queries.
     """
-    config_path, timestamp = run_config_path(run_dir)
+    config_path, timestamp = find_run_config(run_dir)
     progress_path = run_dir / PROGRESS_NAME
     if not progress_path.is_file():
         raise FileNotFoundError(f"{progress_path} does not exist: there is nothing to materialise")

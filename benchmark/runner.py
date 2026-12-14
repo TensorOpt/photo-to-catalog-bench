@@ -53,6 +53,7 @@ from benchmark.common.cache import (
 from benchmark.common.determinism import canonical_json, derive_rng
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import ImageQuery, RankedResult, ScoredDoc
+from benchmark.common.timestamps import timestamp_of
 from benchmark.config import (
     A_LARGE,
     A_R_FAST,
@@ -62,6 +63,7 @@ from benchmark.config import (
     VARIANT_IDS,
     Config,
     ConfigError,
+    OpenWeightVariant,
     VlmConfig,
     open_weight_config,
     output_dimension_of,
@@ -98,6 +100,8 @@ from benchmark.io_csv import (
     RUN_MODE_MEASURED,
     RUN_MODE_REPLAY,
     RUN_MODE_SMOKE,
+    find_artifact,
+    find_run_config,
     per_query_header,
     queries_name,
     update_run_config,
@@ -156,9 +160,9 @@ SMOKE_QUERY_SET = "mvr"
 PURPOSE_QUERY_ORDER = "query_order"
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-RUN_ID_FORMAT = "%Y%m%dT%H%M%SZ"
 _STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-_LOG_EVERY = 25
+#: A pass logs its progress every this many queries.
+LOG_EVERY = 25
 
 
 class ProxyCacheHitError(RuntimeError):
@@ -854,6 +858,14 @@ class RunPlan:
         return self.mode.run_mode
 
 
+def _variant_config(config: Config, variant: str, resolved_models: Mapping[str, Any] | None) -> OpenWeightVariant:
+    """The ``variants.<id>`` block to load; a resume pins it to the revision its run recorded, never re-resolving ``main``."""
+    variant_config = open_weight_config(config, variant)
+    if resolved_models is None or variant not in resolved_models:
+        return variant_config  # a new run resolves; a missing record makes the resolved-models check below refuse
+    return replace(variant_config, revision=resolved_models[variant]["revision"])
+
+
 def _plan(
     config: Config,
     mode: _Mode,
@@ -878,7 +890,11 @@ def _plan(
     active = _preflight(config, query_set, variants, meta)
     ordered, warmup = _select_queries(config, prepared, query_set, mode)
     remaining = [row for row in ordered if row.query_id not in done]
-    variant_models = {variant: load(variant, open_weight_config(config, variant)) for variant in active if variant in OPEN_WEIGHT_VARIANTS}
+    variant_models = {
+        variant: load(variant, _variant_config(config, variant, resolved_models))
+        for variant in active
+        if variant in OPEN_WEIGHT_VARIANTS
+    }
     if resolved_models is not None:
         resolved = {variant: loaded.resolved.record() for variant, loaded in variant_models.items()}
         if resolved != resolved_models:
@@ -1026,6 +1042,21 @@ def _gpu_of(plan: RunPlan) -> dict[str, Any]:
     return {}
 
 
+class RunDirectoryExistsError(ConfigError):
+    """A new run's ID (its start second) names a run directory that already exists (DESIGN.md §5.7)."""
+
+
+def require_free_run_dir(config: Config, started: datetime) -> None:
+    """``RunDirectoryExistsError`` naming the existing directory when a run started at ``started`` has an ID already taken.
+
+    Run IDs have a resolution of one second, so a second run started in the same second would otherwise write into the
+    first one's directory; the command checks this before it builds any client.
+    """
+    run_dir = config.paths.runs_dir / timestamp_of(started)
+    if run_dir.exists():
+        raise RunDirectoryExistsError(f"{run_dir} already exists: a run started in the same second has that ID; start this one again in a second")
+
+
 def open_run(
     config: Config,
     *,
@@ -1047,11 +1078,12 @@ def open_run(
     the CSVs of an earlier partial materialisation for the finished run.
     """
     if resume is not None:
-        _, timestamp = run_config_path(resume.run_dir)
+        _, timestamp = find_run_config(resume.run_dir)
         repair_progress(resume.run_dir / PROGRESS_NAME, resume.progress_size)
         update_run_config(resume.run_dir, timestamp, {"materialized": False})
         return resume.run_dir, resume.run_dir.name, resume.session
-    run_id = started.astimezone(UTC).strftime(RUN_ID_FORMAT)
+    require_free_run_dir(config, started)
+    run_id = timestamp_of(started)
     run_dir = config.paths.runs_dir / run_id
     run_dir.mkdir(parents=True)
     write_run_config(
@@ -1126,7 +1158,7 @@ def execute(
                         run_id, row.query_id,
                     )  # fmt: skip
                     break
-                if number % _LOG_EVERY == 0 or number == len(plan.queries):
+                if number % LOG_EVERY == 0 or number == len(plan.queries):
                     logger.info("run %s: %d of %d queries done", run_id, number, len(plan.queries))
     finally:
         cache.close()
@@ -1176,15 +1208,14 @@ def vector_keys(variants: Sequence[str]) -> list[str]:
     """The ``progress.jsonl`` vector keys of a run, main systems first (DESIGN.md §10.4)."""
     keys = ["caption", "image"]
     for variant in variants:
-        match variant:
-            case "a-large":
-                keys.append(variant_vector_key("caption", variant))
-            case "a+r-fast":
-                pass  # only reranks: no vector of its own
-            case "b-dinov2" | "b-siglip2":
-                keys.append(variant_vector_key("image", variant))
-            case _:
-                raise ValueError(f"variant {variant!r} has no vector array in this run")
+        if variant == A_LARGE:
+            keys.append(variant_vector_key("caption", variant))
+        elif variant == A_R_FAST:
+            pass  # only reranks: no vector of its own
+        elif variant in OPEN_WEIGHT_VARIANTS:
+            keys.append(variant_vector_key("image", variant))
+        else:
+            raise ValueError(f"variant {variant!r} has no vector array in this run")
     return keys
 
 
@@ -1301,12 +1332,10 @@ def _copied_calls(run_dir: Path, config_json: Mapping[str, Any]) -> bytes:
     """The calls file of the run a replay replays, to be copied byte for byte ahead of the replay's own calls
     (DESIGN.md §5.9). The source run is the replay's sibling directory ``replay_of``."""
     source = run_dir.parent / config_json["replay_of"]
-    paths = sorted(source.glob("calls_*.jsonl"))
-    if len(paths) != 1:
-        raise FileNotFoundError(f"{source} must hold exactly one calls_{{ts}}.jsonl to copy, found {len(paths)}")
-    data = paths[0].read_bytes()
+    path, _ = find_artifact(source, "calls")
+    data = path.read_bytes()
     if data and not data.endswith(b"\n"):
-        raise ProgressLogError(f"{paths[0]} does not end with a newline: it is not a complete calls file")
+        raise ProgressLogError(f"{path} does not end with a newline: it is not a complete calls file")
     return data
 
 
@@ -1328,16 +1357,10 @@ def _estimate_eligible(
 
 def run_config_json(run_dir: Path) -> dict[str, Any]:
     """The parsed ``run_config_{ts}.json`` of ``run_dir``."""
-    path, _ = run_config_path(run_dir)
+    path, _ = find_run_config(run_dir)
     loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     return loaded
 
-
-def run_config_path(run_dir: Path) -> tuple[Path, str]:
-    paths = sorted(run_dir.glob("run_config_*.json"))
-    if len(paths) != 1:
-        raise FileNotFoundError(f"{run_dir} must hold exactly one run_config_{{ts}}.json, found {len(paths)}")
-    return paths[0], paths[0].stem.removeprefix("run_config_")
 
 
 def materialize(run_dir: Path) -> Materialization:
@@ -1353,7 +1376,7 @@ def materialize(run_dir: Path) -> Materialization:
     killed mid-pass, and running it again gives the same files. A partial final line of the
     log is dropped with a warning; an unparseable earlier one is a :class:`ProgressLogError`.
     """
-    config_path, timestamp = run_config_path(run_dir)
+    config_path, timestamp = find_run_config(run_dir)
     progress_path = run_dir / PROGRESS_NAME
     if not progress_path.is_file():
         raise FileNotFoundError(f"{progress_path} does not exist: there is nothing to materialise")

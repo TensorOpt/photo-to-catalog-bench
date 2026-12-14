@@ -104,9 +104,15 @@ def test_an_unknown_variant_is_an_argument_error(world: World) -> None:
     assert exit_info.value.code == 2
 
 
-def test_a_local_model_error_exits_1_and_keeps_the_log(world: World) -> None:
+@pytest.mark.parametrize("failure", [RuntimeError("CUDA out of memory"), LocalEmbeddingError("not finite")])
+def test_a_local_model_error_exits_1_logs_the_batch_and_keeps_the_log(
+    world: World, failure: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
     world.loader.fail_on_call = 1
-    world.loader.failure = LocalEmbeddingError("not finite")
+    world.loader.failure = failure
     assert index_build.main(world.args("--index", "image", "--gallery", "full", "--variant", "b-dinov2", "--confirm-cost")) == 1
     (directory,) = world.directories()
     assert {path.name for path in directory.iterdir()} == {BUILD_LOG_NAME}
+    (line,) = [json.loads(text) for text in (directory / BUILD_LOG_NAME).read_text().splitlines()]
+    assert line["status"] == "error" and line["error_code"] == "LocalEmbeddingError"
+    assert "batch 0 failed" in caplog.text and str(failure) in caplog.text

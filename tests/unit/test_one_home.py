@@ -77,3 +77,112 @@ def test_the_budget_and_the_cost_analysis_price_the_same_columns(world: RunWorld
     assert gpu_seconds_column("b-dinov2") == "v_b_dinov2_gpu_seconds"
     with pytest.raises(ValueError, match="not active"):
         components(A_LARGE, priced_models(config, ()), prices)
+
+
+# --- the audit's one-home items (DESIGN.md §9.3, §5.7) --------------------------------------------------------------
+
+
+def _sources(directory: str) -> dict[Path, str]:
+    return {path: path.read_text(encoding="utf-8") for path in sorted((ROOT / directory).rglob("*.py"))}
+
+
+def test_the_exit_codes_have_one_home_and_no_command_returns_a_bare_number() -> None:
+    import ast
+
+    from scripts import _cli
+
+    assert (_cli.EXIT_OK, _cli.EXIT_FAILED, _cli.EXIT_REFUSED) == (0, 1, 2)
+    offenders = []
+    for path, source in _sources("scripts").items():
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Return) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, int):
+                offenders.append(f"{path.name}:{node.lineno} returns {node.value.value}")
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id.startswith("EXIT_") for t in node.targets) and path.name != "_cli.py":
+                offenders.append(f"{path.name}:{node.lineno} defines {ast.unparse(node.targets[0])}")
+    assert offenders == []
+
+
+def test_the_timestamp_format_is_spelled_once() -> None:
+    from benchmark.common.timestamps import TIMESTAMP_FORMAT, timestamp_of
+
+    assert TIMESTAMP_FORMAT == "%Y%m%dT%H%M%SZ"
+    offenders = [
+        str(path.relative_to(ROOT))
+        for directory in ("benchmark", "scripts")
+        for path, source in _sources(directory).items()
+        if "%Y%m%dT%H%M%SZ" in source and path.name != "timestamps.py"
+    ]
+    assert offenders == []
+    from datetime import UTC, datetime, timedelta, timezone
+
+    assert timestamp_of(datetime(2026, 12, 14, 10, 15, 0, tzinfo=UTC)) == "20261214T101500Z"
+    assert timestamp_of(datetime(2026, 12, 14, 12, 15, 0, tzinfo=timezone(timedelta(hours=2)))) == "20261214T101500Z"  # always UTC
+
+
+def test_the_starting_clock_reads_the_start_once_and_then_the_later_clock() -> None:
+    from datetime import UTC, datetime
+
+    from scripts._cli import starting_clock
+
+    first, later = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 2, tzinfo=UTC)
+    clock = starting_clock(first, lambda: later)
+    assert [clock(), clock(), clock()] == [first, later, later]
+
+
+def test_the_run_progress_constants_are_the_runners() -> None:
+    from benchmark import runner, variability_run
+
+    assert variability_run.FIRST_SESSION is runner.FIRST_SESSION and variability_run.LOG_EVERY is runner.LOG_EVERY
+    assert not hasattr(variability_run, "_LOG_EVERY") and not hasattr(runner, "_LOG_EVERY")
+
+
+def test_the_artifact_names_are_spelled_in_io_csv_only() -> None:
+    import re
+
+    from benchmark import io_csv
+
+    pattern = re.compile(r"(run_config|per_query|result|calls|variability|query_vectors|metrics|comparison|latency_comparison|analysis)_(\{|\*)")
+    offenders = []
+    for path, source in _sources("benchmark").items():
+        if path.name == "io_csv.py":
+            continue
+        for number, line in enumerate(source.splitlines(), 1):
+            code = line.split("#")[0]
+            if code.lstrip().startswith(('"', "'", "`")) or '"""' in code or "``" in code:
+                continue  # docstrings and prose name the files; code must not build them
+            if re.search('f?"' + pattern.pattern, code):
+                offenders.append(f"{path.relative_to(ROOT)}:{number}")
+    assert offenders == []
+    assert io_csv.artifact_name("per_query", "20261214T101500Z") == "per_query_20261214T101500Z.csv"
+    assert io_csv.artifact_name("run_config", "T") == "run_config_T.json"
+    with pytest.raises(ValueError, match="unknown run artifact"):
+        io_csv.artifact_name("progress", "T")
+
+
+def test_one_function_finds_the_run_config_for_every_reader(tmp_path: Path) -> None:
+    from benchmark.io_csv import artifact_name, find_artifact, find_run_config
+
+    with pytest.raises(FileNotFoundError, match="exactly one run_config_"):
+        find_run_config(tmp_path)
+    (tmp_path / artifact_name("run_config", "20261214T101500Z")).write_text("{}")
+    (tmp_path / artifact_name("per_query", "20261214T101500Z")).write_text("")
+    path, timestamp = find_run_config(tmp_path)
+    assert path.name == "run_config_20261214T101500Z.json" and timestamp == "20261214T101500Z"
+    assert find_artifact(tmp_path, "per_query")[1] == "20261214T101500Z"
+    (tmp_path / artifact_name("run_config", "20261214T101501Z")).write_text("{}")
+    with pytest.raises(FileNotFoundError, match="found 2"):
+        find_run_config(tmp_path)
+
+
+def test_the_variant_ids_are_not_spelled_out_in_the_runner() -> None:
+    source = (ROOT / "benchmark" / "runner.py").read_text(encoding="utf-8")
+    code = "\n".join(line.split("#")[0] for line in source.splitlines())
+    assert '"a-large"' not in code and '"a+r-fast"' not in code and '"b-dinov2"' not in code and '"b-siglip2"' not in code
+
+
+def test_an_index_build_names_its_cache_mode() -> None:
+    from benchmark import index
+    from benchmark.common.cache import CacheMode
+
+    assert index.INDEX_BUILD_CACHE_MODE is CacheMode.READ_WRITE
+    assert "CacheMode.READ_WRITE" not in (ROOT / "benchmark" / "index.py").read_text(encoding="utf-8").replace("INDEX_BUILD_CACHE_MODE = CacheMode.READ_WRITE", "")

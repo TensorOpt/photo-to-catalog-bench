@@ -22,6 +22,7 @@ _COMMON_MODULES = (
     "benchmark.common.models",
     "benchmark.common.protocols",
     "benchmark.common.ranking",
+    "benchmark.common.timestamps",
 )
 
 # Import ``module``, then print every benchmark.* sys.modules key outside benchmark.common.

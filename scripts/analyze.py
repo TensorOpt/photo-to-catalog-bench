@@ -21,15 +21,14 @@ import sys
 
 from benchmark.analyze import analyze
 from benchmark.common.logging_setup import get_logger, setup_logging
+from benchmark.common.timestamps import timestamp_of
 from benchmark.config import ConfigError, load_config, load_prices
 from benchmark.evaluation.analysis import AnalysisError, Flags
 from benchmark.evaluation.stats import DegenerateFamilyMemberError
-from scripts._cli import DEFAULT_CONFIG, DEFAULT_PRICES, utc_now
+from scripts._cli import DEFAULT_CONFIG, DEFAULT_PRICES, EXIT_OK, EXIT_REFUSED, utc_now
 
 logger = get_logger(__name__)
 
-EXIT_REFUSED = 2
-_TIMESTAMP = "%Y%m%dT%H%M%SZ"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -51,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         logger.error("%s", exc)
         return EXIT_REFUSED
-    setup_logging(log_dir=config.paths.logs_dir, timestamp=started.strftime(_TIMESTAMP), name="analyze")
+    setup_logging(log_dir=config.paths.logs_dir, timestamp=timestamp_of(started), name="analyze")
     try:
         analyze(
             config,
@@ -66,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ConfigError, AnalysisError, DegenerateFamilyMemberError) as exc:  # ConfigError includes the failure limit
         logger.error("%s", exc)
         return EXIT_REFUSED
-    return 0
+    return EXIT_OK
 
 
 if __name__ == "__main__":

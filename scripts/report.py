@@ -18,17 +18,15 @@ import sys
 from pathlib import Path
 
 from benchmark.common.logging_setup import get_logger, setup_logging
+from benchmark.common.timestamps import timestamp_of
 from benchmark.config import ConfigError, load_config
 from benchmark.io_csv import SUMMARY_NAME
 from benchmark.report.build import REPORT_DIR, build_report, run_link
 from benchmark.report.formatting import ReportError
-from scripts._cli import DEFAULT_CONFIG, utc_now
+from scripts._cli import DEFAULT_CONFIG, EXIT_FAILED, EXIT_OK, EXIT_REFUSED, utc_now
 
 logger = get_logger(__name__)
 
-EXIT_FAILED = 1
-EXIT_REFUSED = 2
-_TIMESTAMP = "%Y%m%dT%H%M%SZ"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -46,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         logger.error("%s", exc)
         return EXIT_REFUSED
-    setup_logging(log_dir=config.paths.logs_dir, timestamp=started.strftime(_TIMESTAMP), name="report")
+    setup_logging(log_dir=config.paths.logs_dir, timestamp=timestamp_of(started), name="report")
     run_dir = config.paths.runs_dir / args.run
     try:
         for related in args.related_run:
@@ -61,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:  # clearing or writing the report directory failed: it may be half written
         logger.error("could not write the report: %s", exc)
         return EXIT_FAILED
-    return 0
+    return EXIT_OK
 
 
 if __name__ == "__main__":

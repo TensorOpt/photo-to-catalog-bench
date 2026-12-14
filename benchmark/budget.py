@@ -29,7 +29,7 @@ from benchmark.config import (
     require_prices,
     rerank_unit_price,
 )
-from benchmark.io_csv import RUN_MODE_SMOKE
+from benchmark.io_csv import RUN_MODE_SMOKE, find_artifact, find_run_config
 from benchmark.pipelines import SEARCH_UNIT_BLOCK_DOCUMENTS
 from benchmark.pricing import (
     EMBED,
@@ -119,14 +119,15 @@ def _differences(config: Config, variants: Sequence[str], stored: Mapping[str, A
 
 def _read_run_config(run_dir: Path) -> dict[str, Any] | None:
     """The ``run_config_{ts}.json`` of ``run_dir``, or ``None`` for a directory that is not a readable run."""
-    paths = sorted(run_dir.glob("run_config_*.json"))
-    if len(paths) != 1:
-        logger.debug("%s holds no single run_config_{ts}.json: not a run", run_dir)
+    try:
+        path, _ = find_run_config(run_dir)
+    except FileNotFoundError as exc:
+        logger.debug("%s: not a run", exc)
         return None
     try:
-        loaded = json.loads(paths[0].read_text(encoding="utf-8"))
+        loaded = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        logger.warning("%s is not valid JSON (%s): skipped when looking for a smoke run", paths[0], exc)
+        logger.warning("%s is not valid JSON (%s): skipped when looking for a smoke run", path, exc)
         return None
     return loaded if isinstance(loaded, dict) else None
 
@@ -211,10 +212,10 @@ def _averages(run_dir: Path, columns: Sequence[str], refused_column: Mapping[str
     """The mean of each of ``columns`` over the rows of the source run's ``per_query_{ts}.csv`` (a smoke run, or the measured run a variability run repeats) with the cell filled.
     ``refused_column`` names the ``*_refused`` column that leaves a refused query out of a caption-pipeline column;
     ``None`` (the image pipeline) uses every query (DESIGN.md §9.6)."""
-    paths = sorted(run_dir.glob("per_query_*.csv"))
-    if not paths:
-        raise ConfigError(f"{run_dir} has no per_query_{{ts}}.csv: the run is not materialised")
-    path = paths[0]
+    try:
+        path, _ = find_artifact(run_dir, "per_query")
+    except FileNotFoundError as exc:
+        raise ConfigError(f"{exc}: the run is not materialised") from exc
     with path.open(newline="", encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
     if not rows:

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import tomllib
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -14,6 +15,7 @@ import pytest
 
 from benchmark.common.cache import CacheMode
 from benchmark.config import ConfigError
+from benchmark.providers.local_image import LocalEmbeddingError
 from benchmark.variability_run import plan_variability
 from scripts import run
 from tests.unit.index_world import ROOT
@@ -279,6 +281,67 @@ def test_a_proxy_cache_hit_exits_non_zero_and_a_resume_continues_after_the_fix(c
     assert run_config_of(measured)["materialized"] is True and len(read_csv_rows(next(measured.glob("per_query_*.csv")))) == 6
 
 
+def test_a_resume_without_a_matching_smoke_run_logs_that_no_estimate_is_available_and_continues(
+    cli: Cli, caplog: pytest.LogCaptureFixture
+) -> None:
+    cli.main("--smoke")
+    (smoke,) = cli.runs
+    cli.world.stubs.act_on(cli.world.measured[0], "kill")
+    with pytest.raises(Killed):
+        cli.main("--confirm-cost")
+    cli.world.stubs.plan.clear()
+    measured = cli.runs[-1]
+    shutil.rmtree(smoke)  # the estimate's source is gone
+    with caplog.at_level(logging.INFO):
+        assert cli.main("--resume", measured.name) == 0  # the approval is inherited (DESIGN.md §9.6)
+    assert "no estimate is available" in caplog.text and "run --smoke" not in caplog.text
+    assert run_config_of(measured)["materialized"] is True and len(read_csv_rows(next(measured.glob("per_query_*.csv")))) == 6
+
+
+def test_a_new_run_without_a_matching_smoke_run_is_still_refused(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--confirm-cost") == 2
+    assert "run `bench run --smoke` first" in caplog.text and cli.calls == 0
+
+
+def test_a_second_run_in_the_same_second_is_refused_before_any_client_and_names_the_directory(
+    cli: Cli, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    moment = datetime(2026, 12, 14, 10, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(run, "utc_now", lambda: moment)
+    assert cli.main("--smoke") == 0
+    (first,) = cli.runs
+    built: list[str] = []
+    monkeypatch.setattr(run, "make_client_factory", lambda *_: built.append("factory") or cli.world.stubs.factory)
+    calls, before = cli.calls, {path.name: path.read_bytes() for path in first.iterdir()}
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--smoke") == 2
+    assert str(first) in caplog.text and "Traceback" not in caplog.text
+    assert built == [] and cli.calls == calls and cli.runs == [first]
+    assert {path.name: path.read_bytes() for path in first.iterdir()} == before  # the finished run is untouched
+
+
+def test_a_variability_run_in_the_same_second_as_an_existing_run_is_refused(
+    cli: Cli, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    source = measured_run(cli)
+    monkeypatch.setattr(run, "utc_now", lambda: datetime.strptime(source.name, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC))
+    calls = cli.calls
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--variability", source.name, "--confirm-cost") == 2
+    assert str(source) in caplog.text and cli.calls == calls
+
+
+def test_materialize_of_a_replay_is_refused_for_that_reason(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    assert cli.main("--smoke") == 0
+    (smoke,) = cli.runs
+    config_path = next(smoke.glob("run_config_*.json"))
+    config_path.write_text(config_path.read_text().replace('"run_mode": "smoke"', '"run_mode": "replay"'))
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--materialize", smoke.name) == 2
+    assert "replay" in caplog.text and "materialised when it finishes" in caplog.text and "Traceback" not in caplog.text
+
+
 def test_a_resume_checks_prices_and_the_config_first(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
     cli.main("--smoke")
     cli.world.stubs.act_on(cli.world.measured[0], "kill")
@@ -471,14 +534,16 @@ def test_prices_are_checked_before_the_open_weight_model_is_loaded(tmp_path: Pat
     assert cli.world.loader.calls == []
 
 
-def test_a_local_model_error_exits_1_and_resume_continues(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from benchmark.providers.local_image import LocalEmbeddingError
-
+@pytest.mark.parametrize("failure", [RuntimeError("CUDA out of memory"), LocalEmbeddingError("not finite")])
+def test_a_local_model_error_exits_1_logs_it_and_resume_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
     cli = Cli(tmp_path, monkeypatch, variant_indexes=("b-dinov2",))
     write_run_prices(tmp_path, GPU_RUN_PRICES)
     cli.world.loader.fail_on_call = 2
-    cli.world.loader.failure = LocalEmbeddingError("not finite")
+    cli.world.loader.failure = failure
     assert cli.main("--smoke", "--variant", "b-dinov2") == 1
+    assert "a local model failed" in caplog.text and str(failure) in caplog.text
     (run_dir,) = cli.runs
     assert len(read_jsonl(run_dir / "progress.jsonl")) == 1  # the first query is kept
     cli.world.loader.fail_on_call = None

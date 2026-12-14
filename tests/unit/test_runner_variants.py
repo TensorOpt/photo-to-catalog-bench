@@ -167,7 +167,7 @@ def test_an_aborted_variant_run_resumes_after_the_fix_and_materialises(world: Ru
     from benchmark.runner import materialize, plan_resume
 
     world.loader.fail_on_call = len(world.warmup) + 3
-    with pytest.raises(RuntimeError, match="gave up"):
+    with pytest.raises(LocalEmbeddingError, match="gave up"):
         world.run(variants=("b-dinov2",))
     run_dir = world.only_run()
     world.loader.fail_on_call = None  # the GPU is fixed
@@ -201,7 +201,27 @@ def test_resume_checks_the_resolved_revisions_against_the_run(world: RunWorld) -
     plan = plan_resume(world.config, run_id, load=world.loader)
     assert {v: m.resolved.record() for v, m in plan.variant_models.items()} == stored["resolved_models"] and plan.queries == ()
     with pytest.raises(ConfigError, match="open-weight models differ"):
-        plan_resume(world.config, run_id, load=Loader(revision="f" * 40))
+        plan_resume(world.config, run_id, load=Loader(dimension=world.loader.dimension + 1))
+
+
+def test_resume_loads_the_recorded_revision_after_the_hub_moved_on(world: RunWorld) -> None:
+    from benchmark.runner import plan_resume
+
+    world.loader.fail_on_call = len(world.warmup) + 3
+    with pytest.raises(LocalEmbeddingError):
+        world.run(variants=("b-dinov2",))
+    run_dir = world.only_run()
+    world.loader.fail_on_call = None
+    world.loader.revision = "f" * 40  # `main` moved after the run started
+    assert world.loader.calls is not None
+    world.loader.calls.clear()
+    world.loader.configs.clear()
+    plan = plan_resume(world.config, run_dir.name, load=world.loader)
+    assert [config.revision for config in world.loader.configs] == [SHA]  # asked for the recorded commit, not `main`
+    assert plan.variant_models["b-dinov2"].resolved.revision == SHA
+    world.resume(run_dir.name)
+    assert len(read_csv_rows(next(run_dir.glob("per_query_*.csv")))) == len(world.measured)
+    assert run_config_of(run_dir)["resolved_models"]["b-dinov2"]["revision"] == SHA
 
 
 def test_resume_of_a_variant_run_continues_where_it_stopped(world: RunWorld) -> None:

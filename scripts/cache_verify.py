@@ -13,6 +13,7 @@ from benchmark.common.cache import verify_cache
 from benchmark.common.logging_setup import get_logger, setup_logging
 from benchmark.config import ConfigError
 from scripts._cache_cli import load_existing_cache, parse_args
+from scripts._cli import EXIT_FAILED, EXIT_OK, EXIT_REFUSED
 
 logger = get_logger(__name__)
 
@@ -33,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
         config, cache = load_existing_cache(args.config)
     except ConfigError as exc:
         logger.error("%s", exc)
-        return 2
+        return EXIT_REFUSED
     try:
         report = verify_cache(cache, sample=args.sample, seed=config.seed)
     finally:
@@ -46,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     lines += [f"- mismatched: {ns} {key}" for ns, key in report.mismatched]
     lines += [f"- corrupt: {ns} {key}" for ns, key in report.corrupt]
     sys.stdout.write("\n".join(lines) + "\n")
-    return 0 if report.ok else 1
+    return EXIT_OK if report.ok else EXIT_FAILED
 
 
 if __name__ == "__main__":

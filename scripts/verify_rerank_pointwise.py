@@ -32,7 +32,7 @@ from benchmark.verify import (
     select_rerank,
     write_report,
 )
-from scripts._cli import make_http_client
+from scripts._cli import EXIT_FAILED, EXIT_OK, make_http_client
 from scripts._verify_cli import add_common_arguments, run_verify_command
 
 
@@ -58,7 +58,7 @@ def check(args: argparse.Namespace, config: Config, prices: Prices | None, check
     write_report(report, RERANK_POINTWISE_FILE, checked_at, config.paths.verify_dir)
     costs = {model_id: rerank_cost(prices, model_id, usage) for model_id, usage in usages.items()}
     sys.stdout.write(render_rerank_pointwise(report, costs))
-    return 0 if all(entry["pointwise_passed"] for entry in report["models"]) else 1
+    return EXIT_OK if all(entry["pointwise_passed"] for entry in report["models"]) else EXIT_FAILED
 
 
 def main(argv: list[str] | None = None) -> int:

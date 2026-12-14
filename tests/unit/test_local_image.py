@@ -218,9 +218,13 @@ class FakeBackend:
         self.events, self.dimension = events, dimension
         self.sizes: list[tuple[int, int]] = []
         self.override: np.ndarray | None = None
+        self.forward_error: Exception | None = None
+        self.preprocess_error: Exception | None = None
 
     def preprocess(self, images: Sequence[Image.Image]) -> Any:
         self.events.append("preprocess")
+        if self.preprocess_error is not None:
+            raise self.preprocess_error
         self.sizes = [image.size for image in images]
         return [np.asarray(image, dtype=np.float32).mean() for image in images]
 
@@ -229,6 +233,8 @@ class FakeBackend:
 
     def forward(self, pixel_values: Any) -> np.ndarray:
         self.events.append("forward")
+        if self.forward_error is not None:
+            raise self.forward_error
         if self.override is not None:
             return self.override
         out = np.zeros((len(pixel_values), self.dimension), dtype=np.float32)
@@ -335,6 +341,44 @@ def test_a_non_finite_output_is_a_local_error() -> None:
         embedder.embed_image_queries([image_bytes(1)])
 
 
+class FakeOutOfMemoryError(RuntimeError):
+    """Stands in for ``torch.OutOfMemoryError``, a ``RuntimeError`` subclass."""
+
+
+@pytest.mark.parametrize("error", [RuntimeError("CUDA error"), FakeOutOfMemoryError("CUDA out of memory"), ValueError("bad shape")])
+def test_an_exception_of_the_model_is_wrapped_with_its_cause(error: Exception) -> None:
+    embedder, backend, _ = make_embedder()
+    backend.forward_error = error
+    with pytest.raises(LocalEmbeddingError, match=type(error).__name__) as raised:
+        embedder.embed_image_queries([image_bytes(1)])
+    assert raised.value.__cause__ is error
+    assert embedder.read_call() is None
+
+
+def test_an_exception_of_the_processor_is_wrapped_with_its_cause() -> None:
+    embedder, backend, _ = make_embedder()
+    backend.preprocess_error = RuntimeError("processor broke")
+    with pytest.raises(LocalEmbeddingError) as raised:
+        embedder.embed_image_documents([image_bytes(1)])
+    assert raised.value.__cause__ is backend.preprocess_error
+
+
+def test_an_undecodable_image_is_a_local_error_with_the_decode_error_as_cause() -> None:
+    embedder, _, _ = make_embedder()
+    with pytest.raises(LocalEmbeddingError, match="decode") as raised:
+        embedder.embed_image_queries([b"not an image"])
+    assert isinstance(raised.value.__cause__, ValueError)
+
+
+def test_a_local_error_of_the_backend_is_not_wrapped_twice() -> None:
+    embedder, backend, _ = make_embedder()
+    error = LocalEmbeddingError("2D")
+    backend.forward_error = error
+    with pytest.raises(LocalEmbeddingError) as raised:
+        embedder.embed_image_queries([image_bytes(1)])
+    assert raised.value is error
+
+
 def test_a_failed_call_leaves_no_stale_metadata() -> None:
     embedder, backend, _ = make_embedder(readings_ms=(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0))
     embedder.embed_image_queries([image_bytes(1)])
@@ -342,12 +386,6 @@ def test_a_failed_call_leaves_no_stale_metadata() -> None:
     with pytest.raises(LocalEmbeddingError):
         embedder.embed_image_queries([image_bytes(1)])
     assert embedder.read_call() is None
-
-
-def test_an_undecodable_image_is_a_local_error() -> None:
-    embedder, _, _ = make_embedder()
-    with pytest.raises(ValueError, match="decode"):
-        embedder.embed_image_queries([b"junk"])
 
 
 def test_the_cache_scope_names_the_resolved_revision() -> None:
@@ -536,6 +574,15 @@ def test_load_resolves_the_revision_to_a_sha_and_pins_the_files_to_it(fake_libra
 def test_a_configured_revision_is_resolved_too(fake_libraries: list[Any]) -> None:
     load_variant("b-dinov2", variant_config(revision="main"))
     assert ("resolve_revision", "facebook/dinov2-large", "main") in fake_libraries
+
+
+def test_a_commit_sha_is_loaded_as_it_is_without_asking_the_hub(fake_libraries: list[Any]) -> None:
+    other = "f" * 40
+    loaded = load_variant("b-dinov2", variant_config(revision=other))
+    assert loaded.resolved.revision == other
+    assert not any(entry[0] == "resolve_revision" for entry in fake_libraries if isinstance(entry, tuple))
+    loads = {entry[0]: entry for entry in fake_libraries if isinstance(entry, tuple) and entry[0] in ("AutoModel", "BitImageProcessorPil")}
+    assert loads["AutoModel"][2]["revision"] == other and loads["BitImageProcessorPil"][2]["revision"] == other
 
 
 def test_siglip2_loads_only_the_vision_tower_with_its_own_processor(fake_libraries: list[Any]) -> None:
