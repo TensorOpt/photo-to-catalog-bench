@@ -1,8 +1,18 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.52, ready for implementation after the section 2 checks
+Status: design v2.8.53, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.53
+
+Settled with TO-239 (variability runs, 5.8):
+- **Sample.** `derive_rng(seed, "variability_sample", <source run_id>)` permutes the source run's measured `query_id`s (from its `per_query_{ts}.csv`) sorted ascending; the first `n_queries` are taken, so a larger sample extends a smaller one. Pairs run query-major in that order, repeats `0..R-1` within each query.
+- **Source run.** A materialised measured run or replay that is not a smoke run. The variability run's `models.vlm`, `models.embed` and prompt hash must equal the source's; it searches only the source's recorded text index. Its `run_config_{ts}.json` copies `query_set`, `gallery` and `rerank_billing_unit` from the source, has `variants: []` and lists the text index only.
+- **Calls.** `phase = variability`, `pipeline = caption`, `system = A-rep<i>` for the VLM and caption-embedding calls. `A-rep<i>` has one home, shared by the run and `analyze`.
+- **Proxy cache-hit abort** applies to variability runs too: a cached caption would fake identical repeats. The aborted pair writes no progress line, so a resume runs it again.
+- **No failure limit** for variability runs (exit 0); diagnostics count distinct sampled queries in `n_queries` and (query, repeat) pairs in `failures` and `refusals`.
+- **Invalid combinations (9.3):** `--variability` with `--estimate-from`, `--smoke`, `--resume` or `--materialize` (besides `--query-set`, `--gallery`, `--variant`); resume and materialise of a variability run go by its stored `run_mode`.
 
 ### Changes in v2.8.52
 
@@ -1175,7 +1185,7 @@ bench cache purge --namespace <ns>
 bench cache verify [--sample N]
 ```
 
-- **Invalid combinations fail at once** with a config error: `--query-set`, `--gallery` or `--variant` with `--variability`, `--resume` or `--materialize` (they take all three from the source run; otherwise `--query-set` and `--gallery` default to `defaults.query_set` and `defaults.gallery`); `index build --index text` with any `--variant`; `index build` with `--variant a-large` or `a+r-fast` (they need no index); `--variant a-large` while `variants.a-large.model_id` is null; `--gallery small-spin` with `--query-set mvr` or the reverse; `--smoke` with `--query-set spin` or `--gallery small-spin`; `--confirm-cost` or `--estimate-from` with `--smoke` or `--materialize`; `replay --confirm-cost` without `--fill-missing-rerank`; `analyze` on a run with an untestable family member without `--allow-degenerate` (6.5); `analyze --run` given a run whose `run_mode` is `variability` (it belongs in `--variability-run`); `replay --run` given a variability run or a run with `materialized: false`.
+- **Invalid combinations fail at once** with a config error: `--query-set`, `--gallery` or `--variant` with `--variability`, `--resume` or `--materialize` (they take all three from the source run; otherwise `--query-set` and `--gallery` default to `defaults.query_set` and `defaults.gallery`); `index build --index text` with any `--variant`; `index build` with `--variant a-large` or `a+r-fast` (they need no index); `--variant a-large` while `variants.a-large.model_id` is null; `--gallery small-spin` with `--query-set mvr` or the reverse; `--smoke` with `--query-set spin` or `--gallery small-spin`; `--confirm-cost` or `--estimate-from` with `--smoke` or `--materialize`; `replay --confirm-cost` without `--fill-missing-rerank`; `--variability` with `--estimate-from` or `--smoke`; `analyze` on a run with an untestable family member without `--allow-degenerate` (6.5); `analyze --run` given a run whose `run_mode` is `variability` (it belongs in `--variability-run`); `replay --run` given a variability run or a run with `materialized: false`.
 - `--variant` (repeatable) adds that variant to every query in the same pass, so variants are paired with the main systems on the same queries; scheduling is in 5.1 (`a+r-fast` inside the caption pipeline, the others as their own pipelines). The latency warm-up (5.3) runs every active pipeline, variants included, so local GPU kernels are warm before the first measured query. Variant indexes must be built first (`index build --variant`).
 - The verify commands exit non-zero when their check fails (`passed` or `pointwise_passed` false), after writing their JSON file and printing the summary. A proxy cache hit (`is_proxy_cache_hit`, 5.3) on any verify request aborts the command with exit 1 before any JSON file is written.
 - Index directories are named `<index>-<gallery>-<resolution>-<model>-<cfg8>`, where `<model>` has every `/` replaced by `--` (`facebook--dinov2-large`) and `<cfg8>` is the first 8 hex characters of the SHA-256 of the canonical JSON of every index-relevant setting (model ID and revision, dimension, input type, `doc_char_cap`, `doc_byte_cap`, the template hash, preprocessing, gallery). Example: `image-full-small-embed-v5.0-pro-3fa2c19e`; text indexes omit the resolution.
