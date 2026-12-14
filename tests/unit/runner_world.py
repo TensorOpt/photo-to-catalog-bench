@@ -364,6 +364,7 @@ def build_run_world(
     n_products: int = N_PRODUCTS,
     texts: Mapping[str, str] | None = None,
     variant_indexes: Sequence[str] = (),
+    variant_dimension: int = DIM,
 ) -> RunWorld:
     """Prepared data with queries and doc texts the stub reranker reads, full-gallery text and image indexes, config."""
     texts = {product_id(i): doc_text(i) for i in range(n_products)} | dict(texts or {})
@@ -382,7 +383,7 @@ def build_run_world(
         for index, make in (("text", text_embedder), ("image", image_embedder)):
             plan = plan_build(config, prices, index=index, gallery="full")
             build_index(plan, make(index_cache)[0], confirm_cost=True, clock=FakeClock())
-        build_loader = Loader()
+        build_loader = Loader(dimension=variant_dimension)
         gpu_prices = load_prices(write_prices(root, GPU_PRICES_YAML))
         for variant in variant_indexes:  # the variants' image indexes, built through the stub GPU embedder
             plan = plan_build(config, gpu_prices, index="image", gallery="full", variant=variant, load=build_loader)
@@ -391,4 +392,4 @@ def build_run_world(
     finally:
         index_cache.close()
     write_prices(root)
-    return RunWorld(root, config, prepared, stubs or Stubs(), FakeClock(), measured, warmup, smoke, Loader())
+    return RunWorld(root, config, prepared, stubs or Stubs(), FakeClock(), measured, warmup, smoke, Loader(dimension=variant_dimension))

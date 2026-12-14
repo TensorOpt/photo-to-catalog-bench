@@ -222,3 +222,31 @@ def test_resume_of_a_variant_run_continues_where_it_stopped(world: RunWorld) -> 
 def test_a_smoke_resolved_variant_record_is_what_a_resolved_variant_reports() -> None:
     resolved = ResolvedVariant("b-dinov2", "facebook/dinov2-large", SHA, "BitImageProcessorPil", 3, 8, 224)
     assert resolved.record() == {"hf_model": "facebook/dinov2-large", "revision": SHA, "processor_class": "BitImageProcessorPil", "dimension": 8}
+
+
+WIDE = 6  # the variants' vector width, unlike the embedding dimension (4): DINOv2 is 1024 and SigLIP2 1152 in production
+
+
+def test_variant_vectors_have_the_variants_width_not_the_embedding_dimension(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, variant_indexes=("b-dinov2",), variant_dimension=WIDE)
+    world.run(variants=("b-dinov2",))
+    stored = run_config_of(world.only_run())
+    assert stored["embedding_dimension"] == 4 and stored["resolved_models"]["b-dinov2"]["dimension"] == WIDE
+    with np.load(only_files(world, "query_vectors"), allow_pickle=False) as data:
+        assert data["image_vectors__b-dinov2"].shape == (len(world.measured), WIDE)
+        assert data["image_vectors"].shape == (len(world.measured), 4)
+    from tests.unit.test_replay import replay
+
+    _, result = replay(world, world.only_run().name)
+    with np.load(next(result.run_dir.glob("query_vectors_*.npz")), allow_pickle=False) as data:
+        assert data["image_vectors__b-dinov2"].shape == (len(world.measured), WIDE)
+
+
+def test_a_replay_of_a_run_with_a_large_and_an_open_weight_variant(tmp_path: Path) -> None:
+    """a-large has no ``hf_model``: the owner lookup must skip it rather than read its block."""
+    from tests.unit.test_replay import rankings, replay
+
+    world = build_run_world(tmp_path, variant_indexes=("b-dinov2",))
+    world.run(variants=("a-large", "b-dinov2"))
+    _, result = replay(world, world.only_run().name)
+    assert {"a-large", "b-dinov2"} <= rankings(result.run_dir).keys()
