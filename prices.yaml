@@ -2,20 +2,20 @@ currency: USD
 models:
   embed-v5.0-pro:
     unit: per_1m_tokens
-    input: 0.12                       # text tokens; third-party listing; confirm on Cohere's pricing page
-    image_input: null                 # image tokens (section 2 item 7); equal to input if one rate applies
-    source: https://llm-stats.com/models/embed-v5.0-pro
-    looked_up: 2026-12-11
+    input: 0.12                       # text tokens
+    image_input: 0.40                 # image tokens (section 2 item 7)
+    source: Cohere pricing, read and given by the owner
+    looked_up: 2026-12-14
   rerank-v5.0-pro:
-    unit: null                        # per_1m_tokens | per_1k_search_units (section 2 item 8)
-    input: null
-    source: null
-    looked_up: null
+    unit: per_1m_tokens               # per_1m_tokens | per_1k_search_units (section 2 item 8)
+    input: 0.05
+    source: Cohere pricing, read and given by the owner
+    looked_up: 2026-12-14
   rerank-v5.0-fast:
-    unit: null
-    input: null
-    source: null
-    looked_up: null
+    unit: per_1m_tokens
+    input: 0.02
+    source: Cohere pricing, read and given by the owner
+    looked_up: 2026-12-14
   PIN_BEFORE_RUN:                     # the pinned VLM's model ID
     unit: per_1m_tokens
     input: null

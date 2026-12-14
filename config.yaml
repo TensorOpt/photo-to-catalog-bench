@@ -35,19 +35,19 @@ models:
     model_id: embed-v5.0-pro
     base_url: https://api.cohere.com
     api_key: ${COHERE_API_KEY}
-    output_dimension: null            # set from section 2 item 7; index build and run refuse null
+    output_dimension: 2048            # section 2 item 7: the API default (256 to 2048 supported); index build and run refuse null
     embedding_type: float
     truncate: NONE
     batch_size_text: 96
-    batch_size_image: null            # set from section 2 item 7
+    batch_size_image: 96              # section 2 item 7: "up to 96 images" per call (docs/data-notes.md)
   rerank:
     provider: cohere
     model_id: rerank-v5.0-pro
     base_url: https://api.cohere.com
     api_key: ${COHERE_API_KEY}
-    max_tokens_per_doc: 4096          # confirm in section 2 item 8
+    max_tokens_per_doc: 4096          # section 2 item 8: the documented default
     query_budget_tokens: 0            # > 0 only if the limit covers query + document (section 2 item 8)
-    billing_unit: null                # tokens | search_units, set from section 2 item 8; covers Pro and Fast; run refuses null
+    billing_unit: tokens              # tokens | search_units; section 2 item 8: both models report and bill input tokens; run refuses null
     pointwise_tolerance: 1.0e-3        # floor; actual tolerance max(this, 3 x noise floor), section 2 item 8
     pointwise_cache: true             # false after a failed pointwise check: whole-request rerank keys
   vlm:
@@ -65,7 +65,7 @@ variants:
   a-large:   {model_id: null}       # set to use; every other field inherits from models.vlm, and
                                     # provider, base_url, api_key, temperature, max_tokens, max_tokens_field,
                                     # extra_params may be overridden
-  a+r-fast:  {rerank_model_id: rerank-v5.0-fast}  # confirm ID in section 2 item 8
+  a+r-fast:  {rerank_model_id: rerank-v5.0-fast}  # ID confirmed in section 2 item 8
   b-dinov2:  {hf_model: facebook/dinov2-large, revision: null, dtype: fp16, preprocess: pad, image_size: 224, batch_size: 64}   # null: resolved to the commit SHA at load (4.8)
   b-siglip2: {hf_model: google/siglip2-so400m-patch14-384, revision: null, dtype: fp16, preprocess: pad, image_size: 384, batch_size: 64}
 

@@ -339,3 +339,28 @@ Read on 2026-12-14 from `docs.cohere.com` (`/docs/models`, `/docs/embeddings`, `
 - Deprecation date: none announced.
 
 Rate limits (`/docs/rate-limits`, not per model): Embed 2,000 inputs/min (trial and production); Embed (Images) 5 inputs/min on a trial key, 400 inputs/min on a production key; Rerank 10 requests/min trial, 1,000 requests/min production.
+
+## Section 2 items 7 and 8: values set (2026-12-14)
+
+Confirmed by the owner on 2026-12-14 and written to `config.yaml` and `prices.yaml`:
+
+- `models.embed.output_dimension: 2048` (the API default), `models.embed.batch_size_image: 96`.
+- `models.rerank.billing_unit: tokens`; `max_tokens_per_doc: 4096`, `query_budget_tokens: 0` and `pointwise_cache: true` unchanged; `variants.a+r-fast.rerank_model_id: rerank-v5.0-fast` confirmed.
+- Prices, read from Cohere's pricing and given by the owner (no public page lists them): `embed-v5.0-pro` $0.12 per 1M text tokens and $0.40 per 1M image tokens; `rerank-v5.0-pro` $0.05 and `rerank-v5.0-fast` $0.02 per 1M input tokens, no output charge. Rerank 5 is billed by tokens, not by the search units of earlier Rerank versions.
+- The owner's key is a production key: 400 image inputs/min, 2,000 text inputs/min, 1,000 rerank requests/min (the documented limits above).
+- Item 10 (model proxy): not used; `proxy.layer` and `proxy.epoch` stay null.
+
+Working image embedding request (what the Cohere connector sends, `POST https://api.cohere.com/v2/embed`, accepted in the cross-modal check; with `output_dimension` null, as in that check, the field is omitted):
+
+```json
+{
+  "model": "embed-v5.0-pro",
+  "images": ["data:image/jpeg;base64,<base64 of the JPEG>"],
+  "input_type": "search_query",
+  "output_dimension": 2048,
+  "embedding_types": ["float"],
+  "truncate": "NONE"
+}
+```
+
+Still open after items 7 and 8, to be measured by the image index probe (`index build` without `--confirm-cost`): the number of tokens billed per catalog image and the usage field that carries it; whether 1-channel greyscale JPEGs are accepted (the probe sample may not contain one).
