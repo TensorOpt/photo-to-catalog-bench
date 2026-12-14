@@ -175,7 +175,18 @@ def test_an_unexpected_error_stops_the_level_and_is_raised(fail_on_call: int) ->
     assert time.monotonic() - started < 10.0  # the other threads stopped; they did not run the 30 s
 
 
-def test_an_interrupt_of_the_calling_thread_releases_the_threads_at_the_barrier() -> None:
+def test_an_interrupt_of_the_calling_thread_releases_the_threads_at_the_barrier(monkeypatch: pytest.MonkeyPatch) -> None:
+    # If the production abort regresses, the pool's threads wait at the barrier for ever and pytest never exits;
+    # the test aborts every barrier it saw in the ``finally`` so that the failure is reported and the process ends.
+    barriers: list[threading.Barrier] = []
+    real_barrier = threading.Barrier
+
+    class RecordingBarrier(real_barrier):  # type: ignore[valid-type, misc]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            barriers.append(self)
+
+    monkeypatch.setattr(threading, "Barrier", RecordingBarrier)
     first_reads_started = threading.Event()
     release_first_reads = threading.Event()
 
@@ -204,8 +215,14 @@ def test_an_interrupt_of_the_calling_thread_releases_the_threads_at_the_barrier(
     thread = threading.Thread(target=run, daemon=True)
     started = time.monotonic()
     thread.start()
-    thread.join(10.0)
-    assert not thread.is_alive(), "probe_level hangs after an interrupt"
+    try:
+        thread.join(10.0)
+        hung = thread.is_alive()
+    finally:
+        for barrier in barriers:
+            barrier.abort()  # frees the pool's threads when the production abort is missing
+        thread.join(10.0)
+    assert not hung, "probe_level hangs after an interrupt"
     assert time.monotonic() - started < 10.0
     assert len(outcome) == 1 and isinstance(outcome[0], KeyboardInterrupt)
 

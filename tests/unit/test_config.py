@@ -131,8 +131,6 @@ def _frozen_config_asserts(config: Config) -> None:
     assert config.stats.families.secondary.metrics == ("hit@5", "mrr@100", "total_ms")
     assert config.stats.exploratory_contrasts[0] == ("C", "B")
     assert config.variants.b_siglip2.image_size == 384
-    assert config.proxy.layer is None
-    assert math.isclose(config.http.timeout_s.vlm, 60.0, abs_tol=ABS_TOL)
 
 
 def test_shipped_config_loads_without_env() -> None:
@@ -161,6 +159,14 @@ def test_fixture_config_keeps_the_open_placeholders() -> None:
     assert config.variants.b_dinov2.revision is None
     assert config.variants.b_siglip2.revision is None
     assert config.variants.a_large.vlm is None
+    assert config.proxy.layer is None
+    assert config.proxy.epoch is None
+    assert math.isclose(config.http.timeout_s.vlm, 60.0, abs_tol=ABS_TOL)
+    assert config.http.fetch_workers == 512
+    assert config.models.rerank.max_tokens_per_doc == 4096
+    assert config.models.rerank.query_budget_tokens == 0
+    assert config.models.rerank.pointwise_cache is True
+    assert config.variants.b_dinov2.batch_size == 64
 
 
 def test_shipped_prices_load() -> None:
@@ -178,7 +184,6 @@ def test_shipped_prices_load() -> None:
     )
     for model_id in rerank_ids:
         assert rerank_unit_price(config.models.rerank.billing_unit, prices, model_id) > 0.0
-    assert prices.traffic_scenarios.queries_per_day == (1000, 10000)
 
 
 def test_fixture_prices_keep_the_open_placeholders() -> None:
@@ -190,7 +195,8 @@ def test_fixture_prices_keep_the_open_placeholders() -> None:
     assert set(prices.models) == {embed_id, *rerank_ids, PIN_BEFORE_RUN}
     embed = prices.models[embed_id]
     assert embed.unit == "per_1m_tokens"
-    assert embed.input is not None
+    assert math.isclose(embed.input or 0.0, 0.12, abs_tol=ABS_TOL)
+    assert prices.traffic_scenarios.queries_per_day == (1000, 10000)
     assert embed.image_input is None
     assert embed.looked_up is not None
     for model_id in rerank_ids:
@@ -434,8 +440,16 @@ def test_boundary_values_accepted(tmp_path: Path, dotted: str, value: Any) -> No
     assert isinstance(config, Config)
 
 
-def test_the_shipped_index_rate_limits_are_in_inputs_per_minute() -> None:
+def test_the_shipped_index_rate_limits_are_plausible_inputs_per_minute() -> None:
+    """The owner may raise them (DESIGN.md section 5.5); a value below 60 would be a per-second figure."""
     limits = load_config(SHIPPED_CONFIG).http.index_rate_limit_per_min
+    for limit in (limits.text, limits.image):
+        assert limit is None or limit >= 60.0
+
+
+def test_index_rate_limits_are_read_in_inputs_per_minute(tmp_path: Path) -> None:
+    raw = _set(_raw_config(), "http.index_rate_limit_per_min", {"text": 1800, "image": 360})
+    limits = _load(tmp_path, raw).http.index_rate_limit_per_min
     assert limits.text is not None and math.isclose(limits.text, 1800.0, abs_tol=ABS_TOL)
     assert limits.image is not None and math.isclose(limits.image, 360.0, abs_tol=ABS_TOL)
 

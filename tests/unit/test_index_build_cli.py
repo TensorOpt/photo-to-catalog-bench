@@ -24,6 +24,7 @@ from benchmark.io_csv import (
 )
 from benchmark.providers.inference import ProviderError, RateLimiter
 from scripts import index_build
+from tests.fixture_files import SHIPPED_CONFIG
 from tests.unit.index_world import (
     PRICES_YAML,
     ROOT,
@@ -266,7 +267,7 @@ class RateLimiterSpy:
     ("index", "gallery", "limits", "expected"),
     [
         ("text", "full", (120.0, 30.0), 120.0 / 60.0 / 3),  # batch_size_text is 3 in the test config
-        ("image", "small-mvr", (120.0, 30.0), 30.0 / 60.0 / 3),  # batch_size_image is 3
+        ("image", "small-mvr", (120.0, 30.0), 30.0 / 60.0 / 2),  # batch_size_image is 2: differs from the text size
         ("text", "full", (None, 30.0), None),
         ("image", "small-mvr", (120.0, None), None),
     ],
@@ -275,7 +276,7 @@ def test_the_limiter_rate_is_the_inputs_per_minute_over_sixty_over_the_batch_siz
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, index: str, gallery: str, limits: tuple[float | None, float | None], expected: float | None
 ) -> None:
     spy = RateLimiterSpy(monkeypatch)
-    world = World(tmp_path, monkeypatch, rate_limit_per_min=limits)
+    world = World(tmp_path, monkeypatch, rate_limit_per_min=limits, batch_image=2)
     assert index_build.main(world.args("--index", index, "--gallery", gallery, "--confirm-cost")) == 0
     assert len(spy.rates) == 1
     rate = spy.rates[0]
@@ -306,3 +307,19 @@ def test_a_limit_with_a_null_image_batch_size_cannot_give_a_rate(tmp_path: Path)
     with pytest.raises(ConfigError, match="batch_size_image"):
         index_request_rate(config, "image")
     assert index_request_rate(replace(config, http=replace(config.http, index_rate_limit_per_min=IndexRateLimits(None, None))), "image") is None
+
+
+@pytest.mark.parametrize("index", ["text", "image"])
+def test_the_shipped_limits_give_the_rate_of_their_own_batch_size(index: str) -> None:
+    """Whatever the owner has set: the expectation is computed from the shipped file, a null limit gives None."""
+    config = load_config(SHIPPED_CONFIG)
+    limits = config.http.index_rate_limit_per_min
+    embed = config.models.embed
+    per_minute, batch_size = (limits.text, embed.batch_size_text) if index == "text" else (limits.image, embed.batch_size_image)
+    rate = index_request_rate(config, index)
+    if per_minute is None:
+        assert rate is None
+    else:
+        assert batch_size is not None
+        assert rate is not None and abs(rate - per_minute / 60.0 / batch_size) <= RATE_ABS_TOL
+        assert abs(batch_size / rate - 60.0 * batch_size**2 / per_minute) <= 1e-6  # seconds between requests

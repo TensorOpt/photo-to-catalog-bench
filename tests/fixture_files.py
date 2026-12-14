@@ -39,9 +39,22 @@ CONFIG_PLACEHOLDERS: dict[str, Any] = {
     "models.vlm.max_tokens": 150,
     "models.vlm.max_tokens_field": "max_tokens",
     "models.vlm.extra_params": {},
+    "models.embed.truncate": "NONE",
+    "models.rerank.max_tokens_per_doc": 4096,
+    "models.rerank.query_budget_tokens": 0,
+    "models.rerank.pointwise_cache": True,
     "variants.a-large": {"model_id": None},
     "variants.b-dinov2.revision": None,
     "variants.b-siglip2.revision": None,
+    "variants.b-dinov2.batch_size": 64,
+    "variants.b-siglip2.batch_size": 64,
+    # Owner decisions about the proxy (DESIGN.md section 2 item 10): null = no proxy.
+    "proxy.layer": None,
+    "proxy.epoch": None,
+    # Operational settings the owner or operator tunes without a design change (timeouts; the fetch worker count
+    # is tuned with `fetch-probe`, DESIGN.md section 3.1).
+    "http.timeout_s": {"vlm": 60, "embed": 30, "rerank": 30},
+    "http.fetch_workers": 512,
     # Operational, not an owner decision: no test may wait on the index build's rate limit (DESIGN.md section 5.5).
     "http.index_rate_limit_per_min": {"text": None, "image": None},
 }
@@ -53,6 +66,7 @@ _PRICE_PLACEHOLDER_ENTRY: dict[str, Any] = {
     "source": None,
     "looked_up": None,
 }
+_EMBED_TEXT_PRICE = 0.12  # a test input: the owner may confirm another price in the shipped file
 _RERANK_PRICE_PLACEHOLDER: dict[str, Any] = {"unit": None, "input": None, "source": None, "looked_up": None}
 _GPU_PLACEHOLDER: dict[str, Any] = {"type": None, "price_per_hour": None, "source": None, "looked_up": None}
 
@@ -84,8 +98,7 @@ def fixture_config_raw() -> dict[str, Any]:
 def fixture_prices_raw() -> dict[str, Any]:
     """The shipped ``prices.yaml`` as a dict with the owner's prices reset.
 
-    The embed model keeps its text price (an input of the tests, not an owner placeholder) and loses its image
-    price. The two rerank entries are emptied. The VLM entry is keyed by the pinned model ID, which is the
+    The embed model gets a fixed text price (an input of the tests) and loses its image price. The two rerank entries are emptied. The VLM entry is keyed by the pinned model ID, which is the
     owner's choice, so every ``models`` key that is neither the embed nor a rerank model ID of the shipped config
     (the pinned VLM, an ``a-large`` model) collapses to the single ``PIN_BEFORE_RUN`` entry.
     """
@@ -94,6 +107,7 @@ def fixture_prices_raw() -> dict[str, Any]:
     rerank_ids = [config["models"]["rerank"]["model_id"], config["variants"]["a+r-fast"]["rerank_model_id"]]
     raw = _load(SHIPPED_PRICES)
     models: dict[str, Any] = {embed_id: raw["models"][embed_id]}
+    models[embed_id]["input"] = _EMBED_TEXT_PRICE
     models[embed_id]["image_input"] = None
     for model_id in rerank_ids:
         assert model_id in raw["models"], model_id
@@ -101,6 +115,7 @@ def fixture_prices_raw() -> dict[str, Any]:
     models[PIN_BEFORE_RUN] = dict(_PRICE_PLACEHOLDER_ENTRY)
     raw["models"] = models
     raw["gpu"] = dict(_GPU_PLACEHOLDER)
+    raw["traffic_scenarios"] = {"queries_per_day": [1000, 10000]}
     return raw
 
 
