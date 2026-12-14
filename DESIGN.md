@@ -1,8 +1,19 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.47, ready for implementation after the section 2 checks
+Status: design v2.8.48, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.48
+
+Settled with TO-243:
+- **`analysis_{ts}.json` has no `analyzed_at`.** Analyze output is a pure function of the run, the prepared data, the index metadata, `prices.yaml` and the `stats` block, so analysing twice gives byte-identical files; when analyze ran is in its log.
+- `analyze` logs to `logs/analyze_{ts}.log` (`{ts}` = the command's start time).
+- Smoke runs, and replays of smoke runs, are exempt from the failure limit in analyze as in `run` (9.6).
+- A variant's image index is the `index_meta.json` named in `run_config_{ts}.json` whose `model_id` equals that variant's `hf_model`; a mismatch is an analysis error. `a+r-fast` has A's three stages plus `rerank`, like A+R.
+- Example selection shuffles each bucket with `derive_rng(seed, "example_order", <bucket>)` over the bucket sorted by `query_id`, with the run's recorded seed; `example_bucket_sizes` counts each full eligible bucket.
+- Settings: the `stats`, power, report and failure-limit settings come from the current `config.yaml` (recorded in `analysis_{ts}.json -> stats_settings`; a change after the run is stated in the report, 6.5); models, billing unit, seed and providers come from the run's own `run_config_{ts}.json`, so re-analysis prices what actually ran.
+- `--variability-run`: `run_mode` is `variability`, `variability_of` names the analysed run, and every sampled query has every repeat `0..R-1`; variability spend is priced with the analysed run's models.
 
 ### Changes in v2.8.47
 
@@ -1147,7 +1158,7 @@ bench cache verify [--sample N]
 | `verify cross-modal` | `data/prepared/products.jsonl`, `queries_mvr.csv` and its query images, `prices.yaml` if set; cache off | `verify/cross_modal_{ts}.json`; `logs/verify_cross_modal_{ts}.log`; a Markdown summary on stdout |
 | `verify rerank-pointwise` | `data/prepared/products.jsonl` and `queries_mvr.csv`, `prices.yaml` if set; cache off | `verify/rerank_pointwise_{ts}.json`; `logs/verify_rerank_pointwise_{ts}.log`; a Markdown summary on stdout |
 | `replay` | source run, `data/prepared/`, `indexes/`, cache (read only; read and write with `--fill-missing-rerank`, which also reads `prices.yaml`) | a new `runs/<ts>/` with the same files as `run`; cache entries only with `--fill-missing-rerank` |
-| `analyze` | materialised run files, `data/prepared/groups.csv`, `products.jsonl` and the run's `queries_<query_set>.csv` (query image paths for the examples), the `index_meta.json` files named in `run_config_{ts}.json`, `prices.yaml`, optional variability run | in the run directory: `metrics_{ts}.csv`, `comparison_{ts}.csv`, `latency_comparison_{ts}.csv`, `analysis_{ts}.json` (common subset sizes, degenerate rows, families, Holm results, cost tables, observed discordance, caption variability), `summary.json` |
+| `analyze` | materialised run files, `data/prepared/groups.csv`, `products.jsonl` and the run's `queries_<query_set>.csv` (query image paths for the examples), the `index_meta.json` files named in `run_config_{ts}.json`, `prices.yaml`, optional variability run | in the run directory: `metrics_{ts}.csv`, `comparison_{ts}.csv`, `latency_comparison_{ts}.csv`, `analysis_{ts}.json` (common subset sizes, degenerate rows, families, Holm results, cost tables, observed discordance, caption variability), `summary.json`; `logs/analyze_{ts}.log` |
 | `report` | `summary.json` and the example images in `data/prepared/` | `runs/<ts>/report/`: `report.md`, `examples.html`, `assets/` (copies of the example images), `plots/*.png`, `plots/*.svg` |
 | `cache *` | cache | cache (purge only); `stats` and `verify` print a Markdown summary on stdout |
 
@@ -1514,6 +1525,7 @@ Everything for one run lives in `runs/<run_id>/`, where `run_id` is the house UT
 | `logs/data_fetch_{ts}.log`, `logs/data_prepare_{ts}.log` | `data fetch`, `data prepare` | House logging (in `paths.logs_dir`); fetch logs the number of `absent` objects per kind. |
 | `logs/verify_cross_modal_{ts}.log`, `logs/verify_rerank_pointwise_{ts}.log` | `verify cross-modal`, `verify rerank-pointwise` | House logging (in `paths.logs_dir`). |
 | `logs/index_build_{ts}.log` | `index build` | House logging (in `paths.logs_dir`); includes the probe's cost estimate. |
+| `logs/analyze_{ts}.log` | `analyze` | House logging (in `paths.logs_dir`). |
 
 **`calls_{ts}.jsonl`**, one object per API call:
 
@@ -1683,7 +1695,7 @@ Empty objects and lists above stand for the same structure as their first siblin
 **`analysis_{ts}.json`**, written by `analyze`:
 
 ```json
-{"run_id": "...", "analyzed_at": "2026-12-14T10:22:31Z", "confirmatory": true,
+{"run_id": "...", "confirmatory": true,
  "flags": {"allow_high_failure_rate": false, "allow_degenerate": false},
  "stats_settings": {"...": "the stats block of config.yaml"},
  "families": {"primary": {"m": 2, "rows": [{"system_a": "B", "system_b": "A", "metric": "hit@1",
