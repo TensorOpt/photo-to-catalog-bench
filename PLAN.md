@@ -38,7 +38,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M5.T1 | TO-236 | Caption and image pipelines | M4.T2, M1.T7, M1.T11 | signed off |
 | M5.T2 | TO-237 | `bench run`: measured live pass and materialisation | M5.T1, M1.T3 | signed off |
 | M5.T3 | TO-238 | `bench run`: resume, materialize, smoke and budget guard | M5.T2 | signed off |
-| M5.T4 | TO-239 | `bench run --variability` | M5.T3 | done |
+| M5.T4 | TO-239 | `bench run --variability` | M5.T3 | validated |
 | M5.T5 | TO-240 | `bench replay` | M5.T3 | signed off |
 | M6.T1 | TO-241 | Retrieval metrics | M1.T1 | signed off |
 | M6.T2 | TO-242 | Statistics: house `Comparator` with five extensions | M1.T2 | signed off |
@@ -511,7 +511,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 **Tasks.**
 - Seeded subset of a run's measured queries, `repeats` captions each, `repeat_index` in cache keys, `write_only`; `variability_{ts}.csv`, `result_{ts}.csv` with `A-rep<i>`, `calls_{ts}.jsonl`; resume by (query, repeat); budget estimate.
 
-**Acceptance criteria.** Different `repeat_index` values give different keys; an interrupted run after 4 of 10 queries resumes at the next pair; no `per_query` or `query_vectors` file is written.
+**Acceptance criteria.** Caption calls with different `repeat_index` values get different cache keys; a run interrupted after 4 of 10 queries (12 repeats written) resumes from the next (query, repeat) pair; no `per_query_{ts}.csv` or `query_vectors_{ts}.npz` is written; `--query-set`, `--gallery` and `--variant` are rejected with `--variability`.
 
 ### M5.T5: `bench replay` (TO-240)
 
