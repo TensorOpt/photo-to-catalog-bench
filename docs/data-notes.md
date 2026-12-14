@@ -262,3 +262,20 @@ Measured from the owner's network (macOS, Python 3.13, home connection) against 
 - **Local limits were not the bound:** `ulimit -n` 1,048,576, `kern.maxfilesperproc` 122,880; the fetch used 204 file handles and about 4% of one core at 64 workers, about 33% of one core and 1.6 GB RSS at 512.
 - **Resynchronisation at 512 segments:** all 512 segment starts found a header inside the 1 MiB window; the largest member seen in the first 140,000 headers was 346,592 bytes.
 - Progress files are named after the worker count, so each change of the count restarted the walk (16 → 64 → 512); the unused 16- and 64-worker progress files stay in `data/raw/s3_listings/`.
+
+### Fetch and prepare on the owner's machine (2026-12-14)
+
+Fetch (`logs/data_fetch_20261214T162029Z.log`, 512 workers, exit 0), the fourth start of the day (one session restart at 16 workers, then the changes to 64 and to 512 workers):
+- Selection identical to 2026-12-13: 40,156 candidate listings, 5,727 renders, 1,250 spin groups, 93,104 spin frames, 0 originals.
+- Member index: **5,563,416 members** (as on 2026-12-13), written 17:55 local time, about 30 minutes after the walk started; no `TarIndexError`.
+- Manifest: 98,767 objects selected, **83 absent (all renders)**, 0 failed (as on 2026-12-13). The renders and the 93,104 spin frames downloaded in 85 s.
+- 127 `connection` retries over the whole fetch, all recovered; no error line.
+- `data/raw/` 15 GB: archives 3.1 GB, images 3.5 GB, spins 6.4 GB, renders 267 MB, listings 83 MB, `s3_listings/` 1.7 GB (member index plus the walk progress of the 16-, 64- and 512-worker walks).
+
+Prepare (`logs/data_prepare_20261214T165705Z.log`, exit 0, about 11 minutes, Pillow 13.0.0): every count equals the results of 2026-12-13.
+- Gallery 122,573 of 147,702 listings; exclusions: product 25,129, image 756, group 130, render 22, spin frame 3.
+- `with_renders_by_split`: train 478, val 529, test 327. Usable groups 1,204, reserved 40, measured 1,164.
+- Spin queries 1,000 from 1,000 groups walked (slice of 1,250), `fetched_slice_exhausted` false, `yaw_method` metadata.
+- `capped_documents` 39, `max_doc_text_bytes` 2,069, catalog images 583,194, `re_encoded_small_images` 0, `original_fallbacks` 0, `listings_joined_mvr_by_spin` 3, `turntable_groups` 6, `spin_ids_shared_by_two_mvr_groups` 1.
+- Power check at N = 1,164: MDE 0.030 / 0.045 / 0.055 at discordance 0.1 / 0.2 / 0.3, all reachable.
+- `data/prepared/` 3.3 GB, 332,462 files (the file count of 2026-12-13). The file hashes of the cloud session were not kept, so byte identity across the two machines is not verified; `images.csv.gz` has the SHA-256 recorded on 2026-12-13 (`915263ef…`).
