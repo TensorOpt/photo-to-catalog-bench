@@ -454,8 +454,13 @@ def write_per_query_csv(
     return _write_table(per_query_header(variants), rows, f"per_query_{timestamp}.csv", output_dir)
 
 
-def write_calls_jsonl(calls: Iterable[Mapping[str, Any]], timestamp: str, output_dir: str | Path) -> Path:
-    """Write ``calls_{ts}.jsonl``: one canonical JSON object per API call (DESIGN.md §10.4)."""
+def write_calls_jsonl(
+    calls: Iterable[Mapping[str, Any]], timestamp: str, output_dir: str | Path, *, copied: bytes = b""
+) -> Path:
+    """Write ``calls_{ts}.jsonl``: one canonical JSON object per API call (DESIGN.md §10.4).
+
+    ``copied`` is a prefix written first, byte for byte: the source run's calls file in a replay (DESIGN.md §5.9).
+    """
     lines: list[str] = []
     for call in calls:
         keys = set(call)
@@ -469,7 +474,9 @@ def write_calls_jsonl(calls: Iterable[Mapping[str, Any]], timestamp: str, output
         if call["call"] not in CALL_TYPES:
             raise ValueError(f"unknown call type {call['call']!r}; expected one of {CALL_TYPES}")
         lines.append(canonical_json(call) + "\n")
-    return _write_atomic(output_dir, f"calls_{timestamp}.jsonl", "".join(lines))
+    path = write_bytes_atomic(output_dir, f"calls_{timestamp}.jsonl", copied + "".join(lines).encode("utf-8"))
+    logger.info("wrote %s", path)
+    return path
 
 
 def write_variability_csv(rows: Iterable[Mapping[str, Any]], timestamp: str, output_dir: str | Path) -> Path:

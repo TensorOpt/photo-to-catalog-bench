@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -36,7 +37,12 @@ from benchmark.replay import (
     ReplayInputError,
     ReplayPlan,
     ReplayResult,
+    _billed,
+    _load_recorded_indexes,
+    _RerankJob,
+    _source_shares,
     execute_replay,
+    load_source,
     plan_replay,
 )
 from benchmark.runner import ModelClients
@@ -51,6 +57,7 @@ from tests.unit.runner_world import (
     build_run_world,
     doc_text,
     environment,
+    query_image,
     read_csv_rows,
     read_jsonl,
     run_config_of,
@@ -549,3 +556,173 @@ def test_a_replay_of_a_resumed_run_copies_its_calls_line_for_line_in_the_source_
     for config in (world.config, with_search(world.config, top_k=3)):  # unchanged, and a changed top set without fill-in
         result = replay(world, source_run.name, config=config)[1]
         assert files(result.run_dir, "calls", "jsonl").read_text().splitlines() == source_calls
+
+
+# --- a replay's own calls versus the copied ones (DESIGN.md §5.9) --------------------------------
+
+
+class VariedCaptioner(StubCaptioner):
+    """A VLM stub whose caption names the query, so every query has rerank pairs of its own."""
+
+    def caption(self, image_bytes: bytes) -> Caption:
+        self.caption_to_return = Caption(
+            f"a chair as {image_bytes.decode()}", False, False, "stop", input_tokens=1200, output_tokens=40, image_tokens=1100
+        )
+        return super().caption(image_bytes)
+
+
+@pytest.fixture
+def filled(world: RunWorld) -> tuple[RunWorld, Path, ReplayResult]:
+    """A source run at ``top_k = 5`` with a caption per query, and its replay with a live fill-in for every query."""
+    world.stubs.captioner = VariedCaptioner(world.stubs.events)
+    world.run(config=with_search(world.config, top_k=5))
+    source_run = world.only_run()
+    return world, source_run, replay(world, source_run.name, fill=True)[1]
+
+
+def test_the_copied_calls_are_the_source_file_byte_for_byte_and_progress_holds_only_own_calls(
+    filled: tuple[RunWorld, Path, ReplayResult],
+) -> None:
+    _, source_run, first = filled
+    source_bytes = files(source_run, "calls", "jsonl").read_bytes()
+    new_bytes = files(first.run_dir, "calls", "jsonl").read_bytes()
+    assert new_bytes.startswith(source_bytes) and first.n_fill_requests == 6  # one live request per query: 6 captions
+    own = new_bytes[len(source_bytes) :].decode().splitlines()
+    assert [json.loads(line)["phase"] for line in own] == ["replay_fill"] * 6
+    diagnostics = run_config_of(first.run_dir)["diagnostics"]
+    assert diagnostics["n_copied_calls"] == len(source_bytes.splitlines())
+    progress = read_jsonl(first.run_dir / "progress.jsonl")
+    assert [call for line in progress for call in line["calls"]] == [json.loads(line) for line in own]
+
+
+def test_a_replay_of_a_filled_replay_copies_its_file_and_reports_no_activity_of_its_own(
+    filled: tuple[RunWorld, Path, ReplayResult],
+) -> None:
+    world, _, first = filled
+    first_bytes = files(first.run_dir, "calls", "jsonl").read_bytes()
+    second = replay(world, first.run_id)[1]
+    assert files(second.run_dir, "calls", "jsonl").read_bytes() == first_bytes  # the fill-in lines are copied, not redone
+    diagnostics = run_config_of(second.run_dir)["diagnostics"]
+    assert diagnostics["n_copied_calls"] == len(first_bytes.splitlines()) and second.n_fill_requests == 0
+    assert (diagnostics["cache"], diagnostics["connections"], diagnostics["retries"], diagnostics["warmup_calls"]) == ({}, {}, 0, 0)
+
+
+def test_a_replays_own_diagnostics_count_its_fill_in_calls_only(filled: tuple[RunWorld, Path, ReplayResult]) -> None:
+    diagnostics = run_config_of(filled[2].run_dir)["diagnostics"]
+    assert diagnostics["cache"] == {PRO_NAMESPACE: {"hits": 0, "misses": 18}} and diagnostics["warmup_calls"] == 0
+
+
+def test_the_shares_of_a_replayed_source_come_from_the_calls_that_made_them(filled: tuple[RunWorld, Path, ReplayResult]) -> None:
+    world, _, first = filled
+    shares = _source_shares(load_source(world.config, first.run_id))
+    assert set(shares.values()) == {16.0}  # r_billed 80 over the original 5 slots, not over a fill-in call's 3
+
+
+def test_a_replay_of_a_replay_prices_kept_slots_at_the_original_share(filled: tuple[RunWorld, Path, ReplayResult]) -> None:
+    world, _, first = filled
+    smaller = replay(world, first.run_id, config=with_search(world.config, top_k=3))[1]  # no new documents: all kept
+    assert {row["r_billed"] for row in per_query(smaller.run_dir)} == {"48.0"}  # 3 kept slots at 16.0
+
+
+# --- the v2.8.52 and v2.8.56 rules ---------------------------------------------------------------
+
+
+def test_a_different_embedding_dimension_in_the_config_is_a_config_error(world: RunWorld, source: Path) -> None:
+    other = replace(world.config, models=replace(world.config.models, embed=replace(world.config.models.embed, output_dimension=8)))
+    with pytest.raises(ConfigError, match="output_dimension"):
+        plan_replay(other, source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
+
+
+@pytest.mark.parametrize(
+    ("what", "change"),
+    [("gallery", {"gallery": "small-mvr"}), ("dimension", {"embedding_dimension": 99}), ("model_id", None)],
+)
+def test_an_index_whose_meta_disagrees_with_the_run_is_an_integrity_error(
+    world: RunWorld, source: Path, what: str, change: dict[str, Any] | None
+) -> None:
+    loaded = load_source(world.config, source.name)
+    stored = {**loaded.stored, **(change or {})}
+    if change is None:
+        stored["config"] = {**stored["config"], "models": {**stored["config"]["models"], "embed": {**stored["config"]["models"]["embed"], "model_id": "other"}}}
+    with pytest.raises(IndexIntegrityError, match=what):
+        _load_recorded_indexes(dataclasses.replace(loaded, stored=stored))
+
+
+def test_a_run_must_record_exactly_one_text_and_one_image_index(world: RunWorld, source: Path) -> None:
+    loaded = load_source(world.config, source.name)
+    records = loaded.stored["indexes"]
+    with pytest.raises(IndexIntegrityError, match="no image index"):
+        _load_recorded_indexes(dataclasses.replace(loaded, stored={**loaded.stored, "indexes": records[:1]}))
+    with pytest.raises(IndexIntegrityError, match="two text indexes"):
+        _load_recorded_indexes(dataclasses.replace(loaded, stored={**loaded.stored, "indexes": [records[0], records[0]]}))
+
+
+def test_config_drift_only_warns(world: RunWorld, source: Path, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING):
+        plan_replay(with_search(world.config, top_k=3), source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
+    assert "differs" in caplog.text and "search" in caplog.text
+
+
+def test_the_rerank_guard_is_checked_before_a_fill_in_and_only_then(top5: tuple[RunWorld, Path]) -> None:
+    world, source_run = top5
+    meta_path = world.prepared / "prepare_meta.json"
+    meta = json.loads(meta_path.read_text())
+    meta_path.write_text(json.dumps({**meta, "max_doc_text_bytes": 10**9}))
+    requests = len(world.stubs.pro.sent)
+    plan_replay(world.config, source_run.name, fill_missing_rerank=False, make_clients=world.stubs.factory)  # read_only: no guard
+    with pytest.raises(ConfigError, match="max_tokens_per_doc"):
+        plan_replay(world.config, source_run.name, fill_missing_rerank=True, make_clients=world.stubs.factory)
+    assert len(world.stubs.pro.sent) == requests
+
+
+def test_a_replay_cannot_take_the_run_id_of_an_existing_run(world: RunWorld, source: Path) -> None:
+    plan = plan_replay(world.config, source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
+    with pytest.raises(ConfigError, match="already exists"):
+        execute_replay(plan, make_clients=world.stubs.factory, now=world.clock, environment=environment)  # the source's own second
+    assert world.runs == [source] and not leftovers(world)
+
+
+def test_a_whole_request_with_the_wrong_number_of_scores_aborts_like_a_failed_call(tmp_path: Path) -> None:
+    stubs = WholeStubs()
+    world = build_run_world(tmp_path, stubs=stubs)
+    whole = with_rerank(world.config, pointwise_cache=False)
+    world.run(config=with_search(whole, top_k=5))
+    stubs.pro.short = True
+    with pytest.raises(ReplayFillError, match="scores"):
+        replay(world, world.only_run().name, config=whole, fill=True, stubs=stubs)
+    assert len(world.runs) == 1 and not leftovers(world)
+
+
+def _job(n_documents: int, n_kept: int, report: Any = None) -> _RerankJob:
+    ids = [f"P{i}" for i in range(n_documents)]
+    return _RerankJob(
+        system="A+R", prefix="r_", query_id="q", caption="c", doc_ids=ids, kept={doc: 0.5 for doc in ids[:n_kept]},
+        send_ids=ids[n_kept:], source_share=2.0, whole_request=False, report=report,
+    )  # fmt: skip
+
+
+def test_the_kept_slots_of_more_than_a_hundred_documents_cost_one_unit_per_started_block() -> None:
+    assert _billed(_job(150, 150), "search_units") == 2.0 and _billed(_job(100, 100), "search_units") == 1.0
+    assert _billed(_job(101, 101), "search_units") == 2.0
+    assert _billed(_job(150, 150), "tokens") == 300.0  # 150 kept slots at the source share of 2.0
+    with pytest.raises(ValueError, match="unknown billing unit"):
+        _billed(_job(3, 3), "documents")
+
+
+def test_an_a_large_replay_recomputes_its_search_and_carries_its_failures(world: RunWorld) -> None:
+    refused, failed = world.run_order[:2]
+    world.stubs.large.plan[query_image(refused)] = {"refuse"}
+    world.stubs.large.plan[query_image(failed)] = {"fail"}
+    world.run(variants=("a-large",))
+    source_run = world.only_run()
+    result = replay(world, source_run.name, config=with_search(world.config, top_k=3))[1]
+    old, new = rankings(source_run)["a-large"], rankings(result.run_dir)["a-large"]
+    assert refused not in new and failed not in new and set(new) == set(old) and len(new) == 4
+    assert all(new[query_id] == old[query_id][:3] for query_id in new)  # searched again, cut at 3
+    rows = {row["query_id"]: row for row in per_query(result.run_dir)}
+    old_rows = {row["query_id"]: row for row in per_query(source_run)}
+    assert (rows[refused]["v_a_large_refused"], rows[failed]["v_a_large_error"]) == ("true", "http_503")
+    for query_id in (refused, failed):  # every a-large column of a failed or refused stage is the source's, as it was
+        assert {k: v for k, v in rows[query_id].items() if k.startswith("v_a_large_")} == {
+            k: v for k, v in old_rows[query_id].items() if k.startswith("v_a_large_")
+        }

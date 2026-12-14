@@ -532,6 +532,14 @@ def _product_type_breakdown(
     ]
 
 
+def _own_calls(run: RunInputs) -> Sequence[Mapping[str, Any]]:
+    """The calls this run made itself: all of them, but for a replay only the lines after the ``n_copied_calls`` copied
+    from its source run, whose spend belongs to the source's own analysis (DESIGN.md §10.4, "Actual spend")."""
+    if run.run_config["run_mode"] != RUN_MODE_REPLAY:
+        return run.calls
+    return run.calls[run.run_config["diagnostics"]["n_copied_calls"] :]
+
+
 def analyze_run(
     run: RunInputs,
     prepared: PreparedInputs,
@@ -708,7 +716,7 @@ def analyze_run(
         raise AnalysisError(str(exc)) from exc
 
     try:
-        spend = costs.actual_spend(run.calls, models, prices)
+        spend = costs.actual_spend(_own_calls(run), models, prices)
     except ValueError as exc:
         raise AnalysisError(str(exc)) from exc
     indexing = {}

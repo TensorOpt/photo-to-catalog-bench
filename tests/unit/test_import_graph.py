@@ -116,6 +116,22 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.providers.inference",
         "benchmark.search",
     ),
+    # The budget guard (DESIGN.md §9.6): prices and usage only; it never reaches a model.
+    "benchmark.budget": ("benchmark.common", "benchmark.config", "benchmark.io_csv", "benchmark.pipelines"),
+    # Replay (DESIGN.md §5.9): above the runner, whose searchers, call rows and materialisation it reuses; the
+    # cache-decorated clients arrive from the command, so it never reaches the providers or the evaluation.
+    "benchmark.replay": (
+        "benchmark.budget",
+        "benchmark.common",
+        "benchmark.config",
+        "benchmark.datasets.layout",
+        "benchmark.datasets.prepared",
+        "benchmark.index",
+        "benchmark.io_csv",
+        "benchmark.pipelines",
+        "benchmark.runner",
+        "benchmark.search",
+    ),
     "benchmark.providers": ("benchmark.common", "benchmark.config", "benchmark.providers"),
     # The analysis loader (DESIGN.md §9.3): reads the run, the prepared data and the index metadata, and writes the
     # analysis files; it computes through benchmark.evaluation and never reaches a model.

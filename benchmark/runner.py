@@ -82,7 +82,6 @@ from benchmark.index import (
 from benchmark.io_csv import (
     INDEX_META_NAME,
     PHASE_MEASURED,
-    PHASE_REPLAY_FILL,
     PHASE_SMOKE,
     PHASE_WARMUP,
     ROLE_MEASURED,
@@ -362,6 +361,11 @@ def call_row(
     }  # fmt: skip
 
 
+def rerank_model_id(config: Config, system: str) -> str:
+    """The rerank model of a rerank system: Fast for ``a+r-fast``, else the configured one (DESIGN.md §4.3)."""
+    return config.variants.a_r_fast.rerank_model_id if system == A_R_FAST else config.models.rerank.model_id
+
+
 def call_model_id(config: Config, stage_call: StageCall) -> str:
     """The requested model of a stage call, for ``calls_{ts}.jsonl``."""
     match stage_call.call:
@@ -375,7 +379,7 @@ def call_model_id(config: Config, stage_call: StageCall) -> str:
         case "embed_text" | "embed_image":
             return config.models.embed.model_id
         case "rerank":
-            return config.variants.a_r_fast.rerank_model_id if stage_call.system == A_R_FAST else config.models.rerank.model_id
+            return rerank_model_id(config, stage_call.system)
         case _:
             raise ValueError(f"no model ID for call type {stage_call.call!r}")
 
@@ -1189,9 +1193,17 @@ def call_diagnostics(lines: Sequence[Mapping[str, Any]], config_json: Mapping[st
     }
 
 
-def _fill_in_only(lines: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """``lines`` with only their ``replay_fill`` calls, so a replay's diagnostics leave the copied calls out."""
-    return [{**line, "calls": [call for call in line["calls"] if call["phase"] == PHASE_REPLAY_FILL]} for line in lines]
+def _copied_calls(run_dir: Path, config_json: Mapping[str, Any]) -> bytes:
+    """The calls file of the run a replay replays, to be copied byte for byte ahead of the replay's own calls
+    (DESIGN.md §5.9). The source run is the replay's sibling directory ``replay_of``."""
+    source = run_dir.parent / config_json["replay_of"]
+    paths = sorted(source.glob("calls_*.jsonl"))
+    if len(paths) != 1:
+        raise FileNotFoundError(f"{source} must hold exactly one calls_{{ts}}.jsonl to copy, found {len(paths)}")
+    data = paths[0].read_bytes()
+    if data and not data.endswith(b"\n"):
+        raise ProgressLogError(f"{paths[0]} does not end with a newline: it is not a complete calls file")
+    return data
 
 
 def _estimate_eligible(
@@ -1267,16 +1279,13 @@ def materialize(run_dir: Path) -> Materialization:
         timestamp,
         run_dir,
     )
-    calls = [call for line in lines for call in line["calls"]]
-    if is_replay:  # the source run's calls first, then the fill-in calls (DESIGN.md §5.9)
-        calls.sort(key=lambda call: call["phase"] == PHASE_REPLAY_FILL)
-    write_calls_jsonl(calls, timestamp, run_dir)
+    copied = _copied_calls(run_dir, config_json) if is_replay else b""
+    write_calls_jsonl([call for line in lines for call in line["calls"]], timestamp, run_dir, copied=copied)
     arrays = _vector_arrays(measured, vector_keys(variants), config_json["embedding_dimension"])
     write_query_vectors_npz([line["query_id"] for line in measured], arrays, timestamp, run_dir)
-    if is_replay:  # a replay's own diagnostics cover its fill-in calls; the queries are the source's (DESIGN.md §5.7)
-        diagnostics = _diagnostics(_fill_in_only(lines), _fill_in_only(measured), config_json)
-    else:
-        diagnostics = _diagnostics(lines, measured, config_json)
+    diagnostics = _diagnostics(lines, measured, config_json)  # a replay's lines hold its own fill-in calls only
+    if is_replay:
+        diagnostics["n_copied_calls"] = copied.count(b"\n")
     updates: dict[str, Any] = {"materialized": True, "diagnostics": diagnostics}
     if run_mode == RUN_MODE_SMOKE:
         updates["estimate_eligible"] = _estimate_eligible(lines, measured, config_json["config"]["dataset"]["reserved_groups"]["smoke"])

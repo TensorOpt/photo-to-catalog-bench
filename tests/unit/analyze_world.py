@@ -226,6 +226,8 @@ def build_run(
             rankings[system][qid(i)] = ranking_for(i, hit(i), n)
     calls = [c for i in range(n) for c in calls_for(qid(i))]
     config = run_config(variants=variants, **config_args)
+    if config["run_mode"] == "replay":  # every call of the fixture was copied from its source run
+        config["diagnostics"] = {"n_copied_calls": len(calls)}
     return RunInputs(config, "20261214T102229Z", rows, rankings, calls)
 
 

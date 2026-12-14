@@ -27,7 +27,6 @@ measured again: the new run directory carries the source run's timings, usage, f
 from __future__ import annotations
 
 import csv
-import itertools
 import math
 import re
 import shutil
@@ -41,7 +40,13 @@ from typing import Any
 import numpy as np
 
 from benchmark.budget import FillDemand
-from benchmark.common.cache import CacheMissError, CacheMode, CacheReport, DiskCache
+from benchmark.common.cache import (
+    CacheMissError,
+    CacheMode,
+    CacheReport,
+    DiskCache,
+    ScoreCountError,
+)
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import CallError, ScoredDoc
 from benchmark.common.ranking import ranking_sort_key
@@ -84,6 +89,9 @@ from benchmark.pipelines import (
     A_LARGE,
     A_R_FAST,
     CAPTION_PIPELINE,
+    PRO_PREFIX,
+    PRO_SYSTEM,
+    SEARCH_UNIT_BLOCK_DOCUMENTS,
     RerankReportingClient,
     StageCall,
     billing_field,
@@ -106,6 +114,7 @@ from benchmark.runner import (
     materialize,
     progress_line,
     rerank_billing_unit,
+    rerank_model_id,
     run_config_json,
     run_config_path,
     stamp,
@@ -130,9 +139,7 @@ TEMP_PREFIX = ".replay-"
 #: How many missing keys an error message spells out (the exception holds them all).
 MISSING_KEYS_SHOWN = 50
 
-#: The rerank stages of the caption pipeline: ranking ID and record-field prefix (DESIGN.md §5.2). ``a+r-fast`` only
-#: exists when the source run had it.
-_PRO_SYSTEM, _PRO_PREFIX = "A+R", "r_"
+#: The record-field prefix of the Fast rerank stage (DESIGN.md §5.2); it exists only when the source run had ``a+r-fast``.
 _FAST_PREFIX = variant_prefix(A_R_FAST)
 
 
@@ -392,7 +399,7 @@ def _source_shares(source: Source) -> dict[tuple[str, str], float | None]:
 
 def _stages(variants: Sequence[str]) -> tuple[tuple[str, str], ...]:
     """The rerank stages (ranking ID, field prefix) the source run had: Pro always, Fast when active."""
-    return ((_PRO_SYSTEM, _PRO_PREFIX), (A_R_FAST, _FAST_PREFIX)) if A_R_FAST in variants else ((_PRO_SYSTEM, _PRO_PREFIX),)
+    return ((PRO_SYSTEM, PRO_PREFIX), (A_R_FAST, _FAST_PREFIX)) if A_R_FAST in variants else ((PRO_SYSTEM, PRO_PREFIX),)
 
 
 def _replay_query(
@@ -472,15 +479,13 @@ def _replay_rerank(
 
 
 def _client_for(clients: ModelClients, system: str) -> RerankReportingClient:
-    match system:
-        case "A+R":
-            return clients.rerank_pro
-        case "a+r-fast":
-            if clients.rerank_fast is None:
-                raise ValueError("the client factory made no Fast reranker for a+r-fast")
-            return clients.rerank_fast
-        case _:
-            raise ValueError(f"no rerank client for system {system!r}")
+    if system == PRO_SYSTEM:
+        return clients.rerank_pro
+    if system == A_R_FAST:
+        if clients.rerank_fast is None:
+            raise ValueError("the client factory made no Fast reranker for a+r-fast")
+        return clients.rerank_fast
+    raise ValueError(f"no rerank client for system {system!r}")
 
 
 def _score(client: RerankReportingClient, job: _RerankJob, doc_texts: _DocTexts) -> None:
@@ -591,8 +596,7 @@ def _demands(
         if not sizes:
             continue
         known = [share for (_, name), share in shares.items() if name == system and share is not None]
-        model_id = config.variants.a_r_fast.rerank_model_id if system == A_R_FAST else config.models.rerank.model_id
-        demands.append(FillDemand(system, model_id, tuple(sizes), sum(known) / len(known) if known else None))
+        demands.append(FillDemand(system, rerank_model_id(config, system), tuple(sizes), sum(known) / len(known) if known else None))
     return tuple(demands)
 
 
@@ -629,10 +633,10 @@ def _fill(plan: ReplayPlan, make_clients: ClientFactory) -> None:
         for number, job in enumerate(todo, start=1):
             try:
                 _score(_client_for(clients, job.system), job, plan.doc_texts)
-            except CallError as exc:
+            except (CallError, ScoreCountError) as exc:
                 raise ReplayFillError(
                     f"the fill-in rerank call of query {job.query_id} ({job.system}) failed after all retries "
-                    f"({exc.error_code}); no run was written. The pairs scored so far are cached: run the replay again"
+                    f"({exc.error_code if isinstance(exc, CallError) else exc}); no run was written. The pairs scored so far are cached: run the replay again"
                 ) from exc
             if job.scores is None:  # a read_write call never misses
                 raise ReplayFillError(f"query {job.query_id} ({job.system}): the fill-in call returned no scores")
@@ -676,7 +680,7 @@ def _billed(job: _RerankJob, unit: str) -> float | None:
         return new
     match unit:
         case "search_units":
-            return float(math.ceil(n_total / 100))
+            return float(math.ceil(n_total / SEARCH_UNIT_BLOCK_DOCUMENTS))
         case "tokens":
             return None if job.source_share is None or new is None else len(job.kept) * job.source_share + new
         case _:
@@ -712,34 +716,12 @@ def execute_replay(
     try:
         write_run_config(config, run_id, temporary, extra=_run_config_extra(plan, run_id, environment))
         completed_at = stamp(now())
-        by_id = {query.record["query_id"]: query for query in plan.queries}
         header = set(per_query_header(source.variants))
-        # One line per run of consecutive source calls of the same query and kind, in the source's own order, so the
-        # copied calls come out line for line as they went in (DESIGN.md §5.9); a resumed source interleaves warm-up
-        # and measured lines.
-        groups: list[tuple[str, bool, list[dict[str, Any]]]] = []
-        measured_group: dict[str, list[dict[str, Any]]] = {}
-        for (query_id, is_warmup), calls in itertools.groupby(
-            source.calls, key=lambda call: (call["query_id"], call["phase"] == PHASE_WARMUP)
-        ):
-            if not is_warmup and query_id in measured_group:  # an earlier replay's fill-in rows sit at the end of its file
-                measured_group[query_id].extend(calls)
-                continue
-            group = list(calls)
-            groups.append((query_id, is_warmup, group))
-            if not is_warmup:
-                measured_group[query_id] = group
-        written: set[str] = set()
+        # The lines hold only the replay's own calls: materialisation copies the source's calls file byte for byte ahead
+        # of them (DESIGN.md §5.9), so the copied calls never pass through ``progress.jsonl``.
         with ProgressLog(temporary / PROGRESS_NAME) as log:
-            for query_id, is_warmup, group in groups:
-                if is_warmup:
-                    log.append(progress_line(query_id, phase=PHASE_WARMUP, session=SESSION, completed_at=completed_at, calls=group))
-                    continue
-                written.add(query_id)
-                log.append(_measured_line(by_id[query_id], source, completed_at, group, fill_rows[id(by_id[query_id])], header))
-            for query in plan.queries:  # a query without calls in the source: its line follows the others
-                if query.record["query_id"] not in written:
-                    log.append(_measured_line(query, source, completed_at, [], fill_rows[id(query)], header))
+            for query in plan.queries:
+                log.append(_measured_line(query, source, completed_at, fill_rows[id(query)], header))
         done = materialize(temporary)
         temporary.rename(target)
     except BaseException:
@@ -754,14 +736,14 @@ def execute_replay(
 
 
 def _measured_line(
-    query: _Query, source: Source, completed_at: str, copied: list[dict[str, Any]], fill: list[dict[str, Any]], header: set[str]
+    query: _Query, source: Source, completed_at: str, fill: list[dict[str, Any]], header: set[str]
 ) -> dict[str, Any]:
-    """The ``progress.jsonl`` line of one replayed query: its copied calls, then its fill-in calls."""
+    """The ``progress.jsonl`` line of one replayed query: its record, rankings, vectors and fill-in calls."""
     if set(query.record) != header:
         raise ValueError("the replayed per-query record differs from the schema")
     return progress_line(
         query.record["query_id"], phase=source.phase, session=SESSION, completed_at=completed_at,
-        calls=[*copied, *fill], record=query.record, rankings=query.rankings, vectors=query.vectors,
+        calls=fill, record=query.record, rankings=query.rankings, vectors=query.vectors,
     )  # fmt: skip
 
 

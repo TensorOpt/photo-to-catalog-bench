@@ -70,6 +70,8 @@ SEARCH_UNIT_BLOCK_DOCUMENTS = 100
 
 #: Rerank stage names in canonical order, as written in the ``rerank_order`` field (DESIGN.md §5.2).
 PRO, FAST = "pro", "fast"
+#: The ranking ID and record-field prefix of the Pro rerank stage, A+R (DESIGN.md §5.2); the Fast stage is ``a+r-fast``.
+PRO_SYSTEM, PRO_PREFIX = "A+R", "r_"
 _RERANK_NAMES = (PRO, FAST)
 
 Clock = Callable[[], int]
@@ -343,7 +345,7 @@ class RerankStage:
 
 def pro_stage(client: RerankReportingClient) -> RerankStage:
     """The A+R rerank (default Pro)."""
-    return RerankStage(PRO, "A+R", "r_", client)
+    return RerankStage(PRO, PRO_SYSTEM, PRO_PREFIX, client)
 
 
 def fast_stage(client: RerankReportingClient) -> RerankStage:

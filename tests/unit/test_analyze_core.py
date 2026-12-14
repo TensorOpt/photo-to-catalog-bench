@@ -641,3 +641,14 @@ def test_token_means_leave_out_failed_and_refused_queries_and_are_null_without_a
 def test_open_weight_variants_have_no_token_columns(tmp_path: Path) -> None:
     out = analyze(build_run(20, variants=("b-dinov2",)), tmp_path)
     assert out.summary["systems"]["b-dinov2"]["token_means"] == {}
+
+
+def test_a_replays_actual_spend_prices_only_its_own_calls(tmp_path: Path) -> None:
+    run = build_run(N, run_mode="replay")
+    own = call(qid(0), "A+R", "rerank", {"input_tokens": 100}, phase="replay_fill")
+    replayed = dataclasses.replace(run, calls=[*run.calls, own])
+    spend = analyze(replayed, tmp_path).summary["actual_spend_usd"]
+    assert spend["by_phase"] == {"replay_fill": pytest.approx(0.0001)}  # the copied calls are the source run's spend
+    assert math.isclose(spend["total"], 0.0001, abs_tol=1e-9)
+    whole = analyze(build_run(N, run_mode="measured"), tmp_path).summary["actual_spend_usd"]
+    assert whole["total"] > spend["total"] and "measured" in whole["by_phase"]
