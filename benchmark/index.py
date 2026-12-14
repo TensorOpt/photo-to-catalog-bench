@@ -465,6 +465,34 @@ def load_index(directory: Path, expected: IndexSettings) -> LoadedIndex:
     return LoadedIndex(meta, index, entry_ids, product_ids)
 
 
+def settings_from_meta(meta: Mapping[str, Any], directory: Path) -> IndexSettings:
+    """The :class:`IndexSettings` an existing index records about itself (``IndexIntegrityError`` when one is missing)."""
+    missing = [key for key in SETTINGS_KEYS if key not in meta]
+    if missing:
+        raise IndexIntegrityError(f"{directory / INDEX_META_NAME} has no {', '.join(missing)}: delete the directory and rebuild")
+    try:
+        return IndexSettings(**{key: meta[key] for key in SETTINGS_KEYS})
+    except ValueError as exc:
+        raise IndexIntegrityError(f"{directory / INDEX_META_NAME} holds unusable settings ({exc})") from exc
+
+
+def load_recorded_index(directory: Path, recorded_meta_sha256: str) -> LoadedIndex:
+    """Load the index a finished run recorded (``replay``, DESIGN.md §5.9): the same checks as :func:`load_index`,
+    against the index's own settings instead of settings rebuilt from the config.
+
+    A run records each index's directory and the SHA-256 of its ``index_meta.json``. Replay never recomputes
+    ``<cfg8>`` from the current config (that would need the open-weight models loaded to resolve their revisions):
+    ``index_meta.json`` must still hash to the recorded value, its own settings must reproduce its recorded ``index_id``,
+    and the files, row count and dimension must match it. ``IndexIntegrityError`` otherwise.
+    """
+    meta_path = directory / INDEX_META_NAME
+    if not meta_path.is_file():
+        raise IndexIntegrityError(f"{meta_path} does not exist: build the index with `bench index build`")
+    if file_sha256(meta_path) != recorded_meta_sha256:
+        raise IndexIntegrityError(f"{meta_path} no longer matches the SHA-256 the run recorded: the index was rebuilt or changed")
+    return load_index(directory, settings_from_meta(_read_meta(directory), directory))
+
+
 # --- the build (DESIGN.md §5.5, §9.6) -------------------------------------------------------------------------------
 
 

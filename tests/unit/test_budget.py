@@ -10,7 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from benchmark.budget import estimate_cost, find_smoke_run, require_run_prices
+from benchmark.budget import (
+    FillDemand,
+    estimate_cost,
+    estimate_replay_fill,
+    find_smoke_run,
+    require_replay_prices,
+    require_run_prices,
+)
 from benchmark.config import ConfigError, Prices, load_prices
 from tests.unit.runner_world import (
     RUN_PRICES,
@@ -272,3 +279,45 @@ def test_an_a_large_average_follows_its_own_refusal_not_a_refusal_of_a(tmp_path:
     estimate = estimate_cost(world.config, prices(world), ("a-large",), run_dir, n_queries=1, n_warmup=0)
     assert math.isclose(estimate.per_query["a-large vlm output"], 20 * 50 / 1e6, abs_tol=ZERO_ABS_TOL)  # both rows
     assert math.isclose(estimate.per_query["vlm output"], 10 * 15 / 1e6, abs_tol=ZERO_ABS_TOL)  # A's refusal: one row
+
+
+# --- the fill-in of a replay ---------------------------------------------------------------------
+
+
+def test_a_replay_fill_in_needs_only_the_rerank_prices_of_the_models_it_covers(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    rerank_only = prices(world, RUN_PRICES.replace("  embed-v5.0-pro:", "  other1:").replace("  vlm-stub:", "  other2:").replace("  vlm-large-stub:", "  other3:"))
+    require_replay_prices(world.config, rerank_only, ())
+    require_replay_prices(world.config, rerank_only, ("a+r-fast",))
+    no_fast = prices(world, RUN_PRICES.replace("  rerank-v5.0-fast:", "  other:"))
+    require_replay_prices(world.config, no_fast, ())
+    with pytest.raises(ConfigError, match="rerank-v5.0-fast"):
+        require_replay_prices(world.config, no_fast, ("a+r-fast",))
+    with pytest.raises(ConfigError, match="rerank-v5.0-pro"):
+        require_replay_prices(world.config, prices(world, RUN_PRICES.replace("  rerank-v5.0-pro:", "  other:")), ())
+
+
+def test_the_token_fill_in_estimate_prices_the_documents_at_the_source_usage_per_slot(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    demands = [FillDemand("A+R", "rerank-v5.0-pro", (3, 2), 10.0), FillDemand("a+r-fast", "rerank-v5.0-fast", (3,), 10.0)]
+    estimate = estimate_replay_fill(world.config, prices(world), demands)
+    assert (estimate.n_requests, estimate.n_documents) == (3, 8)
+    assert estimate.per_system == pytest.approx({"A+R": 50 * 1.0 / 1e6, "a+r-fast": 30 * 0.5 / 1e6}, abs=ZERO_ABS_TOL)
+    assert math.isclose(estimate.total, 65 / 1e6, abs_tol=ZERO_ABS_TOL)
+    assert "8 document(s) in 3 rerank request(s)" in estimate.describe() and "A+R" in estimate.describe()
+
+
+def test_the_search_unit_fill_in_estimate_prices_one_unit_per_started_block_of_each_request(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, billing_unit="search_units")
+    text = RUN_PRICES.replace("rerank-v5.0-pro: {unit: per_1m_tokens, input: 1.0", "rerank-v5.0-pro: {unit: per_1k_search_units, input: 2.0")
+    estimate = estimate_replay_fill(world.config, prices(world, text), [FillDemand("A+R", "rerank-v5.0-pro", (3, 100, 101), None)])
+    assert math.isclose(estimate.total, 4 * 2.0 / 1000, abs_tol=ZERO_ABS_TOL)  # 1 + 1 + 2 units
+
+
+def test_a_token_fill_in_without_a_source_usage_cannot_be_priced_and_a_unit_mismatch_is_refused(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    with pytest.raises(ConfigError, match="no rerank usage per document"):
+        estimate_replay_fill(world.config, prices(world), [FillDemand("A+R", "rerank-v5.0-pro", (3,), None)])
+    searched = build_run_world(tmp_path / "other", billing_unit="search_units")
+    with pytest.raises(ConfigError, match="billing unit"):
+        estimate_replay_fill(searched.config, prices(searched), [FillDemand("A+R", "rerank-v5.0-pro", (3,), None)])

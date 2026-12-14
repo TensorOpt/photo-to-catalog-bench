@@ -82,12 +82,14 @@ from benchmark.index import (
 from benchmark.io_csv import (
     INDEX_META_NAME,
     PHASE_MEASURED,
+    PHASE_REPLAY_FILL,
     PHASE_SMOKE,
     PHASE_WARMUP,
     ROLE_MEASURED,
     ROLE_SMOKE,
     ROLE_WARMUP,
     RUN_MODE_MEASURED,
+    RUN_MODE_REPLAY,
     RUN_MODE_SMOKE,
     per_query_header,
     queries_name,
@@ -148,7 +150,7 @@ SMOKE_QUERY_SET = "mvr"
 PURPOSE_QUERY_ORDER = "query_order"
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-_RUN_ID_FORMAT = "%Y%m%dT%H%M%SZ"
+RUN_ID_FORMAT = "%Y%m%dT%H%M%SZ"
 _STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 _LOG_EVERY = 25
 
@@ -355,7 +357,7 @@ def call_row(
     }  # fmt: skip
 
 
-def _model_id(config: Config, stage_call: StageCall) -> str:
+def call_model_id(config: Config, stage_call: StageCall) -> str:
     """The requested model of a stage call, for ``calls_{ts}.jsonl``."""
     match stage_call.call:
         case "vlm":
@@ -388,7 +390,7 @@ def _proxy_hit(stage_call: StageCall) -> str | None:
 # --- progress.jsonl ------------------------------------------------------------------------------
 
 
-class _ProgressLog:
+class ProgressLog:
     """Appends one JSON line per finished query and fsyncs it, so a crash loses at most the query in flight."""
 
     def __init__(self, path: Path) -> None:
@@ -449,8 +451,8 @@ def _repair_progress(path: Path, size: int) -> None:
         os.fsync(handle.fileno())
 
 
-def _progress_line(
-    row: QueryRow,
+def progress_line(
+    query_id: str,
     *,
     phase: str,
     session: int,
@@ -462,7 +464,7 @@ def _progress_line(
 ) -> dict[str, Any]:
     """One ``progress.jsonl`` object (DESIGN.md §10.4); a warm-up line has no record, rankings or vectors."""
     return {
-        "query_id": row.query_id,
+        "query_id": query_id,
         "phase": phase,
         "session": session,
         "completed_at": completed_at,
@@ -560,13 +562,15 @@ def _select_queries(config: Config, prepared: Path, query_set: str, mode: _Mode)
 
 
 @dataclass(frozen=True)
-class _Indexes:
+class Indexes:
+    """The two loaded indexes of a run and their ``run_config_{ts}.json`` records (``indexes``, DESIGN.md §5.7)."""
+
     text: LoadedIndex
     image: LoadedIndex
     records: list[dict[str, str]]
 
 
-def _load_indexes(config: Config, prepared: Path, gallery: str) -> _Indexes:
+def _load_indexes(config: Config, prepared: Path, gallery: str) -> Indexes:
     """Both indexes of ``gallery``, loaded only through the checked loader (DESIGN.md §4.8)."""
     loaded: dict[str, LoadedIndex] = {}
     records: list[dict[str, str]] = []
@@ -581,19 +585,21 @@ def _load_indexes(config: Config, prepared: Path, gallery: str) -> _Indexes:
                 "index_meta_sha256": file_sha256(directory / INDEX_META_NAME),
             }
         )
-    return _Indexes(loaded[INDEX_TEXT], loaded[INDEX_IMAGE], records)
+    return Indexes(loaded[INDEX_TEXT], loaded[INDEX_IMAGE], records)
 
 
-def _billing_unit(config: Config) -> str:
+def rerank_billing_unit(config: Config) -> str:
     unit = config.models.rerank.billing_unit
     if unit is None:  # refused in pre-flight
         raise ConfigError("models.rerank.billing_unit is null")
     return unit
 
 
-def _build_pipelines(
-    config: Config, clients: ModelClients, variants: Sequence[str], indexes: _Indexes, doc_texts: Mapping[str, str]
-) -> QueryPipelines:
+def make_searchers(config: Config, indexes: Indexes) -> tuple[ExactSearcher, ImageProductSearcher]:
+    """The text searcher (A and C) and the image-to-product searcher (B) over ``indexes`` (DESIGN.md §4.1, §4.4).
+
+    The one home of their wiring: the live pass and ``replay`` search through the same objects.
+    """
     text_searcher = ExactSearcher(indexes.text.index, indexes.text.entry_ids, overfetch=config.search.overfetch)
     image_searcher = ImageProductSearcher(
         indexes.image.index,
@@ -602,6 +608,13 @@ def _build_pipelines(
         initial_k=config.search.b_initial_k,
         overfetch=config.search.overfetch,
     )
+    return text_searcher, image_searcher
+
+
+def _build_pipelines(
+    config: Config, clients: ModelClients, variants: Sequence[str], indexes: Indexes, doc_texts: Mapping[str, str]
+) -> QueryPipelines:
+    text_searcher, image_searcher = make_searchers(config, indexes)
     stages = [pro_stage(clients.rerank_pro)]
     if A_R_FAST in variants:
         if clients.rerank_fast is None:
@@ -611,7 +624,7 @@ def _build_pipelines(
     pipelines: dict[str, Pipeline] = {
         CAPTION_PIPELINE: CaptionPipeline.main(
             captioner=clients.captioner, embedder=clients.text_embedder, searcher=text_searcher,
-            rerank_stages=stages, doc_texts=doc_texts, billing_unit=_billing_unit(config), **common,
+            rerank_stages=stages, doc_texts=doc_texts, billing_unit=rerank_billing_unit(config), **common,
         ),
         IMAGE_PIPELINE: ImagePipeline(
             pipeline_id=IMAGE_PIPELINE, embedder=clients.image_embedder, image_searcher=image_searcher,
@@ -630,11 +643,11 @@ def _build_pipelines(
 # --- the pass ------------------------------------------------------------------------------------
 
 
-def _stamp(moment: datetime) -> str:
+def stamp(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime(_STAMP_FORMAT)
 
 
-def _ground_truth(row: QueryRow) -> dict[str, Any]:
+def ground_truth(row: QueryRow) -> dict[str, Any]:
     """The record columns only the runner knows (DESIGN.md §4.7, §5.2)."""
     return {
         "query_id": row.query_id,
@@ -656,7 +669,7 @@ class _Pass:
         config: Config,
         mode: _Mode,
         pipelines: QueryPipelines,
-        log: _ProgressLog,
+        log: ProgressLog,
         header: tuple[str, ...],
         now: Callable[[], datetime],
         session: int,
@@ -678,7 +691,7 @@ class _Pass:
         return [
             call_row(
                 stage_call, query_id=query_id, session=self._session, phase=phase,
-                model_id=_model_id(self._config, stage_call), billing_unit=_billing_unit(self._config),
+                model_id=call_model_id(self._config, stage_call), billing_unit=rerank_billing_unit(self._config),
                 reads_cache=self._mode.reads_cache,
             )
             for stage_call in stage_calls
@@ -689,7 +702,7 @@ class _Pass:
         outcome = self._pipelines.run(image)
         calls = self._calls(row.query_id, PHASE_WARMUP, outcome.calls)
         self._log.append(
-            _progress_line(row, phase=PHASE_WARMUP, session=self._session, completed_at=_stamp(self._now()), calls=calls)
+            progress_line(row.query_id, phase=PHASE_WARMUP, session=self._session, completed_at=stamp(self._now()), calls=calls)
         )
 
     def measure(self, row: QueryRow, image: ImageQuery) -> list[dict[str, Any]]:
@@ -697,15 +710,15 @@ class _Pass:
         outcome = self._pipelines.run(image)
         phase = self._mode.phase
         calls = self._calls(row.query_id, phase, outcome.calls)
-        record = {**_ground_truth(row), **outcome.record, "session": self._session}
+        record = {**ground_truth(row), **outcome.record, "session": self._session}
         if set(record) != set(self._header):
             raise ValueError(
                 f"the per-query record differs from the schema: missing {sorted(set(self._header) - set(record))}, "
                 f"unknown {sorted(set(record) - set(self._header))}"
             )
         self._log.append(
-            _progress_line(
-                row, phase=phase, session=self._session, completed_at=_stamp(self._now()), calls=calls,
+            progress_line(
+                row.query_id, phase=phase, session=self._session, completed_at=stamp(self._now()), calls=calls,
                 record=record, rankings=outcome.rankings, vectors=outcome.vectors,
             )
         )  # fmt: skip
@@ -740,7 +753,7 @@ class RunPlan:
     variants: tuple[str, ...]
     queries: tuple[tuple[QueryRow, ImageQuery], ...]
     warmup: tuple[tuple[QueryRow, ImageQuery], ...]
-    indexes: _Indexes
+    indexes: Indexes
     doc_texts: Mapping[str, str]
     source_checksums: Mapping[str, Any]
     query_set_sha256: str
@@ -808,7 +821,7 @@ def plan_run(
     return _plan(config, SMOKE if smoke else MEASURED, query_set, gallery, variants)
 
 
-def _differing_sections(config: Config, stored: Mapping[str, Any]) -> list[str]:
+def differing_sections(config: Config, stored: Mapping[str, Any]) -> list[str]:
     """The top-level sections of the resolved config that differ from the ``config`` of a ``run_config_{ts}.json``."""
     current = config.snapshot()
     return sorted(
@@ -834,7 +847,7 @@ def plan_resume(config: Config, run_id: str) -> RunPlan:
     if stored["run_mode"] not in _MODES:
         raise ConfigError(f"run {run_id} is a {stored['run_mode']} run; only measured and smoke runs can be resumed")
     mode = _MODES[stored["run_mode"]]
-    if differing := _differing_sections(config, stored["config"]):
+    if differing := differing_sections(config, stored["config"]):
         raise ConfigError(f"the config differs from the one run {run_id} started with in: {', '.join(differing)}")
     prompt_sha256 = hashlib.sha256(config.models.vlm.prompt_file.read_bytes()).hexdigest()
     if prompt_sha256 != stored["prompt"]["sha256"]:
@@ -868,11 +881,11 @@ def _open_run(plan: RunPlan, started: datetime, environment: Callable[[], Mappin
     """
     config, mode = plan.config, plan.mode
     if plan.resume is not None:
-        _, timestamp = _run_config_path(plan.resume.run_dir)
+        _, timestamp = run_config_path(plan.resume.run_dir)
         _repair_progress(plan.resume.run_dir / PROGRESS_NAME, plan.resume.progress_size)
         update_run_config(plan.resume.run_dir, timestamp, {"materialized": False})
         return plan.resume.run_dir, plan.resume.run_dir.name, plan.resume.session
-    run_id = started.astimezone(UTC).strftime(_RUN_ID_FORMAT)
+    run_id = started.astimezone(UTC).strftime(RUN_ID_FORMAT)
     run_dir = config.paths.runs_dir / run_id
     run_dir.mkdir(parents=True)
     prompt_file = config.models.vlm.prompt_file
@@ -891,7 +904,7 @@ def _open_run(plan: RunPlan, started: datetime, environment: Callable[[], Mappin
             "resolved_models": {},
             "prompt": {"file": str(prompt_file), "sha256": plan.prompt_sha256},
             "embedding_dimension": output_dimension_of(config.models.embed),
-            "rerank_billing_unit": _billing_unit(config),
+            "rerank_billing_unit": rerank_billing_unit(config),
             "indexes": plan.indexes.records,
             "dataset_checksums": plan.source_checksums,
             "query_set_sha256": plan.query_set_sha256,
@@ -937,7 +950,7 @@ def execute(
             "%s run %s, session %d: %d warm-up and %d queries to run, variants %s",
             mode.run_mode, run_id, session, len(plan.warmup), len(plan.queries), list(plan.variants),
         )  # fmt: skip
-        with _ProgressLog(run_dir / PROGRESS_NAME) as log:
+        with ProgressLog(run_dir / PROGRESS_NAME) as log:
             current = _Pass(config, mode, pipelines, log, per_query_header(plan.variants), now, session)
             for row, image in plan.warmup:
                 current.warm_up(row, image)
@@ -1012,7 +1025,7 @@ def _failed(record: Mapping[str, Any], system: str) -> bool:
             raise ValueError(f"unknown system {system!r}; expected one of {SYSTEM_IDS}")
 
 
-def _vector_keys(variants: Sequence[str]) -> list[str]:
+def vector_keys(variants: Sequence[str]) -> list[str]:
     """The ``progress.jsonl`` vector keys of a run, main systems first (DESIGN.md §10.4)."""
     keys = ["caption", "image"]
     for variant in variants:
@@ -1026,7 +1039,7 @@ def _vector_keys(variants: Sequence[str]) -> list[str]:
     return keys
 
 
-def _array_name(key: str) -> str:
+def array_name(key: str) -> str:
     """``caption`` becomes ``caption_vectors``, ``caption__a-large`` ``caption_vectors__a-large`` (DESIGN.md §10.4)."""
     name, separator, variant = key.partition("__")
     return f"{name}_vectors{separator}{variant}"
@@ -1049,7 +1062,7 @@ def _vector_arrays(
             if vector.shape != (dimension,):
                 raise ProgressLogError(f"query {line['query_id']}: vector {key} has {vector.size} values, expected {dimension}")
             matrix[row] = vector
-        arrays[_array_name(key)] = matrix
+        arrays[array_name(key)] = matrix
     return arrays
 
 
@@ -1111,6 +1124,11 @@ def _diagnostics(
     }
 
 
+def _fill_in_only(lines: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """``lines`` with only their ``replay_fill`` calls, so a replay's diagnostics leave the copied calls out."""
+    return [{**line, "calls": [call for call in line["calls"] if call["phase"] == PHASE_REPLAY_FILL]} for line in lines]
+
+
 def _estimate_eligible(
     lines: Sequence[Mapping[str, Any]], measured: Sequence[Mapping[str, Any]], n_smoke: int
 ) -> bool:
@@ -1129,12 +1147,12 @@ def _estimate_eligible(
 
 def run_config_json(run_dir: Path) -> dict[str, Any]:
     """The parsed ``run_config_{ts}.json`` of ``run_dir``."""
-    path, _ = _run_config_path(run_dir)
+    path, _ = run_config_path(run_dir)
     loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     return loaded
 
 
-def _run_config_path(run_dir: Path) -> tuple[Path, str]:
+def run_config_path(run_dir: Path) -> tuple[Path, str]:
     paths = sorted(run_dir.glob("run_config_*.json"))
     if len(paths) != 1:
         raise FileNotFoundError(f"{run_dir} must hold exactly one run_config_{{ts}}.json, found {len(paths)}")
@@ -1146,23 +1164,29 @@ def materialize(run_dir: Path) -> Materialization:
 
     Writes ``per_query_{ts}.csv``, ``result_{ts}.csv``, ``calls_{ts}.jsonl`` and ``query_vectors_{ts}.npz`` (each to a
     temporary name, then renamed), then sets ``materialized`` and the diagnostics in ``run_config_{ts}.json``
-    (DESIGN.md §5.7). Warm-up lines contribute only their calls. It needs nothing but the two files, so it also
+    (DESIGN.md §5.7). Warm-up lines contribute only their calls. A replay run (``bench replay``) is materialised the same
+    way: its lines keep the phase of the run they replay, its calls list the copied ones first and then the
+    ``replay_fill`` ones, and its diagnostics cover its fill-in calls only (DESIGN.md §5.9). It needs nothing but the two files, so it also
     serves a run that was killed mid-pass, and running it again gives the same files. A partial final line of the
     log is dropped with a warning; an unparseable earlier one is a :class:`ProgressLogError`.
     """
-    config_path, timestamp = _run_config_path(run_dir)
+    config_path, timestamp = run_config_path(run_dir)
     progress_path = run_dir / PROGRESS_NAME
     if not progress_path.is_file():
         raise FileNotFoundError(f"{progress_path} does not exist: there is nothing to materialise")
     config_json = json.loads(config_path.read_text(encoding="utf-8"))
-    if config_json["run_mode"] not in _MODES:
-        raise ValueError(f"cannot materialise a {config_json['run_mode']} run; expected one of {tuple(_MODES)}")
-    mode = _MODES[config_json["run_mode"]]
+    run_mode = config_json["run_mode"]
+    is_replay = run_mode == RUN_MODE_REPLAY
+    if run_mode not in _MODES and not is_replay:
+        raise ValueError(f"cannot materialise a {run_mode} run; expected one of {(*_MODES, RUN_MODE_REPLAY)}")
+    # A replay's lines keep the phase of the run it replays (DESIGN.md §5.9); its calls add ``replay_fill`` rows.
+    is_smoke = config_json["is_smoke"] if is_replay else _MODES[run_mode].is_smoke
+    phase = PHASE_SMOKE if is_smoke else PHASE_MEASURED
     lines = read_progress(progress_path)
     for line in lines:
-        if line["phase"] not in (PHASE_WARMUP, mode.phase):
-            raise ProgressLogError(f"query {line['query_id']}: unknown phase {line['phase']!r} in a {mode.run_mode} run")
-    measured = [line for line in lines if line["phase"] == mode.phase]
+        if line["phase"] not in (PHASE_WARMUP, phase):
+            raise ProgressLogError(f"query {line['query_id']}: unknown phase {line['phase']!r} in a {run_mode} run")
+    measured = [line for line in lines if line["phase"] == phase]
     variants = tuple(config_json["variants"])
 
     write_per_query_csv([line["record"] for line in measured], timestamp, run_dir, variants=variants)
@@ -1178,11 +1202,18 @@ def materialize(run_dir: Path) -> Materialization:
         timestamp,
         run_dir,
     )
-    write_calls_jsonl([call for line in lines for call in line["calls"]], timestamp, run_dir)
-    arrays = _vector_arrays(measured, _vector_keys(variants), config_json["embedding_dimension"])
+    calls = [call for line in lines for call in line["calls"]]
+    if is_replay:  # the source run's calls first, then the fill-in calls (DESIGN.md §5.9)
+        calls.sort(key=lambda call: call["phase"] == PHASE_REPLAY_FILL)
+    write_calls_jsonl(calls, timestamp, run_dir)
+    arrays = _vector_arrays(measured, vector_keys(variants), config_json["embedding_dimension"])
     write_query_vectors_npz([line["query_id"] for line in measured], arrays, timestamp, run_dir)
-    updates: dict[str, Any] = {"materialized": True, "diagnostics": _diagnostics(lines, measured, config_json)}
-    if mode.is_smoke:
+    if is_replay:  # a replay's own diagnostics cover its fill-in calls; the queries are the source's (DESIGN.md §5.7)
+        diagnostics = _diagnostics(_fill_in_only(lines), _fill_in_only(measured), config_json)
+    else:
+        diagnostics = _diagnostics(lines, measured, config_json)
+    updates: dict[str, Any] = {"materialized": True, "diagnostics": diagnostics}
+    if run_mode == RUN_MODE_SMOKE:
         updates["estimate_eligible"] = _estimate_eligible(lines, measured, config_json["config"]["dataset"]["reserved_groups"]["smoke"])
     update_run_config(run_dir, timestamp, updates)
 

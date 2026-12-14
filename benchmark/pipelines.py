@@ -228,7 +228,7 @@ def _number(usage: Mapping[str, Any] | None, field_name: str) -> float | None:
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
-def _live_usage(report: CacheReport, field_name: str) -> float | None:
+def live_usage(report: CacheReport, field_name: str) -> float | None:
     """The usage the API reported for this call's requests (0.0 when none was made)."""
     parts = [_number(call.usage, field_name) for call in report.calls]
     return None if any(part is None for part in parts) else float(sum(p for p in parts if p is not None))
@@ -243,11 +243,11 @@ def _item_usage(report: CacheReport, key: str, field_name: str) -> float | None:
     if hit is not None:
         usage = _number(hit.usage, field_name)
         return None if usage is None else usage / hit.batch_size
-    live = _live_usage(report, field_name)
+    live = live_usage(report, field_name)
     return None if live is None or not report.n_items_sent else live / report.n_items_sent
 
 
-def _billing_field(billing_unit: str) -> str:
+def billing_field(billing_unit: str) -> str:
     if billing_unit not in RERANK_BILLED_FIELD:
         raise ValueError(f"unknown billing unit {billing_unit!r}; expected one of {tuple(RERANK_BILLED_FIELD)}")
     return RERANK_BILLED_FIELD[billing_unit]
@@ -262,9 +262,9 @@ def rerank_billed(report: CacheReport, billing_unit: str) -> float | None:
     whole-request entry is its stored usage); under search-unit billing it is ``ceil(n_items_total / 100)`` units,
     one per started block of 100 documents.
     """
-    field_name = _billing_field(billing_unit)
+    field_name = billing_field(billing_unit)
     if report.n_items_cached == 0 and report.n_items_sent == report.n_items_total:
-        return _live_usage(report, field_name)
+        return live_usage(report, field_name)
     if billing_unit == "search_units":
         return float(math.ceil(report.n_items_total / SEARCH_UNIT_BLOCK_DOCUMENTS))
     if billing_unit != "tokens":
@@ -287,7 +287,7 @@ def reconstructed_usage(report: CacheReport, billing_unit: str | None = None) ->
     """
     if billing_unit is not None:
         billed = rerank_billed(report, billing_unit)
-        return None if billed is None else {_billing_field(billing_unit): billed}
+        return None if billed is None else {billing_field(billing_unit): billed}
     total: dict[str, float] = {}
     for key in report.keys:
         hit = report.hits[key]
@@ -385,7 +385,7 @@ class CaptionPipeline:
                 raise ValueError("the rerank stages must include 'pro': a+r-fast only runs next to A+R")
             if doc_texts is None or billing_unit is None:
                 raise ValueError("rerank stages need doc_texts and a billing unit")
-            _billing_field(billing_unit)
+            billing_field(billing_unit)
         self._id, self._system, self._prefix, self._vector_key = pipeline_id, system, field_prefix, vector_key
         self._captioner, self._embedder, self._searcher = captioner, embedder, searcher
         self._seed, self._top_k, self._clock = seed, top_k, clock
@@ -554,7 +554,7 @@ class CaptionPipeline:
         fields[f"{q}ms_total"] = _sum(a_total, view.ms)
         fields[f"{q}ms_total_incl_retries"] = _sum(a_total_incl, view.ms_incl_retries)
         fields[f"{q}billed"] = rerank_billed(report, self._billing_unit)
-        fields[f"{q}billed_live"] = _live_usage(report, _billing_field(self._billing_unit))
+        fields[f"{q}billed_live"] = live_usage(report, billing_field(self._billing_unit))
         return ranked, fields
 
 
