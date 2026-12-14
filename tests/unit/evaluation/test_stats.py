@@ -33,9 +33,10 @@ from benchmark.evaluation.stats import (
     latency_comparison_row,
 )
 from benchmark.io_csv import COMPARISON_HEADER, LATENCY_COMPARISON_HEADER
+from tests.fixture_files import FIXTURE_CONFIG
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-BASE_CFG: StatsConfig = load_config(REPO_ROOT / "config.yaml").stats
+BASE_CFG: StatsConfig = load_config(FIXTURE_CONFIG).stats
 FAMILIES = BASE_CFG.families
 
 METRICS = ("hit@1", "hit@5", "mrr@100")

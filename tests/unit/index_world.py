@@ -24,6 +24,7 @@ from benchmark.io_csv import (
     write_products_jsonl,
 )
 from benchmark.providers.inference import ProviderError
+from tests.fixture_files import FIXTURE_CONFIG
 from tests.unit.test_cache import (
     StubEmbedder,
     StubImageEmbedder,
@@ -122,7 +123,7 @@ def write_index_config(
     root: Path, *, dimension: int | None = DIM, batch_image: int | None = BATCH, rate_limit: float | None = None
 ) -> Path:
     """The repository ``config.yaml`` with every directory below ``root`` and the settings an index build needs."""
-    text = (ROOT / "config.yaml").read_text()
+    text = FIXTURE_CONFIG.read_text()
     values = {
         "data_dir": str(root),
         "index_dir": str(root / "indexes"),

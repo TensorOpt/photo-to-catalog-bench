@@ -11,6 +11,7 @@ import pytest
 from benchmark.config import Config, ConfigError
 from benchmark.datasets.fetch import FetchError
 from scripts import data_fetch
+from tests.fixture_files import FIXTURE_CONFIG
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -31,7 +32,7 @@ def test_main_passes_the_config_and_the_large_fetch_flag(
 ) -> None:
     calls: list[tuple[Config, bool]] = []
     monkeypatch.setattr(data_fetch, "run_fetch", lambda config, *, allow_large_fetch: calls.append((config, allow_large_fetch)))
-    assert data_fetch.main(["--config", str(ROOT / "config.yaml"), *argv]) == 0
+    assert data_fetch.main(["--config", str(FIXTURE_CONFIG), *argv]) == 0
     assert len(calls) == 1 and calls[0][1] is expected and calls[0][0].seed == 20261212
 
 
@@ -41,7 +42,7 @@ def test_main_maps_failures_to_exit_codes(monkeypatch: pytest.MonkeyPatch, error
         raise error
 
     monkeypatch.setattr(data_fetch, "run_fetch", failing)
-    assert data_fetch.main(["--config", str(ROOT / "config.yaml")]) == code
+    assert data_fetch.main(["--config", str(FIXTURE_CONFIG)]) == code
 
 
 def test_main_reports_an_unreadable_config(tmp_path: Path) -> None:
@@ -63,7 +64,7 @@ def test_main_says_config_file_not_found_only_for_the_config_file(
     monkeypatch.setattr(data_fetch, "setup_logging", failing_logging)
     monkeypatch.setattr(data_fetch, "run_fetch", lambda config, *, allow_large_fetch: None)
     with caplog.at_level("ERROR"), pytest.raises(FileNotFoundError, match="elsewhere"):
-        data_fetch.main(["--config", str(ROOT / "config.yaml")])  # not a missing config: it is not reported as one
+        data_fetch.main(["--config", str(FIXTURE_CONFIG)])  # not a missing config: it is not reported as one
     assert "config file not found" not in caplog.text
 
 
@@ -71,5 +72,5 @@ def test_main_logs_to_data_fetch_in_the_configured_logs_dir(monkeypatch: pytest.
     calls: list[dict[str, Any]] = []
     monkeypatch.setattr(data_fetch, "setup_logging", lambda **kwargs: calls.append(kwargs))
     monkeypatch.setattr(data_fetch, "run_fetch", lambda config, *, allow_large_fetch: None)
-    assert data_fetch.main(["--config", str(ROOT / "config.yaml")]) == 0
+    assert data_fetch.main(["--config", str(FIXTURE_CONFIG)]) == 0
     assert calls == [{"log_dir": Path("logs"), "name": "data_fetch"}]

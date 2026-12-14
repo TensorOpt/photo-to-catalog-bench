@@ -16,6 +16,7 @@ import pytest
 from benchmark import io_csv
 from benchmark.common.models import Product, RankedResult, ScoredDoc
 from benchmark.config import Config, load_config
+from tests.fixture_files import FIXTURE_CONFIG
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TS = "20261214T102231Z"
@@ -36,7 +37,7 @@ def _row(header: tuple[str, ...], **values: Any) -> dict[str, Any]:
 def config(monkeypatch: pytest.MonkeyPatch) -> Config:
     for var in ("COHERE_API_KEY", "VLM_API_KEY"):
         monkeypatch.delenv(var, raising=False)
-    return load_config(REPO_ROOT / "config.yaml")
+    return load_config(FIXTURE_CONFIG)
 
 
 # --- cells -----------------------------------------------------------------------------------

@@ -38,6 +38,7 @@ from benchmark.datasets.abo import (
     spin_group_order,
 )
 from benchmark.datasets.layout import SMALL_IMAGE_ROOT
+from tests.fixture_files import FIXTURE_CONFIG
 from tests.unit.datasets.world import (
     IMAGE_GROUPS,
     LISTINGS,
@@ -58,7 +59,7 @@ def ref(group: str, model: str, env: int, view: int) -> RenderRef:
 
 
 def make_config(tmp_path: Path, *, max_queries: int = 3, oversample: float = 1.5, small: str = "small", full: str = "small") -> Config:
-    base = load_config(REPO_ROOT / "config.yaml")
+    base = load_config(FIXTURE_CONFIG)
     spin = dataclasses.replace(base.dataset.spin, max_queries=max_queries, fetch_oversample=oversample)
     dataset = dataclasses.replace(base.dataset, spin=spin)
     defaults = dataclasses.replace(

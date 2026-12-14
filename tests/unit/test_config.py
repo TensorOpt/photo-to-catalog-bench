@@ -25,10 +25,11 @@ from benchmark.config import (
     require_prices,
     require_vlm_pinned,
 )
+from tests.fixture_files import FIXTURE_CONFIG, FIXTURE_PRICES
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CONFIG_YAML = REPO_ROOT / "config.yaml"
-PRICES_YAML = REPO_ROOT / "prices.yaml"
+SHIPPED_CONFIG = REPO_ROOT / "config.yaml"
+SHIPPED_PRICES = REPO_ROOT / "prices.yaml"
 ABS_TOL = 1e-6
 SECRET_ENV_VARS = ("COHERE_API_KEY", "VLM_API_KEY")
 
@@ -41,13 +42,13 @@ def _no_api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _raw_config() -> dict[str, Any]:
-    loaded = yaml.safe_load(CONFIG_YAML.read_text(encoding="utf-8"))
+    loaded = yaml.safe_load(FIXTURE_CONFIG.read_text(encoding="utf-8"))
     assert isinstance(loaded, dict)
     return copy.deepcopy(loaded)
 
 
 def _raw_prices() -> dict[str, Any]:
-    loaded = yaml.safe_load(PRICES_YAML.read_text(encoding="utf-8"))
+    loaded = yaml.safe_load(FIXTURE_PRICES.read_text(encoding="utf-8"))
     assert isinstance(loaded, dict)
     return copy.deepcopy(loaded)
 
@@ -117,37 +118,81 @@ def test_backoff_cap_below_base_rejected(tmp_path: Path) -> None:
 # --- shipped files ---------------------------------------------------------------------------
 
 
-def test_shipped_config_loads_without_env() -> None:
-    config = load_config(CONFIG_YAML)
+def _frozen_config_asserts(config: Config) -> None:
+    """What both the shipped file and the frozen fixture say, whatever the owner has filled in."""
     assert config.seed == 20261212
     assert config.paths.cache_file == Path("cache/cache.sqlite")
     assert config.defaults.query_set == "mvr"
     assert config.defaults.catalog_images.full == "small"
     assert config.models.embed.api_key == Secret("COHERE_API_KEY")
-    assert config.models.embed.output_dimension is None
-    assert config.models.vlm.provider == PIN_BEFORE_RUN
-    assert math.isclose(config.models.vlm.temperature, 0.0, abs_tol=ABS_TOL)
-    assert config.models.vlm.extra_params == {}
     assert config.dataset.spin.max_queries == 1000
     assert config.stats.families.primary.contrasts == (("B", "A"), ("C", "A"))
     assert config.stats.families.secondary.metrics == ("hit@5", "mrr@100", "total_ms")
     assert config.stats.exploratory_contrasts[0] == ("C", "B")
     assert config.variants.b_siglip2.image_size == 384
-    assert config.variants.b_dinov2.revision is None
-    assert config.variants.a_large.vlm is None
     assert config.proxy.layer is None
     assert math.isclose(config.http.timeout_s.vlm, 60.0, abs_tol=ABS_TOL)
 
 
+def test_shipped_config_loads_without_env() -> None:
+    """The shipped file: the values the owner has confirmed. The VLM pin is not asserted here (see the fixture test)."""
+    config = load_config(SHIPPED_CONFIG)
+    _frozen_config_asserts(config)
+    assert config.models.embed.output_dimension == 2048
+    assert config.models.embed.batch_size_image == 96
+    assert config.models.rerank.billing_unit == "tokens"
+
+
+def test_fixture_config_keeps_the_open_placeholders() -> None:
+    """The frozen fixture the other tests build on: every owner decision still open."""
+    config = load_config(FIXTURE_CONFIG)
+    _frozen_config_asserts(config)
+    assert config.models.embed.output_dimension is None
+    assert config.models.embed.batch_size_image is None
+    assert config.models.rerank.billing_unit is None
+    assert config.models.vlm.provider == PIN_BEFORE_RUN
+    assert math.isclose(config.models.vlm.temperature, 0.0, abs_tol=ABS_TOL)
+    assert config.models.vlm.extra_params == {}
+    assert config.variants.b_dinov2.revision is None
+    assert config.variants.a_large.vlm is None
+
+
+def _key_tree(node: Any) -> Any:
+    """Nested keys; ``extra_params`` is free-form provider data (the VLM pin fills it), so it counts as a leaf."""
+    if not isinstance(node, dict):
+        return None
+    return {key: None if key == "extra_params" else _key_tree(value) for key, value in node.items()}
+
+
+def test_fixture_files_have_the_shipped_shape() -> None:
+    """Same keys at every level; only the values the owner fills in differ. Update the fixtures with a new key."""
+    for shipped, fixture in ((SHIPPED_CONFIG, FIXTURE_CONFIG), (SHIPPED_PRICES, FIXTURE_PRICES)):
+        shipped_raw = yaml.safe_load(shipped.read_text(encoding="utf-8"))
+        fixture_raw = yaml.safe_load(fixture.read_text(encoding="utf-8"))
+        if shipped is SHIPPED_PRICES:  # the VLM entry is keyed by the pinned model ID, which is the owner's choice
+            for raw in (shipped_raw, fixture_raw):
+                raw["models"] = {k: v for k, v in raw["models"].items() if k.startswith(("embed", "rerank"))}
+        assert _key_tree(shipped_raw) == _key_tree(fixture_raw), shipped.name
+
+
 def test_shipped_prices_load() -> None:
-    prices = load_prices(PRICES_YAML)
+    prices = load_prices(SHIPPED_PRICES)
     assert prices.currency == "USD"
-    assert set(prices.models) == {
-        "embed-v5.0-pro",
-        "rerank-v5.0-pro",
-        "rerank-v5.0-fast",
-        PIN_BEFORE_RUN,
-    }
+    assert {"embed-v5.0-pro", "rerank-v5.0-pro", "rerank-v5.0-fast"} <= set(prices.models)
+    embed = prices.models["embed-v5.0-pro"]
+    assert embed.unit == "per_1m_tokens"
+    assert embed.input is not None
+    assert math.isclose(embed.input, 0.12, abs_tol=ABS_TOL)
+    assert embed.image_input is not None
+    assert math.isclose(embed.image_input, 0.40, abs_tol=ABS_TOL)
+    assert prices.models["rerank-v5.0-pro"].unit == "per_1m_tokens"
+    assert prices.traffic_scenarios.queries_per_day == (1000, 10000)
+
+
+def test_fixture_prices_keep_the_open_placeholders() -> None:
+    prices = load_prices(FIXTURE_PRICES)
+    assert prices.currency == "USD"
+    assert set(prices.models) == {"embed-v5.0-pro", "rerank-v5.0-pro", "rerank-v5.0-fast", PIN_BEFORE_RUN}
     embed = prices.models["embed-v5.0-pro"]
     assert embed.unit == "per_1m_tokens"
     assert embed.input is not None
@@ -160,7 +205,7 @@ def test_shipped_prices_load() -> None:
 
 
 def test_config_dataclasses_are_frozen() -> None:
-    config = load_config(CONFIG_YAML)
+    config = load_config(FIXTURE_CONFIG)
     with pytest.raises(AttributeError):
         config.seed = 1  # type: ignore[misc]
 
@@ -217,7 +262,7 @@ def test_extra_params_reject_placeholders_and_secret_named_strings(tmp_path: Pat
 
 
 def test_secret_value_reads_environment_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    secret = load_config(CONFIG_YAML).models.embed.api_key
+    secret = load_config(FIXTURE_CONFIG).models.embed.api_key
     with pytest.raises(ConfigError, match="COHERE_API_KEY"):
         secret.value()
     monkeypatch.setenv("COHERE_API_KEY", "co-secret-123")
@@ -229,7 +274,7 @@ def test_secret_value_reads_environment_at_call_time(monkeypatch: pytest.MonkeyP
 
 def test_secret_repr_never_shows_value(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COHERE_API_KEY", "co-secret-123")
-    config = load_config(CONFIG_YAML)
+    config = load_config(FIXTURE_CONFIG)
     secret = config.models.embed.api_key
     assert repr(secret) == "${COHERE_API_KEY}"
     assert str(secret) == "${COHERE_API_KEY}"
@@ -476,7 +521,7 @@ def test_family_metrics_and_contrasts_validated(tmp_path: Path) -> None:
 
 
 def test_a_large_null_model_id_is_unconfigured(tmp_path: Path) -> None:
-    config = load_config(CONFIG_YAML)
+    config = load_config(FIXTURE_CONFIG)
     assert config.variants.a_large.model_id is None
     assert config.variants.a_large.vlm is None
     assert not config.variants.a_large.configured
@@ -557,7 +602,7 @@ def test_a_large_overrides_secret_and_provider(tmp_path: Path) -> None:
 def test_snapshot_redacts_secrets_and_is_json(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COHERE_API_KEY", "co-secret-123")
     monkeypatch.setenv("VLM_API_KEY", "vlm-secret-456")
-    snap = load_config(CONFIG_YAML).snapshot()
+    snap = load_config(FIXTURE_CONFIG).snapshot()
     text = json.dumps(snap, sort_keys=True)
     assert snap["models"]["embed"]["api_key"] == "${COHERE_API_KEY}"
     assert snap["models"]["rerank"]["api_key"] == "${COHERE_API_KEY}"
@@ -578,7 +623,7 @@ def test_snapshot_shape(tmp_path: Path) -> None:
     assert snap["stats"]["families"]["primary"]["contrasts"] == [["B", "A"], ["C", "A"]]
     assert snap["models"]["embed"]["output_dimension"] is None
     snap["models"]["vlm"]["extra_params"]["x"] = 1  # a copy: the config is unaffected
-    assert load_config(CONFIG_YAML).models.vlm.extra_params == {}
+    assert load_config(FIXTURE_CONFIG).models.vlm.extra_params == {}
 
 
 # --- prices ----------------------------------------------------------------------------------
@@ -660,7 +705,7 @@ def test_require_prices_passes_when_everything_is_set(tmp_path: Path) -> None:
 
 
 def test_require_prices_lists_every_missing_key_in_one_message() -> None:
-    prices = load_prices(PRICES_YAML)
+    prices = load_prices(FIXTURE_PRICES)
     with pytest.raises(ConfigError) as exc:
         require_prices(
             prices,
@@ -686,7 +731,7 @@ def test_require_prices_lists_every_missing_key_in_one_message() -> None:
 
 
 def test_require_prices_only_checks_what_is_asked() -> None:
-    prices = load_prices(PRICES_YAML)
+    prices = load_prices(FIXTURE_PRICES)
     # no image_input, no gpu needed
     require_prices(prices, model_ids=["embed-v5.0-pro"], generative_model_ids=[])
     with pytest.raises(ConfigError, match="image_input"):
@@ -736,13 +781,13 @@ def test_require_prices_null_unit_generative_lists_unit_input_and_output(tmp_pat
 
 
 def test_require_prices_is_keyword_only_and_requires_generative_ids() -> None:
-    prices = load_prices(PRICES_YAML)
+    prices = load_prices(FIXTURE_PRICES)
     with pytest.raises(TypeError):
         require_prices(prices, model_ids=["embed-v5.0-pro"])  # type: ignore[call-arg]
 
 
 def test_require_prices_checks_generative_ids_missing_from_model_ids() -> None:
-    prices = load_prices(PRICES_YAML)
+    prices = load_prices(FIXTURE_PRICES)
     with pytest.raises(ConfigError) as exc:
         require_prices(prices, model_ids=[], generative_model_ids=[PIN_BEFORE_RUN, "ghost"])
     message = str(exc.value)
@@ -756,7 +801,7 @@ def test_require_prices_checks_generative_ids_missing_from_model_ids() -> None:
 
 
 def test_require_vlm_pinned_lists_every_unpinned_field(tmp_path: Path) -> None:
-    config = load_config(CONFIG_YAML)
+    config = load_config(FIXTURE_CONFIG)
     with pytest.raises(ConfigError) as exc:
         require_vlm_pinned(config)
     for field_name in ("provider", "model_id", "base_url"):
@@ -774,7 +819,7 @@ def test_require_vlm_pinned_lists_every_unpinned_field(tmp_path: Path) -> None:
 
 def test_require_output_dimension(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match=r"models\.embed\.output_dimension"):
-        require_output_dimension(load_config(CONFIG_YAML))
+        require_output_dimension(load_config(FIXTURE_CONFIG))
     raw = _set(_raw_config(), "models.embed.output_dimension", 1024)
     require_output_dimension(_load(tmp_path, raw))
 
@@ -808,7 +853,7 @@ def test_a_large_extra_params_are_read_only_and_inherited(tmp_path: Path) -> Non
 
 
 def test_prices_models_are_read_only(tmp_path: Path) -> None:
-    prices = load_prices(PRICES_YAML)
+    prices = load_prices(FIXTURE_PRICES)
     with pytest.raises(TypeError):
         prices.models["x"] = prices.models["embed-v5.0-pro"]  # type: ignore[index]
 
@@ -829,7 +874,7 @@ def test_rerank_top_n_is_an_unknown_key(tmp_path: Path) -> None:
     raw = _set(_raw_config(), "models.rerank.top_n", 100)
     with pytest.raises(ConfigError, match=r"models\.rerank\.top_n"):
         _load(tmp_path, raw)
-    assert "top_n" not in CONFIG_YAML.read_text(encoding="utf-8")
+    assert "top_n" not in SHIPPED_CONFIG.read_text(encoding="utf-8")
 
 
 def test_families_must_be_disjoint(tmp_path: Path) -> None:

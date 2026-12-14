@@ -24,6 +24,7 @@ from benchmark.evaluation.analysis import (
     analyze_run,
 )
 from benchmark.io_csv import per_query_header
+from tests.fixture_files import FIXTURE_CONFIG
 
 ROOT = Path(__file__).resolve().parents[2]
 SEED = 20261212
@@ -44,7 +45,7 @@ traffic_scenarios: {queries_per_day: [1000, 10000]}
 
 
 def settings_and_prices(tmp_path: Path, prices_text: str = PRICES_TEXT) -> tuple[Settings, Prices, Config]:
-    config = load_config(ROOT / "config.yaml")
+    config = load_config(FIXTURE_CONFIG)
     path = tmp_path / "prices.yaml"
     path.write_text(prices_text)
     settings = Settings(
@@ -66,7 +67,7 @@ def pid(i: int) -> str:
 
 def config_families() -> dict[str, Any]:
     """``stats.families`` of the repository ``config.yaml`` as plain JSON data."""
-    return json.loads(json.dumps(dataclasses.asdict(load_config(ROOT / "config.yaml").stats.families)))
+    return json.loads(json.dumps(dataclasses.asdict(load_config(FIXTURE_CONFIG).stats.families)))
 
 
 def run_config(

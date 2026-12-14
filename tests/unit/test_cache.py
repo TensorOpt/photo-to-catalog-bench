@@ -38,6 +38,7 @@ from benchmark.common.models import CallRecord
 from benchmark.common.protocols import Embedder, ImageEmbedder, RerankClient
 from benchmark.config import load_config
 from scripts import cache_purge, cache_stats, cache_verify
+from tests.fixture_files import FIXTURE_CONFIG
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ABS_TOL = 1e-6
@@ -1081,7 +1082,7 @@ def test_stats_and_delete_namespace(cache: DiskCache) -> None:
 def config_with_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     """A config whose cache file is a temporary path; returns (config path, cache path)."""
     monkeypatch.setenv("LOG_TO_FILE", "0")
-    raw = yaml.safe_load((REPO_ROOT / "config.yaml").read_text(encoding="utf-8"))
+    raw = yaml.safe_load(FIXTURE_CONFIG.read_text(encoding="utf-8"))
     cache_path = tmp_path / "work" / "cache.sqlite"
     raw["paths"]["cache_file"] = str(cache_path)
     config_path = tmp_path / "config.yaml"

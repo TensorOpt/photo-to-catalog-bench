@@ -30,6 +30,7 @@ from benchmark.datasets.prepared import (
     read_queries,
 )
 from benchmark.providers.inference import CohereEmbedder, CohereReranker
+from tests.fixture_files import FIXTURE_CONFIG
 from tests.unit.test_cohere_connectors import TIMEOUT_S
 from tests.unit.verify_world import (
     DATA_URL_PREFIX,
@@ -54,7 +55,7 @@ def _api_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def config() -> Config:
-    return load_config(REPO_ROOT / "config.yaml")
+    return load_config(FIXTURE_CONFIG)
 
 
 @pytest.fixture

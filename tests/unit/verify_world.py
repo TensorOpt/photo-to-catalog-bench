@@ -14,6 +14,7 @@ import numpy as np
 
 from benchmark.common.models import Product, sha512_hex
 from benchmark.io_csv import write_prepare_meta, write_products_jsonl, write_queries_csv
+from tests.fixture_files import FIXTURE_CONFIG
 from tests.unit.test_cohere_connectors import FakeHttp
 
 DIM = 8
@@ -141,7 +142,7 @@ def make_fake_http(responder: Callable[[Mapping[str, Any]], dict[str, Any]]) -> 
 def write_config(root: Path) -> Path:
     """The repository ``config.yaml`` with ``data_dir`` set to ``root`` (so ``root/prepared`` is read) and every
     other directory below ``root``."""
-    text = (Path(__file__).resolve().parents[2] / "config.yaml").read_text()
+    text = FIXTURE_CONFIG.read_text()
     values = {
         "data_dir": str(root),
         "index_dir": str(root / "indexes"),

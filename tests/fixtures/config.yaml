@@ -1,0 +1,117 @@
+seed: 20261212
+
+paths:
+  data_dir: data
+  index_dir: indexes
+  runs_dir: runs
+  cache_file: cache/cache.sqlite
+  logs_dir: logs
+  verify_dir: verify                 # outputs of the verify commands
+
+dataset:
+  s3_base_url: https://amazon-berkeley-objects.s3.amazonaws.com
+  english_tag_preference: [en_US]      # then alphabetical en_* (3.2)
+  doc_template: config/doc_template.txt
+  doc_char_cap: 2000
+  doc_byte_cap: 4096                  # UTF-8 bytes; rerank check in 3.2
+  min_image_side: 32
+  query_long_side: 768
+  original_long_side: 512
+  jpeg_quality: 90
+  reserved_groups: {warmup: 20, smoke: 20}
+  min_usable_groups: 300
+  spin: {yaw_min_deg: 45, yaw_max_deg: 135, phash_max_distance: 8, max_queries: 1000, fetch_oversample: 1.25}
+
+defaults:
+  query_set: mvr          # mvr | spin
+  gallery: full           # full | small
+  catalog_images:         # small | original, per gallery (3.2)
+    full: small
+    small: small                    # both small-mvr and small-spin; original = resolution sensitivity
+
+models:
+  embed:
+    provider: cohere
+    model_id: embed-v5.0-pro
+    base_url: https://api.cohere.com
+    api_key: ${COHERE_API_KEY}
+    output_dimension: null            # set from section 2 item 7; index build and run refuse null
+    embedding_type: float
+    truncate: NONE
+    batch_size_text: 96
+    batch_size_image: null            # set from section 2 item 7
+  rerank:
+    provider: cohere
+    model_id: rerank-v5.0-pro
+    base_url: https://api.cohere.com
+    api_key: ${COHERE_API_KEY}
+    max_tokens_per_doc: 4096          # confirm in section 2 item 8
+    query_budget_tokens: 0            # > 0 only if the limit covers query + document (section 2 item 8)
+    billing_unit: null                # tokens | search_units, set from section 2 item 8; covers Pro and Fast; run refuses null
+    pointwise_tolerance: 1.0e-3        # floor; actual tolerance max(this, 3 x noise floor), section 2 item 8
+    pointwise_cache: true             # false after a failed pointwise check: whole-request rerank keys
+  vlm:
+    provider: PIN_BEFORE_RUN          # openai | anthropic | gemini (5.6 mappings)
+    model_id: PIN_BEFORE_RUN
+    base_url: PIN_BEFORE_RUN
+    api_key: ${VLM_API_KEY}
+    temperature: 0                    # null = omit (for models that reject it)
+    max_tokens: 150
+    max_tokens_field: max_tokens      # or max_completion_tokens (section 2 item 9)
+    extra_params: {}                  # provider-specific, merged recursively into the request body (section 2 item 9, 10.3)
+    prompt_file: prompts/caption_v1.txt
+
+variants:
+  a-large:   {model_id: null}       # set to use; every other field inherits from models.vlm, and
+                                    # provider, base_url, api_key, temperature, max_tokens, max_tokens_field,
+                                    # extra_params may be overridden
+  a+r-fast:  {rerank_model_id: rerank-v5.0-fast}  # confirm ID in section 2 item 8
+  b-dinov2:  {hf_model: facebook/dinov2-large, revision: null, dtype: fp16, preprocess: pad, image_size: 224, batch_size: 64}   # null: resolved to the commit SHA at load (4.8)
+  b-siglip2: {hf_model: google/siglip2-so400m-patch14-384, revision: null, dtype: fp16, preprocess: pad, image_size: 384, batch_size: 64}
+
+http:
+  timeout_s: {vlm: 60, embed: 30, rerank: 30}
+  fetch_workers: 512                  # bench data fetch only; model calls stay sequential. Set to the highest
+                                      # count that still scaled without errors on 2026-12-14 (docs/data-notes.md):
+                                      # the archive walk made about 3,300 reads/s; 1024 was slower and dropped
+                                      # connections. A few retried `connection` warnings per million reads are normal.
+                                      # If fetch fails on connection errors or retries pile up, or on another
+                                      # network, run `hatch run eval:fetch-probe` (no fetch running): it logs reads/s
+                                      # and failed reads per worker count and the best count without a failure; set
+                                      # that here. Changing it restarts an unfinished archive walk from zero (its
+                                      # progress files are per worker count); finished downloads are kept.
+  max_retries: 3
+  backoff_base_s: 1
+  backoff_cap_s: 4                    # caps computed backoff only; Retry-After honoured up to timeout_s
+  index_rate_limit_rps: null          # null = off; index build only, ignored by every other command
+
+proxy:
+  layer: null                         # model proxy layer ID; null = no proxy (5.9)
+  epoch: null                         # model proxy epoch; set together with layer
+
+search:
+  top_k: 100
+  b_initial_k: 1000
+  overfetch: 64                       # 4.1
+  faiss_threads: 1                    # 5.3
+
+run:
+  max_failure_rate: 0.02
+  variability: {n_queries: 100, repeats: 3}
+
+stats:
+  bootstrap_B: 10000                  # also the permutation count (house convention)
+  ci_level: 0.95
+  alpha: 0.05
+  wilcoxon_zero_method: wilcox
+  wilcoxon_correction: true
+  wilcoxon_method: asymptotic         # pinned; never "auto" (6.3)
+  families:
+    primary:   {correction: holm, metrics: [hit@1], contrasts: [[B, A], [C, A]]}
+    secondary: {correction: holm, metrics: [hit@5, mrr@100, total_ms], contrasts: [[B, A], [C, A]]}
+  exploratory_contrasts: [[C, B], [A+R, A], [A+R, B], [A+R, C]]
+  power: {alpha: 0.025, power: 0.80, discordance_rates: [0.10, 0.20, 0.30], grid_step_pp: 0.5, mde_warn_pp: 8}
+
+report:
+  examples: {b_over_a: 3, a_over_b: 1, c_over_a: 3, a_over_c: 1}
+  top_product_types: 10

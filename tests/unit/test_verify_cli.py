@@ -14,6 +14,7 @@ import pytest
 from benchmark.common.models import CallError
 from benchmark.providers.inference import ProviderError
 from scripts import verify_cross_modal, verify_rerank_pointwise
+from tests.fixture_files import FIXTURE_PRICES
 from tests.unit.test_cohere_connectors import FakeHttp
 from tests.unit.verify_world import (
     build_prepared,
@@ -113,7 +114,7 @@ def test_the_cost_is_printed_only_when_prices_are_set(world: World, capsys: pyte
 
 
 def test_prices_with_null_entries_print_no_cost(world: World, capsys: pytest.CaptureFixture[str]) -> None:
-    world.prices = ROOT / "prices.yaml"  # rerank prices are null in the repository file
+    world.prices = FIXTURE_PRICES  # rerank prices are null in the repository file
     world.serve(verify_rerank_pointwise, fake_rerank_server())
     assert verify_rerank_pointwise.main(world.args()) == 0
     assert "cost" not in capsys.readouterr().out.lower()

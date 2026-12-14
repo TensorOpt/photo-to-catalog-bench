@@ -29,9 +29,10 @@ from benchmark.datasets.abo import (
     spin_walk,
     spin_yaw_deg,
 )
-from tests.unit.datasets.prepare_raw import REPO_ROOT, spin_azimuths, spin_frame_path
+from tests.fixture_files import FIXTURE_CONFIG
+from tests.unit.datasets.prepare_raw import spin_azimuths, spin_frame_path
 
-SPIN = load_config(REPO_ROOT / "config.yaml").dataset.spin
+SPIN = load_config(FIXTURE_CONFIG).dataset.spin
 
 
 def sequence(spin_id: str, frames: int) -> tuple[SpinFrame, ...]:

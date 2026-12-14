@@ -20,6 +20,7 @@ from benchmark.datasets.fetch_probe import (
 from benchmark.datasets.tar_index import BLOCK, ReadRange
 from benchmark.providers.inference import ProviderError
 from scripts import fetch_probe
+from tests.fixture_files import FIXTURE_CONFIG
 
 ROOT = Path(__file__).resolve().parents[3]
 ARCHIVE_SIZE = 64 * 1024 * 1024
@@ -180,8 +181,8 @@ def test_the_hatch_eval_script_is_listed() -> None:
 def test_main_passes_the_config_levels_and_duration(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[int, list[int], float]] = []
     monkeypatch.setattr(fetch_probe, "run_probe", lambda config, levels, duration: calls.append((config.seed, levels, duration)))
-    assert fetch_probe.main(["--config", str(ROOT / "config.yaml"), "--levels", "8", "16", "--duration", "2.5"]) == 0
-    assert fetch_probe.main(["--config", str(ROOT / "config.yaml")]) == 0
+    assert fetch_probe.main(["--config", str(FIXTURE_CONFIG), "--levels", "8", "16", "--duration", "2.5"]) == 0
+    assert fetch_probe.main(["--config", str(FIXTURE_CONFIG)]) == 0
     assert calls[0][0] == 20261212 and calls[0][1] == [8, 16] and abs(calls[0][2] - 2.5) <= RATE_ABS_TOL
     assert calls[1][1] == [64, 128, 256, 512, 1024] and abs(calls[1][2] - 15.0) <= RATE_ABS_TOL
 
@@ -191,12 +192,12 @@ def test_main_maps_failures_to_exit_codes(monkeypatch: pytest.MonkeyPatch, tmp_p
         raise FetchError("could not list the render archive")
 
     monkeypatch.setattr(fetch_probe, "run_probe", failing)
-    assert fetch_probe.main(["--config", str(ROOT / "config.yaml")]) == 1
+    assert fetch_probe.main(["--config", str(FIXTURE_CONFIG)]) == 1
     assert fetch_probe.main(["--config", str(tmp_path / "missing.yaml")]) == 2
 
 
 @pytest.mark.parametrize("argv", [["--levels", "0"], ["--levels", "-4"], ["--duration", "0"], ["--levels"]])
 def test_main_rejects_invalid_levels_and_durations(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as caught:
-        fetch_probe.main(["--config", str(ROOT / "config.yaml"), *argv])
+        fetch_probe.main(["--config", str(FIXTURE_CONFIG), *argv])
     assert caught.value.code == 2

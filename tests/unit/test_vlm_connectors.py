@@ -39,6 +39,7 @@ from benchmark.providers.inference import (
     ProviderError,
     make_captioner,
 )
+from tests.fixture_files import FIXTURE_CONFIG
 from tests.unit.test_cohere_connectors import FakeHttp
 
 KEY_VAR = "TEST_VLM_KEY"
@@ -1008,7 +1009,7 @@ def test_loaded_frozen_config_gives_the_same_body_and_key_as_a_plain_one(
     monkeypatch.setenv("VLM_API_KEY", "fake-key")
     monkeypatch.setenv("COHERE_API_KEY", "fake-key")
     extra = {"reasoning": {"effort": "low", "stops": ["a", "b"]}, "seed": 7}
-    raw = yaml.safe_load((REPO_ROOT / "config.yaml").read_text(encoding="utf-8"))
+    raw = yaml.safe_load(FIXTURE_CONFIG.read_text(encoding="utf-8"))
     raw["models"]["vlm"]["extra_params"] = copy.deepcopy(extra)
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")

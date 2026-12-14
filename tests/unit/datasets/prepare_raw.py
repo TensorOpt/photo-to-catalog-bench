@@ -40,6 +40,7 @@ from benchmark.datasets.layout import (
     render_member_name,
     spin_frame_key,
 )
+from tests.fixture_files import FIXTURE_CONFIG
 from tests.unit.datasets.world import render_rel_path
 
 ORIENTATION = 274
@@ -52,7 +53,7 @@ def make_config(
     """``config.yaml`` pointed at ``tmp_path/data``. The group minimums default to nothing reserved and no
     minimum, so a tiny fixture can run; the query tests pass their own. The spin set is off unless ``spin``
     (``dataset.spin`` fields, for example ``{"max_queries": 5}``) turns it on."""
-    base = load_config(REPO_ROOT / "config.yaml")
+    base = load_config(FIXTURE_CONFIG)
     spin_config = dataclasses.replace(base.dataset.spin, **({"max_queries": 0} | dict(spin or {})))
     dataset = {"reserved_groups": ReservedGroups(0, 0), "min_usable_groups": 0, "spin": spin_config} | dataset
     dataset_config = dataclasses.replace(base.dataset, doc_template=REPO_ROOT / "config" / "doc_template.txt", **dataset)

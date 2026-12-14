@@ -23,6 +23,7 @@ from benchmark.datasets.prepared import (
     read_products,
     read_queries,
 )
+from tests.fixture_files import FIXTURE_CONFIG
 from tests.unit.verify_world import IMAGE_PREFIX, build_prepared, doc_text, product_id
 
 
@@ -179,7 +180,7 @@ def test_read_catalog_images_requires_a_readable_table(tmp_path: Path) -> None:
 
 
 def test_check_doc_caps_compares_both_caps_with_the_config() -> None:
-    config = load_config(Path(__file__).resolve().parents[2] / "config.yaml")
+    config = load_config(FIXTURE_CONFIG)
     meta = {"settings": {"doc_char_cap": config.dataset.doc_char_cap, "doc_byte_cap": config.dataset.doc_byte_cap}}
     check_doc_caps(meta, config)
     for setting in ("doc_char_cap", "doc_byte_cap"):
@@ -195,7 +196,7 @@ def test_check_doc_caps_compares_both_caps_with_the_config() -> None:
 
 @pytest.fixture
 def config() -> Config:
-    return load_config(Path(__file__).resolve().parents[2] / "config.yaml")
+    return load_config(FIXTURE_CONFIG)
 
 
 def guard_config(config: Config, **rerank: Any) -> Config:
