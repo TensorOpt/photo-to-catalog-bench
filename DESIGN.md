@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.54, ready for implementation after the section 2 checks
+Status: design v2.8.55, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.55
+
+- `stats.power.discordance_rates` must contain 0.20: the 6.7 warning ("MDE at d = 20%") reads that row, so the config loader refuses a list without it, before any paid command runs. The rate stays design knowledge (one constant), not a setting.
 
 ### Changes in v2.8.54
 
@@ -1331,7 +1335,7 @@ bench cache verify [--sample N]
 
 ### 9.7 Config file schemas
 
-The loader (house style, frozen dataclasses, `${VAR}` secrets) reads exactly these keys; an unknown key is a `ConfigError`. Ranges are checked too: `search.top_k` is exactly 100 (the depth of Hit@100 and MRR@100, 6.1); `search.overfetch` and `search.b_initial_k` are at least 1 (an over-fetch of 0 would double forever, 4.1); `stats.alpha` and `stats.power.alpha` lie strictly between 0 and 1; `dataset.doc_byte_cap` is at least 4 (one code point). Values shown are the defaults of this document.
+The loader (house style, frozen dataclasses, `${VAR}` secrets) reads exactly these keys; an unknown key is a `ConfigError`. Ranges are checked too: `stats.power.discordance_rates` must contain 0.20 (6.7); `search.top_k` is exactly 100 (the depth of Hit@100 and MRR@100, 6.1); `search.overfetch` and `search.b_initial_k` are at least 1 (an over-fetch of 0 would double forever, 4.1); `stats.alpha` and `stats.power.alpha` lie strictly between 0 and 1; `dataset.doc_byte_cap` is at least 4 (one code point). Values shown are the defaults of this document.
 
 `config.yaml`:
 
