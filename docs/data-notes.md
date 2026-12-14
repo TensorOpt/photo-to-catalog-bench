@@ -241,3 +241,24 @@ Prepare (wall time 502 s, peak RSS 1.84 GB):
 - Query IDs: all `mvr-<16 hex>` and `spin-<16 hex>`; none contains its group or product ID. Roles in `queries_mvr.csv`: 1,164 measured, 20 warm-up, 20 smoke.
 - Reproducibility: a second prepare in a fresh process with `PYTHONHASHSEED=12345` gave a byte-identical `data/prepared/` (SHA-256 of all 332,462 files) and left `data/raw/` unchanged (paths, sizes, mtimes).
 - Second fetch (2026-12-14, 379 s, almost all of it the selection): exit 0, same selection and manifest counts, `fetch_manifest.csv` byte-identical (rewritten, so only its mtime changed); no other file in `data/raw/` changed (paths, sizes, mtimes). The fetch log does not record HTTP requests, so "no requests" is inferred from the unchanged files, not counted.
+
+### Fetch worker count on the owner's machine (2026-12-14)
+
+Measured from the owner's network (macOS, Python 3.13, home connection) against `archives/abo-benchmark-material.tar` on the public bucket.
+
+- **Walk rate by `http.fetch_workers`, real fetch:** 16 workers 104 headers/s (about 15 h for the 5.56 M headers; the cloud session of 2026-12-13 made 285 to 425/s with 16); 64 workers 419/s; 512 workers 3,346/s in the first minute and about 3,790/s on average over the first 12.5 minutes (2.85 M headers).
+- **Probe (15 s per level, one persistent connection per thread, 512-byte `Range` reads at spread offsets, no retries; run while the 64-worker fetch was active, so absolute rates are low):**
+
+  | Threads | Reads/s | Per thread | Failed |
+  |---|---|---|---|
+  | 64 | 250 | 3.9 | 0 |
+  | 128 | 534 | 4.2 | 0 |
+  | 256 | 1,140 | 4.5 | 0 |
+  | 512 | 2,558 | 5.0 | 0 |
+  | 1024 | 2,277 | 2.2 | 1 connection reset at connect, 17 `RemoteDisconnected` |
+
+- **Conclusion:** throughput scales linearly up to 512 threads and falls at 1024, where the bucket drops connections. `http.fetch_workers` is 512 (`DESIGN.md` §3.1). The probe is now `bench data fetch-probe` (`hatch run eval:fetch-probe`).
+- **Retries in the real walk at 512:** 93 `connection` retries in the first 2.85 M reads (89 recovered on the second attempt, 4 on the third; 81 of them within two minutes, 17:35 to 17:36 local time), no failed read. The 15 s probe saw none, so short connection drops appear only over minutes.
+- **Local limits were not the bound:** `ulimit -n` 1,048,576, `kern.maxfilesperproc` 122,880; the fetch used 204 file handles and about 4% of one core at 64 workers, about 33% of one core and 1.6 GB RSS at 512.
+- **Resynchronisation at 512 segments:** all 512 segment starts found a header inside the 1 MiB window; the largest member seen in the first 140,000 headers was 346,592 bytes.
+- Progress files are named after the worker count, so each change of the count restarted the walk (16 → 64 → 512); the unused 16- and 64-worker progress files stay in `data/raw/s3_listings/`.

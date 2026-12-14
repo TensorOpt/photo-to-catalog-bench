@@ -53,7 +53,7 @@ hatch run eval:data-fetch
 hatch run eval:data-prepare
 ```
 
-Fetch takes about 4.5 h (the render archive's header walk) and resumes from its progress files if interrupted. Compare the prepare log with the results section in `docs/data-notes.md`: gallery 122,573, usable groups 1,204, measured 1,164, spin queries 1,000. Record any difference there with the date.
+Fetch time is dominated by the render archive's header walk: about half an hour at `http.fetch_workers: 512`, hours at lower counts (`hatch run eval:fetch-probe` finds the best count for the network; `docs/data-notes.md`, "Fetch worker count"). It resumes from its progress files if interrupted. Compare the prepare log with the results section in `docs/data-notes.md`: gallery 122,573, usable groups 1,204, measured 1,164, spin queries 1,000. Record any difference there with the date.
 
 ## Step 1: API checks, `DESIGN.md` section 2 items 7 to 10 (TO-232, paid)
 

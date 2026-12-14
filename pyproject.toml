@@ -41,6 +41,7 @@ dependencies = []
 
 [tool.hatch.envs.eval.scripts]
 data-fetch = "python -m scripts.data_fetch {args}"
+fetch-probe = "python -m scripts.fetch_probe {args}"
 data-prepare = "python -m scripts.data_prepare {args}"
 cache-stats = "python -m scripts.cache_stats {args}"
 cache-purge = "python -m scripts.cache_purge {args}"

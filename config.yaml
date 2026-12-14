@@ -71,7 +71,15 @@ variants:
 
 http:
   timeout_s: {vlm: 60, embed: 30, rerank: 30}
-  fetch_workers: 16                   # bench data fetch only; model calls stay sequential
+  fetch_workers: 512                  # bench data fetch only; model calls stay sequential. Set to the highest
+                                      # count that still scaled without errors on 2026-12-14 (docs/data-notes.md):
+                                      # the archive walk made about 3,300 reads/s; 1024 was slower and dropped
+                                      # connections. A few retried `connection` warnings per million reads are normal.
+                                      # If fetch fails on connection errors or retries pile up, or on another
+                                      # network, run `hatch run eval:fetch-probe` (no fetch running): it logs reads/s
+                                      # and failed reads per worker count and the best count without a failure; set
+                                      # that here. Changing it restarts an unfinished archive walk from zero (its
+                                      # progress files are per worker count); finished downloads are kept.
   max_retries: 3
   backoff_base_s: 1
   backoff_cap_s: 4                    # caps computed backoff only; Retry-After honoured up to timeout_s

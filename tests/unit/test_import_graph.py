@@ -181,6 +181,14 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.io_csv",
         "benchmark.providers.inference",
     ),
+    "benchmark.datasets.fetch_probe": (
+        "benchmark.common",
+        "benchmark.config",
+        "benchmark.datasets.fetch",
+        "benchmark.datasets.layout",
+        "benchmark.datasets.tar_index",
+        "benchmark.providers.inference",
+    ),
     "benchmark.datasets.prepare": (
         "benchmark.common",
         "benchmark.config",

@@ -1,8 +1,14 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.61, ready for implementation after the section 2 checks
+Status: design v2.8.62, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.62
+
+From the first fetch on the owner's machine (2026-12-14):
+- **`http.fetch_workers` 16 → 512 (3.1, 9.7).** At 16 workers the render archive walk ran at about 104 headers/s from the owner's network (about 15 h); the rate scales with the worker count up to 512 (about 3,300 headers/s) and falls at 1024, where the bucket drops connections. The count affects no result.
+- **New command `bench data fetch-probe` (3.1, 9.3).** Measures reads per second and failed reads per worker count on the render archive, without retries, and names the best count without a failure. Free; writes only its log.
 
 ### Changes in v2.8.61
 
@@ -600,6 +606,7 @@ Selection is split in two so that nothing needs a file before it is downloaded:
 
 **Renders come out of the archive.** The renders exist only as members of `archives/abo-benchmark-material.tar` (about 290 GB, uncompressed POSIX tar, section 2 item 3), so fetch reads them with `Range` requests and never downloads the archive. A render named `<train|test>/<3dmodel_id>/render/<env>/render_<n>.jpg` in `abo-mvr.csv` (the root does not follow the split label); the member name keeps the rest of the path exactly as written, and if one (environment, view) appears under two spellings, the lexicographically smaller path is used is the member `abo-benchmark-material/<3dmodel_id>/render/<env>/render_<n>.jpg`. Members are in no computable order, so fetch first builds a **member index**, `data/raw/s3_listings/abo-benchmark-material.members.jsonl` (one object per regular-file member: `name`, `data_offset`, `size`; sorted by `name`):
 
+- **Worker count.** The walk is bound by round trips, not bandwidth: each worker makes one 512-byte read at a time, so the rate is workers × round trips per second of one connection until the network or the bucket stops scaling. `http.fetch_workers` defaults to 512, the highest count that still scaled linearly without a failed read when measured on 2026-12-14 (`docs/data-notes.md`); 1024 was slower and lost connections. `bench data fetch-probe [--levels N...] [--duration S]` repeats the measurement: for each count (default 64, 128, 256, 512, 1024) it runs that many threads, each with its own persistent connection and **no retries** (a retry would hide the failure being counted), reading 512-byte blocks of the render archive for `S` seconds (default 15; thread `k` starts at the start of walk segment `k` and moves 1 MiB per read, so no seeded pick is involved), and logs reads per second and failed reads per level, then the level with the highest rate among those without a failed read. It writes only its log. The worker count is not part of any result: the member index and every downloaded file are the same for any count. Changing it does restart an unfinished walk, because the progress files are named after the count.
 - The archive's byte range is cut into `http.fetch_workers` equal segments. Segment 0 starts at offset 0; every other worker reads 1 MiB from its segment start and resynchronises on the first 512-byte-aligned block that is a valid header: `ustar` magic at byte 257, a checksum that matches, and a name that starts with `abo-benchmark-material/` (or the archive's top-level `LICENSE-CC-BY-4.0.txt`). No valid header in that window is an error.
 - Each worker then hops header to header with one 512-byte `Range` read each, skipping `ceil(size / 512)` data blocks, and stops at the first header at or past the next segment's start. That offset must equal the next worker's resynchronisation point; a mismatch (a false header found inside file data) is an error, never a silent merge. Only typeflags `0` (file) and `5` (directory) are expected; any other, including pax and GNU long-name records, is an error. The end-of-archive marker (two zero blocks) ends the last segment.
 - Each worker appends its members to its own progress file under `data/raw/s3_listings/`, so an interrupted walk resumes where each segment stopped; the index is written once every segment is complete and checked against the next. The walk measures nothing and runs once (about 5.6 million headers, roughly 4 hours and 3 GB of request traffic at 16 workers, `docs/data-notes.md` item 3).
@@ -1223,6 +1230,7 @@ Each command is a module under `scripts/`, exposed as a hatch script in the `eva
 
 ```
 bench data fetch [--allow-large-fetch]
+bench data fetch-probe [--levels N...] [--duration S]   # 3.1; free; finds the best http.fetch_workers
 bench data prepare
 bench index build --index text|image --gallery full|small-mvr|small-spin [--variant b-dinov2|b-siglip2] [--confirm-cost]
 bench run [--query-set mvr|spin] [--gallery full|small|small-mvr|small-spin] [--variant ID]... [--estimate-from <smoke_run_id>] [--confirm-cost]
@@ -1250,6 +1258,7 @@ bench cache verify [--sample N]
 | Command | Reads | Writes |
 |---|---|---|
 | `data fetch` | S3 | `data/raw/`; `logs/data_fetch_{ts}.log` |
+| `data fetch-probe` | S3 (512-byte `Range` reads of the render archive) | `logs/fetch_probe_{ts}.log` only |
 | `data prepare` | `data/raw/` | `data/prepared/` (3.7); `logs/data_prepare_{ts}.log` |
 | `index build` | `data/prepared/`, cache, `prices.yaml` (budget guard) | `indexes/<index_id>/`: `index.faiss`, `index_map.csv`, `index_meta.json`, `probe_log.jsonl`, `build_log.jsonl`; cache entries; `logs/index_build_{ts}.log` |
 | `run` (all modes) | `data/prepared/` (never `groups.csv`), `indexes/`, cache, `prices.yaml` (budget guard) | `runs/<ts>/`: `run_config_{ts}.json`, `progress.jsonl`, then `per_query_{ts}.csv`, `result_{ts}.csv`, `calls_{ts}.jsonl`, `query_vectors_{ts}.npz` (variability runs: `variability_{ts}.csv` instead of the per-query and vector files, 5.8); `logs/run_{ts}.log`; cache entries |
@@ -1459,7 +1468,7 @@ variants:
 
 http:
   timeout_s: {vlm: 60, embed: 30, rerank: 30}
-  fetch_workers: 16                   # bench data fetch only; model calls stay sequential
+  fetch_workers: 512                  # bench data fetch only; model calls stay sequential; tuned with `bench data fetch-probe` (3.1)
   max_retries: 3
   backoff_base_s: 1
   backoff_cap_s: 4                    # caps computed backoff only; Retry-After honoured up to timeout_s
