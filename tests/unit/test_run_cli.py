@@ -321,6 +321,31 @@ def test_a_second_run_in_the_same_second_is_refused_before_any_client_and_names_
     assert {path.name: path.read_bytes() for path in first.iterdir()} == before  # the finished run is untouched
 
 
+def test_a_refused_open_weight_run_loads_no_model_and_writes_no_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cli = Cli(tmp_path, monkeypatch, variant_indexes=("b-dinov2",))
+    write_run_prices(tmp_path, GPU_RUN_PRICES)
+    moment = datetime(2026, 12, 14, 10, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(run, "utc_now", lambda: moment)
+    assert cli.main("--smoke") == 0
+    cli.world.loader.calls.clear()  # type: ignore[union-attr]
+    started: list[object] = []
+    monkeypatch.setattr(run, "setup_logging", lambda **kwargs: started.append(kwargs))
+    assert cli.main("--smoke", "--variant", "b-dinov2") == 2
+    assert cli.world.loader.calls == [] and started == []
+
+
+def test_resume_with_a_bad_estimate_from_is_refused(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    cli.main("--smoke")
+    cli.world.stubs.act_on(cli.world.measured[0], "kill")
+    with pytest.raises(Killed):
+        cli.main("--confirm-cost")
+    cli.world.stubs.plan.clear()
+    measured = cli.runs[-1]
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--resume", measured.name, "--estimate-from", "20000101T000000Z") == 2
+    assert "--estimate-from" in caplog.text
+
+
 def test_a_variability_run_in_the_same_second_as_an_existing_run_is_refused(
     cli: Cli, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

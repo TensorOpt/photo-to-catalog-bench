@@ -6,16 +6,14 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from benchmark.common.determinism import derive_rng
+from benchmark.common.exit_codes import EXIT_FAILED, EXIT_OK, EXIT_REFUSED
 from benchmark.config import Config
 from benchmark.providers.inference import HttpClient
 
 DEFAULT_CONFIG = "config.yaml"
 DEFAULT_PRICES = "prices.yaml"
+__all__ = ["DEFAULT_CONFIG", "DEFAULT_PRICES", "EXIT_FAILED", "EXIT_OK", "EXIT_REFUSED", "make_http_client", "starting_clock", "utc_now"]
 
-#: The exit codes of every command (DESIGN.md §9.3): success, a failed run or check, a refusal before any paid call.
-EXIT_OK = 0
-EXIT_FAILED = 1
-EXIT_REFUSED = 2
 
 
 def make_http_client(config: Config) -> HttpClient:

@@ -681,6 +681,21 @@ def test_the_rerank_guard_is_checked_before_a_fill_in_and_only_then(top5: tuple[
     assert len(world.stubs.pro.sent) == requests
 
 
+def test_two_replays_in_the_same_second_refuse_cleanly_while_the_first_still_writes(world: RunWorld, source: Path) -> None:
+    from datetime import UTC, datetime
+
+    from benchmark.common.timestamps import timestamp_of
+    from benchmark.replay import TEMP_PREFIX
+
+    moment = datetime(2030, 1, 1, tzinfo=UTC)
+    plan = plan_replay(world.config, source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
+    other = world.config.paths.runs_dir / f"{TEMP_PREFIX}{timestamp_of(moment)}"
+    other.mkdir()  # the other replay's temporary directory
+    with pytest.raises(ConfigError, match="same second"):
+        execute_replay(plan, make_clients=world.stubs.factory, now=lambda: moment, environment=environment)
+    assert world.runs == [other, source]  # nothing else was written
+
+
 def test_a_replay_cannot_take_the_run_id_of_an_existing_run(world: RunWorld, source: Path) -> None:
     plan = plan_replay(world.config, source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
     with pytest.raises(ConfigError, match="already exists"):

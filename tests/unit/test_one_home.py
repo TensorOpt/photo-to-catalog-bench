@@ -89,9 +89,10 @@ def _sources(directory: str) -> dict[Path, str]:
 def test_the_exit_codes_have_one_home_and_no_command_returns_a_bare_number() -> None:
     import ast
 
+    from benchmark.common import exit_codes
     from scripts import _cli
 
-    assert (_cli.EXIT_OK, _cli.EXIT_FAILED, _cli.EXIT_REFUSED) == (0, 1, 2)
+    assert (_cli.EXIT_OK, _cli.EXIT_FAILED, _cli.EXIT_REFUSED) == (exit_codes.EXIT_OK, exit_codes.EXIT_FAILED, exit_codes.EXIT_REFUSED) == (0, 1, 2)
     offenders = []
     for path, source in _sources("scripts").items():
         for node in ast.walk(ast.parse(source)):

@@ -96,6 +96,8 @@ from scripts._cli import (
 
 logger = get_logger(__name__)
 
+#: The request kinds that start a run directory of their own (a resume and a materialisation reopen one).
+NEW_RUN_KINDS = ("run", "smoke", "variability")
 _GALLERY_CHOICES = (GALLERY_FULL, "small", *(g for g in GALLERIES if g != GALLERY_FULL))
 
 
@@ -259,6 +261,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load_config(args.config)
         request = resolve_request(args, config)
+        if request.kind in NEW_RUN_KINDS:
+            # Before a model is loaded or the log file is opened: a refused run touches nothing of the first run's.
+            require_free_run_dir(config, started)
     except FileNotFoundError as exc:  # raised by the loaders for a missing file; any other one is a bug
         logger.error("file not found: %s", exc.filename)
         return EXIT_REFUSED
@@ -283,8 +288,6 @@ def main(argv: list[str] | None = None) -> int:
             _require_api_keys(config, (), rerank=False)
         else:
             _require_api_keys(config, plan.variants)
-        if plan.resume is None:
-            require_free_run_dir(config, started)  # before the HTTP client and any model client
     except FileNotFoundError as exc:
         logger.error("file not found: %s", exc.filename)
         return EXIT_REFUSED
@@ -300,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
     except ProxyCacheHitError as exc:
         logger.error("%s", exc)
         return EXIT_FAILED
-    except LocalEmbeddingError as exc:  # an open-weight model returned an unusable output: progress.jsonl keeps the finished queries
+    except LocalEmbeddingError as exc:  # an open-weight model or its preprocessing raised, or returned an unusable output: progress.jsonl keeps the finished queries
         logger.error("a local model failed, the run stopped (continue it with --resume): %s", exc)
         return EXIT_FAILED
     finally:

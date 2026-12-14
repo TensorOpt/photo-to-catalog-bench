@@ -52,6 +52,7 @@ from benchmark.common.cache import (
     DiskCache,
     ScoreCountError,
 )
+from benchmark.common.exit_codes import EXIT_OK
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import CallError, ScoredDoc
 from benchmark.common.ranking import ranking_sort_key
@@ -114,6 +115,7 @@ from benchmark.runner import (
     Indexes,
     ModelClients,
     ProgressLog,
+    RunDirectoryExistsError,
     array_name,
     call_model_id,
     call_row,
@@ -124,6 +126,7 @@ from benchmark.runner import (
     materialize,
     progress_line,
     prompt_sha256_of,
+    require_free_run_dir,
     rerank_billing_unit,
     rerank_model_id,
     run_config_json,
@@ -672,7 +675,7 @@ class ReplayResult:
 
     @property
     def exit_code(self) -> int:
-        return 0
+        return EXIT_OK
 
 
 def _fill(plan: ReplayPlan, make_clients: ClientFactory) -> None:
@@ -763,13 +766,17 @@ def execute_replay(
     started = now()
     run_id = timestamp_of(started)
     target = config.paths.runs_dir / run_id
-    if target.exists():
-        raise ConfigError(f"{target} already exists: a replay needs a run ID of its own")
+    temporary = config.paths.runs_dir / f"{TEMP_PREFIX}{run_id}"
+    require_free_run_dir(config, started)
+    if temporary.exists():
+        raise RunDirectoryExistsError(f"{temporary} already exists: another replay started in the same second is still writing")
     _fill(plan, make_clients)
     unit = rerank_billing_unit(config)
     fill_rows = {id(query): _resolve(plan, query, unit) for query in plan.queries}
-    temporary = config.paths.runs_dir / f"{TEMP_PREFIX}{run_id}"
-    temporary.mkdir(parents=True)
+    try:
+        temporary.mkdir(parents=True)
+    except FileExistsError:  # another replay won the race while the fill-in ran
+        raise RunDirectoryExistsError(f"{temporary} already exists: another replay started in the same second is still writing") from None
     try:
         write_run_config(config, run_id, temporary, extra=_run_config_extra(plan, run_id, environment))
         completed_at = stamp(now())

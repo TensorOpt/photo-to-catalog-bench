@@ -18,6 +18,7 @@ _COMMON_MODULES = (
     "benchmark.common",
     "benchmark.common.cache",
     "benchmark.common.determinism",
+    "benchmark.common.exit_codes",
     "benchmark.common.logging_setup",
     "benchmark.common.models",
     "benchmark.common.protocols",

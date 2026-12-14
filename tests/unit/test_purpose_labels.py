@@ -1,14 +1,15 @@
 """Every ``derive_rng`` purpose label in the code is in the one list of DESIGN.md §3 (v2.8.61).
 
 The list is parsed from ``DESIGN.md`` (its one home); the labels in use are read from the source with ``ast``: the
-literal or named constant passed as the first part of a ``derive_rng`` call, and every module constant named ``*PURPOSE*``
-(the labels that reach ``derive_rng`` through a parameter, such as the shuffles of ``benchmark.pipelines``).
+literal or named constant passed as the first part of a ``derive_rng`` call, and the same at every call of a helper that
+forwards one of its parameters there (such as ``_shuffled`` of ``benchmark.pipelines``).
 """
 
 from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterator
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -39,29 +40,89 @@ def _is_derive_rng(call: ast.Call) -> bool:
     return (isinstance(func, ast.Name) and func.id == "derive_rng") or (isinstance(func, ast.Attribute) and func.attr == "derive_rng")
 
 
+def _callee(call: ast.Call) -> str | None:
+    func = call.func
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+
+
+def _visible_constants(tree: ast.Module, constants: dict[str, dict[str, str]], own: dict[str, str]) -> dict[str, str]:
+    """The string constants a module can name: its own and those it imports from another scanned module."""
+    found: dict[str, str] = {}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module in constants:
+            found.update({(a.asname or a.name): constants[node.module][a.name] for a in node.names if a.name in constants[node.module]})
+    return {**found, **own}
+
+
+def _calls(node: ast.AST, function: str | None = None, params: frozenset[str] = frozenset()) -> Iterator[tuple[ast.Call, str | None, frozenset[str]]]:
+    """Every call with the name and the parameters of its innermost enclosing function."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield from _calls(child, child.name, frozenset(a.arg for a in [*child.args.args, *child.args.kwonlyargs]))
+            continue
+        if isinstance(child, ast.Call):
+            yield child, function, params
+        yield from _calls(child, function, params)
+
+
+def _parameter_names(trees: dict[str, ast.Module]) -> dict[str, list[str]]:
+    """Function name -> its parameter names in order, without ``self`` and ``cls``."""
+    return {
+        node.name: [a.arg for a in [*node.args.args, *node.args.kwonlyargs] if a.arg not in ("self", "cls")]
+        for tree in trees.values()
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
+def _label_argument(call: ast.Call, forwarded: dict[str, str], names: dict[str, list[str]]) -> ast.expr | None:
+    """The expression a call passes as a purpose label: derive_rng's second argument, or a forwarding helper's parameter."""
+    if _is_derive_rng(call):
+        return call.args[1] if len(call.args) >= 2 else None
+    callee = _callee(call)
+    if callee not in forwarded:
+        return None
+    parameter = forwarded[callee]
+    for keyword in call.keywords:
+        if keyword.arg == parameter:
+            return keyword.value
+    position = names[callee].index(parameter)
+    return call.args[position] if position < len(call.args) else None
+
+
 def labels_in_use(sources: dict[str, str]) -> dict[str, set[str]]:
-    """Label -> the modules that use it, over ``{module name: source}``; a named label that cannot be resolved fails."""
+    """Label -> the modules that use it, over ``{module name: source}``.
+
+    A label is the argument after the seed of ``derive_rng``, or the argument passed for a helper's parameter that the
+    helper forwards there (found to a fixed point, so chains of helpers count; per function, not per name). Every label
+    must be a string literal or a string constant of the calling module (its own or imported); anything else fails.
+    """
     trees = {module: ast.parse(source) for module, source in sources.items()}
     constants = {module: _string_constants(tree) for module, tree in trees.items()}
-    everywhere = {name: value for table in constants.values() for name, value in table.items()}
+    names = _parameter_names(trees)
+    forwarded: dict[str, str] = {}  # helper -> the parameter it passes on as a label
+    changed = True
+    while changed:
+        changed = False
+        for tree in trees.values():
+            for call, function, params in _calls(tree):
+                label = _label_argument(call, forwarded, names)
+                if isinstance(label, ast.Name) and label.id in params and function is not None and function not in forwarded:
+                    forwarded[function] = label.id
+                    changed = True
     used: dict[str, set[str]] = {}
     for module, tree in trees.items():
-        for name, value in constants[module].items():
-            if "PURPOSE" in name:
-                used.setdefault(value, set()).add(module)
-        parameters = {arg.arg for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) for arg in node.args.args}
-        for node in ast.walk(tree):
-            if not (isinstance(node, ast.Call) and _is_derive_rng(node) and len(node.args) >= 2):
-                continue
-            label = node.args[1]
+        visible = _visible_constants(tree, constants, constants[module])
+        for call, _, params in _calls(tree):
+            label = _label_argument(call, forwarded, names)
+            if label is None or (isinstance(label, ast.Name) and label.id in params):
+                continue  # no label argument, or a parameter that the function forwards (its callers are checked)
             if isinstance(label, ast.Constant) and isinstance(label.value, str):
                 used.setdefault(label.value, set()).add(module)
-            elif isinstance(label, ast.Name) and label.id in parameters:
-                continue  # a helper's ``purpose`` parameter: the callers' *PURPOSE* constants are collected above
-            elif isinstance(label, ast.Name) and label.id in everywhere:
-                used.setdefault(everywhere[label.id], set()).add(module)
+            elif isinstance(label, ast.Name) and label.id in visible:
+                used.setdefault(visible[label.id], set()).add(module)
             else:
-                pytest.fail(f"{module}: the purpose label of derive_rng ({ast.unparse(label)}) is neither a string, a module constant nor a parameter")
+                pytest.fail(f"{module}: the purpose label ({ast.unparse(label)}) is neither a string, a module constant nor a forwarded parameter")
     return used
 
 
@@ -99,12 +160,35 @@ def test_every_listed_label_is_used_in_the_code() -> None:
 def test_a_planted_label_is_found() -> None:
     sources = {
         "benchmark.x": 'from benchmark.common.determinism import derive_rng\nderive_rng(1, "not_in_the_list", "a")\n',
-        "benchmark.y": 'PURPOSE_NEW = "also_missing"\nOK_PURPOSE = "render"\n',
+        "benchmark.y": 'PURPOSE_NEW = "also_missing"\nOK_PURPOSE = "render"\ndef h(seed):\n    return derive_rng(seed, PURPOSE_NEW)\n',
         "benchmark.z": 'P = "named_missing"\ndef f(seed):\n    return derive_rng(seed, P)\n',
-        "benchmark.w": 'def g(seed, purpose):\n    return derive_rng(seed, purpose)\n',
     }
-    used = labels_in_use(sources)
-    assert unlisted(used, ["render", "spin_*"]) == ["also_missing", "named_missing", "not_in_the_list"]
+    assert unlisted(labels_in_use(sources), ["render", "spin_*"]) == ["also_missing", "named_missing", "not_in_the_list"]
+
+
+def test_a_label_passed_through_a_helper_is_checked_at_the_call() -> None:
+    helper = "def _shuffled(seed, purpose, query_id, items):\n    return derive_rng(seed, purpose, query_id)\n"
+    sources = {
+        "benchmark.p": helper + 'ORDER_LABEL = "unlisted_order"\nGOOD = "render"\n'
+        '_shuffled(1, "bogus_label", "q", [])\n_shuffled(1, ORDER_LABEL, "q", [])\n_shuffled(1, GOOD, "q", [])\n'
+        '_shuffled(seed=1, purpose="kw_bogus", query_id="q", items=[])\n',
+        "benchmark.q": 'def outer(seed, kind):\n    return _shuffled(seed, kind, "q", [])\nouter(1, "chained_bogus")\n',
+    }
+    assert unlisted(labels_in_use(sources), ["render"]) == ["bogus_label", "chained_bogus", "kw_bogus", "unlisted_order"]
+
+
+def test_constants_are_resolved_per_module() -> None:
+    sources = {
+        "benchmark.a": 'LABEL = "render"\nderive_rng(1, LABEL)\n',
+        "benchmark.b": 'LABEL = "other_unlisted"\nderive_rng(1, LABEL)\n',
+    }
+    assert unlisted(labels_in_use(sources), ["render"]) == ["other_unlisted"]
+
+
+def test_a_parameter_is_forwarded_per_function_not_per_name() -> None:
+    sources = {"benchmark.a": 'def f(seed, purpose):\n    return derive_rng(seed, purpose)\ndef g(seed, purpose):\n    return derive_rng(seed, purpose)\n'
+               'def k(purpose):\n    return purpose\nk("not_a_label")\n'}
+    assert labels_in_use(sources) == {}
 
 
 def test_a_label_that_cannot_be_resolved_fails_the_scan() -> None:

@@ -51,6 +51,7 @@ from benchmark.common.cache import (
     encode_vector,
 )
 from benchmark.common.determinism import canonical_json, derive_rng
+from benchmark.common.exit_codes import EXIT_FAILED, EXIT_OK
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import ImageQuery, RankedResult, ScoredDoc
 from benchmark.common.timestamps import timestamp_of
@@ -291,7 +292,7 @@ class RunResult:
     @property
     def exit_code(self) -> int:
         """1 when a main system is above ``max_failure_rate`` or a smoke run was stopped, else 0."""
-        return 1 if self.exceeded or self.stopped_by is not None else 0
+        return EXIT_FAILED if self.exceeded or self.stopped_by is not None else EXIT_OK
 
 
 def describe_environment() -> dict[str, Any]:
