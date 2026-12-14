@@ -316,3 +316,26 @@ Billed units of the last request, per model:
 - `rerank-v5.0-fast`: {"input_tokens": 1688}
 
 Confirmed by this run: both model IDs (`rerank-v5.0-pro`, `rerank-v5.0-fast`) are accepted; a document's score does not depend on the order or on the other documents of the request (differences of at most 1.4e-07, four orders of magnitude under the 1e-3 tolerance), so `pointwise_cache: true` holds for both; requests of 100 documents are accepted; the response reports usage as `input_tokens`, with no search units, so the billing unit is tokens.
+
+## Section 2 items 7 and 8: Cohere documentation (read 2026-12-14)
+
+Read on 2026-12-14 from `docs.cohere.com` (`/docs/models`, `/docs/embeddings`, `/docs/cohere-embed`, `/reference/embed` (first 40,000 of 144,000 characters), `/docs/rerank`, `/reference/rerank`, `/docs/rate-limits`, `/docs/deprecations`, `/docs/how-does-cohere-pricing-work`) and `cohere.com/pricing`. "Not found" means the pages read do not say.
+
+`embed-v5.0-pro`:
+- Output dimensions 256, 512, 768, 1024, 1536, 2048; default 2048 (`/docs/models`, `/docs/embeddings`). The verify run returned 2048 with none sent.
+- Texts per call: at most 96 (`/reference/embed`). Images per call: the pages disagree: "up to 96 images" for `embed-v5.0-pro` (`/docs/embeddings`) against "no limit on the number of images per call" for Embed v4.0 and newer (`/reference/embed`); combined image size at most 20 MB per request.
+- Image formats JPEG, PNG, WebP, GIF; images under 3,136 pixels are upsampled, over 2,458,624 downsampled. Greyscale JPEG: not found.
+- Image billing formula: not found. The usage schema has `images`, `image_tokens`, `input_tokens` and `text_tokens`; which of them Embed 5 fills is not stated.
+- `input_type` for images: the pages recommend `search_document` and also show `input_type="image"`; the verify run used `search_query` for query images and passed.
+- Request shape: a top-level `images` list of data URIs, or `inputs` with content parts `{"type": "image_url", "image_url": {"url": <data URI>}}` (`/docs/embeddings`).
+- Context length 128k tokens. Deprecation date: none announced.
+- Prices: not found; `cohere.com/pricing` lists no Embed or Rerank rows.
+
+`rerank-v5.0-pro`, `rerank-v5.0-fast`:
+- Both IDs listed (`/docs/models`); context length 32,768 tokens, query and document combined (`/docs/rerank`).
+- `max_tokens_per_doc` defaults to 4096, longer documents are truncated (`/reference/rerank`); maximum not found; whether it counts the query too is not stated. The longest prepared document is 2,069 bytes, so a document plus a caption of at most 150 tokens stays under 4,096 tokens either way.
+- Documents per request: no hard limit found; more than 1,000 is advised against. The verify run sent 100.
+- Billing: the pricing guide says rerank is priced by searches (one search unit is one query with up to 100 documents), while the API reference example and the verify run report `billed_units.input_tokens` and no search units. Prices: not found.
+- Deprecation date: none announced.
+
+Rate limits (`/docs/rate-limits`, not per model): Embed 2,000 inputs/min (trial and production); Embed (Images) 5 inputs/min on a trial key, 400 inputs/min on a production key; Rerank 10 requests/min trial, 1,000 requests/min production.
