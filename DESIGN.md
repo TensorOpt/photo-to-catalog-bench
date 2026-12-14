@@ -1,13 +1,17 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.48, ready for implementation after the section 2 checks
+Status: design v2.8.49, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.49
+
+- `analysis_{ts}.json -> stats_settings` records every analyze setting taken from the current config: the `stats` block, the power settings, `report.examples`, `report.top_product_types` and `run.max_failure_rate`. Analyze output is a pure function of the run, the prepared data, the index metadata, `prices.yaml` and those settings.
 
 ### Changes in v2.8.48
 
 Settled with TO-243:
-- **`analysis_{ts}.json` has no `analyzed_at`.** Analyze output is a pure function of the run, the prepared data, the index metadata, `prices.yaml` and the `stats` block, so analysing twice gives byte-identical files; when analyze ran is in its log.
+- **`analysis_{ts}.json` has no `analyzed_at`.** Analyze output is a pure function of the run, the prepared data, the index metadata, `prices.yaml` and the analyze settings of the current config (v2.8.49), so analysing twice gives byte-identical files; when analyze ran is in its log.
 - `analyze` logs to `logs/analyze_{ts}.log` (`{ts}` = the command's start time).
 - Smoke runs, and replays of smoke runs, are exempt from the failure limit in analyze as in `run` (9.6).
 - A variant's image index is the `index_meta.json` named in `run_config_{ts}.json` whose `model_id` equals that variant's `hf_model`; a mismatch is an analysis error. `a+r-fast` has A's three stages plus `rerank`, like A+R.
@@ -1697,7 +1701,7 @@ Empty objects and lists above stand for the same structure as their first siblin
 ```json
 {"run_id": "...", "confirmatory": true,
  "flags": {"allow_high_failure_rate": false, "allow_degenerate": false},
- "stats_settings": {"...": "the stats block of config.yaml"},
+ "stats_settings": {"...": "every analyze setting from the current config.yaml: the stats block, power settings, report.examples, report.top_product_types, run.max_failure_rate"},
  "families": {"primary": {"m": 2, "rows": [{"system_a": "B", "system_b": "A", "metric": "hit@1",
                                              "p_value": 0.0, "p_value_adjusted": 0.0, "significant": false}]},
               "secondary": {"m": 6, "rows": []}},
