@@ -591,8 +591,9 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - Report: excluded and refused query IDs with their reason per system in the appendix; `p95.approximate` read; open-weight token cells "n/a"; `has_cache_hits` noted; related runs in the appendix under "Results for variants"; §5.2 order of systems and stages; no "-0 ms"; combined alpha with two decimals.
 - DRY: main system lists, the "B+C" call label, the 0/1 metrics, the bucket IDs, the "failed or refused per main system" rule, `A_R_FAST`/`A_LARGE`, and the column-to-price mapping each get one home.
 - Import-graph rules for every `benchmark.datasets.*` module and `benchmark.verify`; a chain test from analyze's real `summary.json` into `report`; CLAUDE.md Status names `bench report`.
+- Test isolation: `setup_logging` state must not leak between CLI entry points in one process (`test_analyze_cli` fails after `test_run_cli`); a test runs two entry points in one process and finds both logs.
 
-**Acceptance criteria.** A replay whose config differs from its source in a refused section exits 2 before any work and names the sections, and a `search`-only change replays; report tests with `ci_level` 0.90 and `power_target` 0.85 show those values and no literal "95%" or "80%" remains in `benchmark/report`; the appendix lists each excluded and refused query ID with its reason and related runs appear only there; the import-graph test covers every `benchmark` module; a real measured stub run goes through `analyze` and `report` in one test.
+**Acceptance criteria.** A replay whose config differs from its source in a refused section exits 2 before any work and names the sections, and a `search`-only change replays; report tests with `ci_level` 0.90 and `power_target` 0.85 show those values and no literal "95%" or "80%" remains in `benchmark/report`; the appendix lists each excluded and refused query ID with its reason and related runs appear only there; the import-graph test covers every `benchmark` module; a real measured stub run goes through `analyze` and `report` in one test; the CLI test files pass in either order.
 
 ---
 
