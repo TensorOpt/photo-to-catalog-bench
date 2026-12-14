@@ -232,3 +232,6 @@ runs/
 verify/
 scratch/
 .hatch/
+
+# macOS Finder metadata
+.DS_Store
