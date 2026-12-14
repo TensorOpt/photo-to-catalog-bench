@@ -30,8 +30,8 @@ from benchmark.report.formatting import (
 )
 from benchmark.report.settings import preregistration_note
 
-#: DESIGN.md §6.7: the warning is about the minimum detectable difference at this discordance rate; the threshold is
-#: ``settings.mde_warn_pp``.
+#: Float tolerance, in percentage points, when comparing a minimum detectable difference with ``settings.mde_warn_pp``
+#: (DESIGN.md §6.7): a value equal to the threshold gives no warning.
 _MDE_TOLERANCE = 1e-9
 
 LIMITATIONS = (

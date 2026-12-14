@@ -54,10 +54,10 @@ ACCURACY_METRICS = ("hit@1", "hit@5", "mrr@100")
 METRIC_TOTAL, METRIC_TOTAL_RETRIES, METRIC_SEARCH = "total_ms", "total_ms_incl_retries", "search_ms"
 LATENCY_METRICS = (METRIC_TOTAL, METRIC_TOTAL_RETRIES, METRIC_SEARCH)
 #: The metrics a pre-registered family may test (DESIGN.md §6.5), in report order.
+FAMILY_METRICS = (*ACCURACY_METRICS, METRIC_TOTAL)
 #: The discordance rate the MDE warning of DESIGN.md §6.7 reads; ``stats.power.discordance_rates`` must contain it.
 WARN_DISCORDANCE = 0.20
 DISCORDANCE_MATCH_TOL = 1e-9
-FAMILY_METRICS = (*ACCURACY_METRICS, METRIC_TOTAL)
 
 
 class ConfigError(ValueError):
