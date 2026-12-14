@@ -247,7 +247,7 @@ Prepare (wall time 502 s, peak RSS 1.84 GB):
 Measured from the owner's network (macOS, Python 3.13, home connection) against `archives/abo-benchmark-material.tar` on the public bucket.
 
 - **Walk rate by `http.fetch_workers`, real fetch:** 16 workers 104 headers/s (about 15 h for the 5.56 M headers; the cloud session of 2026-12-13 made 285 to 425/s with 16); 64 workers 419/s; 512 workers 3,346/s in the first minute and about 3,790/s on average over the first 12.5 minutes (2.85 M headers).
-- **Probe (15 s per level, one persistent connection per thread, 512-byte `Range` reads at spread offsets, no retries; run while the 64-worker fetch was active, so absolute rates are low):**
+- **Probe (the scratch script `scratch/probe_s3_concurrency.py`, the predecessor of `bench data fetch-probe`; 15 s per level, one persistent connection per thread, 512-byte `Range` reads at spread offsets, no retries; run while the 64-worker fetch was active, so absolute rates are low):**
 
   | Threads | Reads/s | Per thread | Failed |
   |---|---|---|---|
@@ -257,7 +257,7 @@ Measured from the owner's network (macOS, Python 3.13, home connection) against 
   | 512 | 2,558 | 5.0 | 0 |
   | 1024 | 2,277 | 2.2 | 1 connection reset at connect, 17 `RemoteDisconnected` |
 
-- **Conclusion:** throughput scales linearly up to 512 threads and falls at 1024, where the bucket drops connections. `http.fetch_workers` is 512 (`DESIGN.md` §3.1). The probe is now `bench data fetch-probe` (`hatch run eval:fetch-probe`).
+- **Conclusion:** throughput scales linearly up to 512 threads and falls at 1024, where the bucket drops connections. `http.fetch_workers` is 512 (`DESIGN.md` §3.1). The probe is now `bench data fetch-probe` (`hatch run eval:fetch-probe`); the committed command itself has only been run at levels 8 and 16 for 3 s each (52 and 98 reads/s, during the 512-worker fetch, `logs/fetch_probe_20261214T163758Z.log`).
 - **Retries in the real walk at 512:** 93 `connection` retries in the first 2.85 M reads (89 recovered on the second attempt, 4 on the third; 81 of them within two minutes, 17:35 to 17:36 local time), no failed read. The 15 s probe saw none, so short connection drops appear only over minutes.
 - **Local limits were not the bound:** `ulimit -n` 1,048,576, `kern.maxfilesperproc` 122,880; the fetch used 204 file handles and about 4% of one core at 64 workers, about 33% of one core and 1.6 GB RSS at 512.
 - **Resynchronisation at 512 segments:** all 512 segment starts found a header inside the 1 MiB window; the largest member seen in the first 140,000 headers was 346,592 bytes.
@@ -297,7 +297,7 @@ Prepare (`logs/data_prepare_20261214T165705Z.log`, exit 0, about 11 minutes, Pil
 | mvr-c8c5d53d242d84a2 | B075Y184L3@amazon.com | 0.2727 | 0.1851 | 20 | yes |
 | mvr-abeff9eb47bb664a | B085FJY5SW@amazon.com | 0.4069 | 0.2805 | 20 | yes |
 
-Confirmed by this run: the model ID `embed-v5.0-pro` is accepted; base64 image input and text input are embedded into one space; the default output dimension is 2048. Not answered by this run (the command records neither usage nor batch limits): the supported output dimensions, the maximum image batch size and how image inputs are billed.
+Confirmed by this run: the model ID `embed-v5.0-pro` is accepted; base64 image input and text input are embedded into one space; the default output dimension is 2048. The run also settles the usage field for images: the connector reads `meta.billed_units.image_tokens` of every image response and fails with `invalid_response` when it is not a number (`benchmark/providers/inference.py`, `_billed`), and all 5 image requests succeeded, so Embed 5 reports numeric `image_tokens`. Not answered by this run: the supported output dimensions and the maximum image batch size (the command sends neither), and how many tokens an image costs (the count was read but neither printed nor logged, because `image_input` had no price yet).
 
 ## Section 2 item 8: Cohere Rerank, pointwise check (2026-12-14)
 
@@ -350,17 +350,18 @@ Confirmed by the owner on 2026-12-14 and written to `config.yaml` and `prices.ya
 - The owner's key is a production key: 400 image inputs/min, 2,000 text inputs/min, 1,000 rerank requests/min (the documented limits above).
 - Item 10 (model proxy): not used; `proxy.layer` and `proxy.epoch` stay null.
 
-Working image embedding request (what the Cohere connector sends, `POST https://api.cohere.com/v2/embed`, accepted in the cross-modal check; with `output_dimension` null, as in that check, the field is omitted):
+Working image embedding request, as sent in the cross-modal check (`POST https://api.cohere.com/v2/embed`; `output_dimension` was null then, so the field was omitted):
 
 ```json
 {
   "model": "embed-v5.0-pro",
   "images": ["data:image/jpeg;base64,<base64 of the JPEG>"],
   "input_type": "search_query",
-  "output_dimension": 2048,
   "embedding_types": ["float"],
   "truncate": "NONE"
 }
 ```
 
-Still open after items 7 and 8, to be measured by the image index probe (`index build` without `--confirm-cost`): the number of tokens billed per catalog image and the usage field that carries it; whether 1-channel greyscale JPEGs are accepted (the probe sample may not contain one).
+With `output_dimension: 2048` now set, the connector adds `"output_dimension": 2048`; that explicit field is first sent by the index probe, so it is not yet confirmed by a run.
+
+Still open after items 7 and 8, to be measured by the image index probe (`index build` without `--confirm-cost`): the number of tokens billed per catalog image and whether image tokens are also counted in `input_tokens`; the explicit `output_dimension` field; whether 1-channel greyscale JPEGs are accepted (the probe sample may not contain one).
