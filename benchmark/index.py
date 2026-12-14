@@ -682,8 +682,31 @@ def bind_embedder(index: str, caching: CachingEmbedder | CachingImageEmbedder) -
         raise ValueError(f"unknown index kind {index!r}, expected one of {INDEX_KINDS}")
 
 
+def index_request_rate(config: Config, index: str) -> float | None:
+    """Requests per second of an index build of kind ``index``, from ``http.index_rate_limit_per_min`` (DESIGN.md §5.5).
+
+    The limit is in inputs per minute; a request carries one batch of the configured size of the kind, so the build
+    spaces its requests at ``limit / 60 / batch size`` (a short last batch is paced like a full one). ``None`` when
+    the limit of the kind is null. ``ConfigError`` when a limit is set and the batch size of the kind is null.
+    """
+    limits = config.http.index_rate_limit_per_min
+    embed = config.models.embed
+    batch_size: int | None
+    if index == INDEX_TEXT:
+        per_minute, batch_size = limits.text, embed.batch_size_text
+    elif index == INDEX_IMAGE:
+        per_minute, batch_size = limits.image, embed.batch_size_image
+    else:
+        raise ValueError(f"unknown index kind {index!r}, expected one of {INDEX_KINDS}")
+    if per_minute is None:
+        return None
+    if batch_size is None:
+        raise ConfigError(f"models.embed.batch_size_{index} is null; the {index} rate limit needs the batch size")
+    return per_minute / 60.0 / batch_size
+
+
 def make_cohere_embedder(config: Config, http: HttpClient, cache: DiskCache, *, index: str) -> BoundEmbedder:
-    """The Cohere document embedder of an index build: ``read_write`` cache, throttled by ``http.index_rate_limit_rps``.
+    """The Cohere document embedder of an index build: ``read_write`` cache, throttled by ``http.index_rate_limit_per_min``.
 
     The one place a :class:`RateLimiter` is constructed; ``run`` never does (DESIGN.md §10.3).
     """
@@ -692,7 +715,7 @@ def make_cohere_embedder(config: Config, http: HttpClient, cache: DiskCache, *, 
         http,
         timeout_s=config.http.timeout_s.embed,
         via_proxy=config.proxy.layer is not None,
-        rate_limiter=RateLimiter(config.http.index_rate_limit_rps),
+        rate_limiter=RateLimiter(index_request_rate(config, index)),
     )
     if index == INDEX_TEXT:
         caching: CachingEmbedder | CachingImageEmbedder = CachingEmbedder(

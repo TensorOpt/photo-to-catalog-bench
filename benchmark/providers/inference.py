@@ -127,7 +127,7 @@ class ProviderError(CallError):
 
 
 class RateLimiter:
-    """Single-thread request spacing from ``http.index_rate_limit_rps`` (DESIGN.md §5.6, §10.3).
+    """Single-thread request spacing for an index build, from ``http.index_rate_limit_per_min`` (DESIGN.md §5.5, §10.3).
 
     Enforces a minimum interval of ``1 / requests_per_second`` between successive :meth:`acquire`
     calls on a monotonic clock. ``None`` disables it. Only ``index build`` constructs one; ``run``

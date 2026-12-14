@@ -29,7 +29,7 @@ import pytest
 
 from benchmark.common.determinism import derive_rng
 from benchmark.common.models import CallRecord
-from benchmark.config import HttpConfig, HttpTimeouts
+from benchmark.config import HttpConfig, HttpTimeouts, IndexRateLimits
 from benchmark.providers.inference import (
     HttpClient,
     ProviderError,
@@ -64,7 +64,7 @@ BASE_CONFIG = HttpConfig(
     max_retries=3,
     backoff_base_s=BACKOFF_BASE_S,
     backoff_cap_s=BACKOFF_CAP_S,
-    index_rate_limit_rps=None,
+    index_rate_limit_per_min=IndexRateLimits(text=None, image=None),
 )
 
 

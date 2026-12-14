@@ -23,6 +23,7 @@ from benchmark.index import (
     plan_build,
     read_gallery_rows,
 )
+from benchmark.providers.inference import CohereEmbedder
 from tests.unit.index_world import (
     DIM,
     PRICES_YAML,
@@ -31,6 +32,7 @@ from tests.unit.index_world import (
     load_world_prices,
     product_id,
 )
+from tests.unit.test_cohere_connectors import FakeHttp
 
 
 def image_settings(**overrides: Any) -> IndexSettings:
@@ -225,6 +227,19 @@ def test_cohere_image_settings_come_from_the_config_and_the_gallery_resolution(t
     assert fields["preprocess"] == {"mode": "none"}
     assert (fields["doc_char_cap"], fields["doc_byte_cap"], fields["doc_template_sha256"]) == (None, None, None)
     assert fields["input_type"] == "search_document" and fields["model_revision"] is None
+
+
+@pytest.mark.parametrize("index", ["text", "image"])
+def test_the_rate_limit_is_in_no_index_hash_and_no_cache_scope(tmp_path: Path, index: str) -> None:
+    prepared = build_prepared(tmp_path)
+    plain = load_world_config(tmp_path)
+    limited = load_world_config(tmp_path, rate_limit_per_min=(120.0, 30.0))
+    assert limited.http.index_rate_limit_per_min.text is not None  # the two configs differ in the setting only
+    prices = load_world_prices(tmp_path)
+    assert expected_settings(limited, prepared, index=index, gallery="full").cfg8 == expected_settings(plain, prepared, index=index, gallery="full").cfg8
+    assert plan_build(limited, prices, index=index, gallery="full").directory == plan_build(plain, prices, index=index, gallery="full").directory
+    scopes = [CohereEmbedder(c.models.embed, FakeHttp(lambda _p: {}), timeout_s=1.0, via_proxy=False).cache_scope(f"embed_{index}", c.proxy) for c in (plain, limited)]
+    assert scopes[0] == scopes[1]
 
 
 def test_the_resolution_of_the_full_gallery_follows_defaults_catalog_images_full(tmp_path: Path) -> None:

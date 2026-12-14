@@ -27,7 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SHIPPED_CONFIG = REPO_ROOT / "config.yaml"
 SHIPPED_PRICES = REPO_ROOT / "prices.yaml"
 
-# Dotted path -> placeholder. Each path must exist in the shipped file.
+# Dotted path -> placeholder (or, for the rate limit, the value the tests need). Each path must exist in the shipped file.
 CONFIG_PLACEHOLDERS: dict[str, Any] = {
     "models.embed.output_dimension": None,
     "models.embed.batch_size_image": None,
@@ -42,6 +42,8 @@ CONFIG_PLACEHOLDERS: dict[str, Any] = {
     "variants.a-large": {"model_id": None},
     "variants.b-dinov2.revision": None,
     "variants.b-siglip2.revision": None,
+    # Operational, not an owner decision: no test may wait on the index build's rate limit (DESIGN.md section 5.5).
+    "http.index_rate_limit_per_min": {"text": None, "image": None},
 }
 
 _PRICE_PLACEHOLDER_ENTRY: dict[str, Any] = {

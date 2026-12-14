@@ -248,13 +248,21 @@ class HttpTimeouts:
 
 
 @dataclass(frozen=True)
+class IndexRateLimits:
+    """Inputs per minute of one index build per index kind; ``None`` = not limited (DESIGN.md §5.5)."""
+
+    text: float | None
+    image: float | None
+
+
+@dataclass(frozen=True)
 class HttpConfig:
     timeout_s: HttpTimeouts
     fetch_workers: int
     max_retries: int
     backoff_base_s: float
     backoff_cap_s: float
-    index_rate_limit_rps: float | None
+    index_rate_limit_per_min: IndexRateLimits
 
 
 @dataclass(frozen=True)
@@ -857,13 +865,19 @@ def _parse_http(b: _Block) -> HttpConfig:
         rerank=timeouts.take("rerank", _float(gt=0)),
     )
     timeouts.done()
+    limits = b.block("index_rate_limit_per_min")
+    index_limits = IndexRateLimits(
+        text=limits.take("text", _nullable(_float(gt=0))),
+        image=limits.take("image", _nullable(_float(gt=0))),
+    )
+    limits.done()
     cfg = HttpConfig(
         timeout_s=timeout,
         fetch_workers=b.take("fetch_workers", _int(ge=1)),
         max_retries=b.take("max_retries", _int(ge=0)),
         backoff_base_s=b.take("backoff_base_s", _float(gt=0)),
         backoff_cap_s=b.take("backoff_cap_s", _float(gt=0)),
-        index_rate_limit_rps=b.take("index_rate_limit_rps", _nullable(_float(gt=0))),
+        index_rate_limit_per_min=index_limits,
     )
     if cfg.backoff_cap_s < cfg.backoff_base_s:
         raise _fail(

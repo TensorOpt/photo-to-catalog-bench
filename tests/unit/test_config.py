@@ -425,12 +425,50 @@ def test_out_of_range_rejected(tmp_path: Path, dotted: str, value: Any) -> None:
         ("stats.alpha", 0.5),
         ("search.overfetch", 1),
         ("models.embed.output_dimension", 1024),
-        ("http.index_rate_limit_rps", 5),
+        ("http.index_rate_limit_per_min.text", 5),
+        ("http.index_rate_limit_per_min.image", None),
     ],
 )
 def test_boundary_values_accepted(tmp_path: Path, dotted: str, value: Any) -> None:
     config = _load(tmp_path, _set(_raw_config(), dotted, value))
     assert isinstance(config, Config)
+
+
+def test_the_shipped_index_rate_limits_are_in_inputs_per_minute() -> None:
+    limits = load_config(SHIPPED_CONFIG).http.index_rate_limit_per_min
+    assert limits.text is not None and math.isclose(limits.text, 1800.0, abs_tol=ABS_TOL)
+    assert limits.image is not None and math.isclose(limits.image, 360.0, abs_tol=ABS_TOL)
+
+
+def test_the_index_rate_limits_are_off_in_the_test_config() -> None:
+    limits = load_config(FIXTURE_CONFIG).http.index_rate_limit_per_min
+    assert (limits.text, limits.image) == (None, None)
+
+
+@pytest.mark.parametrize("missing", ["text", "image"])
+def test_both_index_rate_limit_kinds_are_required(tmp_path: Path, missing: str) -> None:
+    raw = _raw_config()
+    del raw["http"]["index_rate_limit_per_min"][missing]
+    with pytest.raises(ConfigError, match=rf"index_rate_limit_per_min\.{missing}"):
+        _load(tmp_path, raw)
+
+
+@pytest.mark.parametrize("bad", [0, -1, "fast", True, [360]])
+def test_an_index_rate_limit_is_positive_or_null(tmp_path: Path, bad: Any) -> None:
+    raw = _set(_raw_config(), "http.index_rate_limit_per_min.image", bad)
+    with pytest.raises(ConfigError, match=r"index_rate_limit_per_min\.image"):
+        _load(tmp_path, raw)
+
+
+def test_unknown_index_rate_limit_kinds_and_the_old_key_are_rejected(tmp_path: Path) -> None:
+    raw = _raw_config()
+    raw["http"]["index_rate_limit_per_min"]["rerank"] = 10
+    with pytest.raises(ConfigError, match=r"index_rate_limit_per_min\.rerank"):
+        _load(tmp_path, raw)
+    raw = _raw_config()
+    raw["http"]["index_rate_limit_rps"] = None
+    with pytest.raises(ConfigError, match=r"unknown key 'http\.index_rate_limit_rps'"):
+        _load(tmp_path, raw)
 
 
 def test_proxy_layer_and_epoch_set_together(tmp_path: Path) -> None:

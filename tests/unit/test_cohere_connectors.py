@@ -28,6 +28,7 @@ from benchmark.config import (
     EmbedConfig,
     HttpConfig,
     HttpTimeouts,
+    IndexRateLimits,
     ProxyConfig,
     RerankConfig,
     Secret,
@@ -54,7 +55,7 @@ HTTP_CONFIG = HttpConfig(
     max_retries=3,
     backoff_base_s=1.0,
     backoff_cap_s=4.0,
-    index_rate_limit_rps=None,
+    index_rate_limit_per_min=IndexRateLimits(text=None, image=None),
 )
 IMAGE_A = b"\xff\xd8 image a"
 IMAGE_B = b"\xff\xd8 image b"

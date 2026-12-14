@@ -119,7 +119,11 @@ def build_prepared(
 
 
 def write_index_config(
-    root: Path, *, dimension: int | None = DIM, batch_image: int | None = BATCH, rate_limit: float | None = None
+    root: Path,
+    *,
+    dimension: int | None = DIM,
+    batch_image: int | None = BATCH,
+    rate_limit_per_min: tuple[float | None, float | None] = (None, None),
 ) -> Path:
     """The test config (``tests/fixture_files.py``) with every directory below ``root`` and the settings an index
     build needs."""
@@ -135,7 +139,7 @@ def write_index_config(
         "models.embed.output_dimension": dimension,
         "models.embed.batch_size_text": BATCH,
         "models.embed.batch_size_image": batch_image,
-        "http.index_rate_limit_rps": rate_limit,
+        "http.index_rate_limit_per_min": {"text": rate_limit_per_min[0], "image": rate_limit_per_min[1]},
     }
     for dotted, value in values.items():
         set_path(raw, dotted, value)

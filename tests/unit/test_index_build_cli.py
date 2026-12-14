@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import tomllib
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from benchmark import index as index_module
 from benchmark.common.models import CallRecord, FailedAttempt
+from benchmark.config import ConfigError, IndexRateLimits, load_config
+from benchmark.index import index_request_rate
 from benchmark.io_csv import (
     BUILD_LOG_NAME,
     INDEX_FILE_NAME,
@@ -32,6 +36,7 @@ from tests.unit.verify_world import DIM as SERVER_DIM
 from tests.unit.verify_world import fake_embed_server
 
 N_PRODUCTS = 8
+RATE_ABS_TOL = 1e-9
 
 
 @pytest.fixture(autouse=True)
@@ -237,3 +242,67 @@ def test_the_cache_is_used_in_read_write_mode_so_a_rebuild_costs_nothing(world: 
     (directory,) = world.directories()
     meta = json.loads((directory / INDEX_META_NAME).read_text())
     assert meta["paid_usage"]["n_calls"] == 3 and meta["from_scratch_usage"]["n_items_by_batch_share"] == 0
+
+
+# --- the rate limit per index kind (DESIGN.md §5.5) ----------------------------------------------------------------
+
+
+class RateLimiterSpy:
+    """Stands in for ``RateLimiter`` in ``benchmark.index``: records the rate of every limiter constructed."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.rates: list[float | None] = []
+        self.made: list[RateLimiter] = []
+        monkeypatch.setattr(index_module, "RateLimiter", self)
+
+    def __call__(self, requests_per_second: float | None) -> RateLimiter:
+        self.rates.append(requests_per_second)
+        limiter = RateLimiter(None)  # the spy never waits
+        self.made.append(limiter)
+        return limiter
+
+
+@pytest.mark.parametrize(
+    ("index", "gallery", "limits", "expected"),
+    [
+        ("text", "full", (120.0, 30.0), 120.0 / 60.0 / 3),  # batch_size_text is 3 in the test config
+        ("image", "small-mvr", (120.0, 30.0), 30.0 / 60.0 / 3),  # batch_size_image is 3
+        ("text", "full", (None, 30.0), None),
+        ("image", "small-mvr", (120.0, None), None),
+    ],
+)
+def test_the_limiter_rate_is_the_inputs_per_minute_over_sixty_over_the_batch_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, index: str, gallery: str, limits: tuple[float | None, float | None], expected: float | None
+) -> None:
+    spy = RateLimiterSpy(monkeypatch)
+    world = World(tmp_path, monkeypatch, rate_limit_per_min=limits)
+    assert index_build.main(world.args("--index", index, "--gallery", gallery, "--confirm-cost")) == 0
+    assert len(spy.rates) == 1
+    rate = spy.rates[0]
+    if expected is None:
+        assert rate is None
+    else:
+        assert rate is not None and abs(rate - expected) <= RATE_ABS_TOL
+    assert all(sent.rate_limiter is spy.made[0] for sent in world.http.sent)
+
+
+def test_the_cost_probe_is_limited_like_the_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spy = RateLimiterSpy(monkeypatch)
+    world = World(tmp_path, monkeypatch, rate_limit_per_min=(120.0, 30.0))
+    assert index_build.main(world.args("--index", "text", "--gallery", "full")) == 0  # no --confirm-cost: the probe
+    assert len(world.http.sent) == 3
+    assert len(spy.rates) == 1 and spy.rates[0] is not None and abs(spy.rates[0] - 120.0 / 60.0 / 3) <= RATE_ABS_TOL
+    assert all(sent.rate_limiter is spy.made[0] for sent in world.http.sent)
+
+
+def test_an_unknown_index_kind_has_no_rate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = load_config(write_index_config(tmp_path, rate_limit_per_min=(120.0, 30.0)))
+    with pytest.raises(ValueError, match="unknown index kind"):
+        index_request_rate(config, "audio")
+
+
+def test_a_limit_with_a_null_image_batch_size_cannot_give_a_rate(tmp_path: Path) -> None:
+    config = load_config(write_index_config(tmp_path, batch_image=None, rate_limit_per_min=(120.0, 30.0)))
+    with pytest.raises(ConfigError, match="batch_size_image"):
+        index_request_rate(config, "image")
+    assert index_request_rate(replace(config, http=replace(config.http, index_rate_limit_per_min=IndexRateLimits(None, None))), "image") is None

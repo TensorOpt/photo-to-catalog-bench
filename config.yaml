@@ -83,7 +83,8 @@ http:
   max_retries: 3
   backoff_base_s: 1
   backoff_cap_s: 4                    # caps computed backoff only; Retry-After honoured up to timeout_s
-  index_rate_limit_rps: null          # null = off; index build only, ignored by every other command
+  index_rate_limit_per_min: {text: 1800, image: 360}   # inputs per minute per index kind, null = off for that kind; index build
+                                      # only, in no cache key or index hash (DESIGN.md 5.5; Cohere's limits are in docs/data-notes.md)
 
 proxy:
   layer: null                         # model proxy layer ID; null = no proxy (5.9)

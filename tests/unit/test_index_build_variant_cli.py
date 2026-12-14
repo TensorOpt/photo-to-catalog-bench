@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from benchmark import index as index_module
 from benchmark.io_csv import (
     BUILD_LOG_NAME,
     INDEX_FILE_NAME,
@@ -116,3 +117,14 @@ def test_a_local_model_error_exits_1_logs_the_batch_and_keeps_the_log(
     (line,) = [json.loads(text) for text in (directory / BUILD_LOG_NAME).read_text().splitlines()]
     assert line["status"] == "error" and line["error_code"] == "LocalEmbeddingError"
     assert "batch 0 failed" in caplog.text and str(failure) in caplog.text
+
+
+def test_a_variant_build_is_never_rate_limited(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.config = write_index_config(world.root, dimension=None, batch_image=None, rate_limit_per_min=(120.0, 30.0))
+
+    def no_limiter(*_args: Any) -> Any:
+        raise AssertionError("an open-weight variant makes no API call and has no rate limit")
+
+    monkeypatch.setattr(index_module, "RateLimiter", no_limiter)
+    assert index_build.main(world.args("--index", "image", "--gallery", "full", "--variant", "b-dinov2", "--confirm-cost")) == 0
+    assert len(world.directories()) == 1
