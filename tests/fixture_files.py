@@ -39,7 +39,6 @@ CONFIG_PLACEHOLDERS: dict[str, Any] = {
     "models.vlm.max_tokens": 150,
     "models.vlm.max_tokens_field": "max_tokens",
     "models.vlm.extra_params": {},
-    "models.embed.truncate": "NONE",
     "models.rerank.max_tokens_per_doc": 4096,
     "models.rerank.query_budget_tokens": 0,
     "models.rerank.pointwise_cache": True,
@@ -115,7 +114,6 @@ def fixture_prices_raw() -> dict[str, Any]:
     models[PIN_BEFORE_RUN] = dict(_PRICE_PLACEHOLDER_ENTRY)
     raw["models"] = models
     raw["gpu"] = dict(_GPU_PLACEHOLDER)
-    raw["traffic_scenarios"] = {"queries_per_day": [1000, 10000]}
     return raw
 
 

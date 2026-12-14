@@ -184,6 +184,7 @@ def test_shipped_prices_load() -> None:
     )
     for model_id in rerank_ids:
         assert rerank_unit_price(config.models.rerank.billing_unit, prices, model_id) > 0.0
+    assert prices.traffic_scenarios.queries_per_day == (1000, 10000)  # design: DESIGN.md §5.4
 
 
 def test_fixture_prices_keep_the_open_placeholders() -> None:
@@ -196,7 +197,6 @@ def test_fixture_prices_keep_the_open_placeholders() -> None:
     embed = prices.models[embed_id]
     assert embed.unit == "per_1m_tokens"
     assert math.isclose(embed.input or 0.0, 0.12, abs_tol=ABS_TOL)
-    assert prices.traffic_scenarios.queries_per_day == (1000, 10000)
     assert embed.image_input is None
     assert embed.looked_up is not None
     for model_id in rerank_ids:
@@ -206,7 +206,6 @@ def test_fixture_prices_keep_the_open_placeholders() -> None:
     assert (vlm.input, vlm.output, vlm.source, vlm.looked_up) == (None, None, None, None)
     gpu = prices.gpu
     assert (gpu.type, gpu.price_per_hour, gpu.source, gpu.looked_up) == (None, None, None, None)
-    assert prices.traffic_scenarios.queries_per_day == (1000, 10000)
 
 
 def test_config_dataclasses_are_frozen() -> None:
