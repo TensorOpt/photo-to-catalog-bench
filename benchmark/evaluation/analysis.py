@@ -738,7 +738,7 @@ def analyze_run(
         except ValueError as exc:
             raise AnalysisError(str(exc)) from exc
 
-    families_now = _plain(settings.stats.families)
+    families_now = _plain(asdict(settings.stats.families))
     families_then = config["config"]["stats"]["families"]
     preregistration_changed = families_now != families_then
     summary_flags = {
@@ -827,8 +827,8 @@ def analyze_run(
 
 
 def _plain(value: Any) -> Any:
-    """``value`` (dataclasses, tuples) as plain JSON data, the form of ``config.yaml`` and of a run's config snapshot."""
-    return json.loads(json.dumps(asdict(value) if hasattr(value, "__dataclass_fields__") else value))
+    """``value`` (plain data with tuples) as JSON data, the form of ``config.yaml`` and of a run's config snapshot."""
+    return json.loads(json.dumps(value))
 
 
 def _stats_settings(settings: Settings) -> dict[str, Any]:

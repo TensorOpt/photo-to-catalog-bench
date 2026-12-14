@@ -7,6 +7,7 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
+from benchmark.config import DISCORDANCE_MATCH_TOL, WARN_DISCORDANCE
 from benchmark.report.contrasts import (
     EFFECT_HEADER,
     FAMILY_TEST_HEADER,
@@ -31,7 +32,6 @@ from benchmark.report.settings import preregistration_note
 
 #: DESIGN.md §6.7: the warning is about the minimum detectable difference at this discordance rate; the threshold is
 #: ``settings.mde_warn_pp``.
-WARN_DISCORDANCE = 0.20
 _MDE_TOLERANCE = 1e-9
 
 LIMITATIONS = (
@@ -313,7 +313,7 @@ def _power(summary: Mapping[str, Any]) -> list[str]:
         ),
         "",
     ]
-    at_warn = [e for e in mde if math.isclose(e["d"], WARN_DISCORDANCE, abs_tol=1e-9)]
+    at_warn = [e for e in mde if math.isclose(e["d"], WARN_DISCORDANCE, abs_tol=DISCORDANCE_MATCH_TOL)]
     if not at_warn:
         raise ReportError(f"summary.json: power.mde_by_discordance has no entry for the discordance rate {WARN_DISCORDANCE}")
     entry = at_warn[0]

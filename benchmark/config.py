@@ -54,6 +54,9 @@ ACCURACY_METRICS = ("hit@1", "hit@5", "mrr@100")
 METRIC_TOTAL, METRIC_TOTAL_RETRIES, METRIC_SEARCH = "total_ms", "total_ms_incl_retries", "search_ms"
 LATENCY_METRICS = (METRIC_TOTAL, METRIC_TOTAL_RETRIES, METRIC_SEARCH)
 #: The metrics a pre-registered family may test (DESIGN.md §6.5), in report order.
+#: The discordance rate the MDE warning of DESIGN.md §6.7 reads; ``stats.power.discordance_rates`` must contain it.
+WARN_DISCORDANCE = 0.20
+DISCORDANCE_MATCH_TOL = 1e-9
 FAMILY_METRICS = (*ACCURACY_METRICS, METRIC_TOTAL)
 
 
@@ -614,6 +617,14 @@ def _float_list(*, gt: float, lt: float) -> Parser[tuple[float, ...]]:
     return parse
 
 
+def _discordance_rates(value: Any, path: str) -> tuple[float, ...]:
+    """Rates in (0, 1) that include ``WARN_DISCORDANCE``: the 6.7 warning reads that row (DESIGN.md §6.7)."""
+    rates = _float_list(gt=0, lt=1)(value, path)
+    if not any(math.isclose(rate, WARN_DISCORDANCE, abs_tol=DISCORDANCE_MATCH_TOL) for rate in rates):
+        raise _fail(path, f"must contain {WARN_DISCORDANCE} (the discordance rate of the minimum-detectable-difference warning)")
+    return rates
+
+
 def _date_or_str(value: Any, path: str) -> str:
     if isinstance(value, (datetime.date, datetime.datetime)):
         return value.isoformat()
@@ -917,7 +928,7 @@ def _parse_stats(b: _Block) -> StatsConfig:
     power = PowerConfig(
         alpha=pw.take("alpha", _float(gt=0, lt=1)),
         power=pw.take("power", _float(gt=0, lt=1)),
-        discordance_rates=pw.take("discordance_rates", _float_list(gt=0, lt=1)),
+        discordance_rates=pw.take("discordance_rates", _discordance_rates),
         grid_step_pp=pw.take("grid_step_pp", _grid_step_pp),
         mde_warn_pp=pw.take("mde_warn_pp", _float(gt=0)),
     )

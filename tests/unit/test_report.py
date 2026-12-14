@@ -493,3 +493,30 @@ def test_the_stack_mapping_follows_the_owners_answer(tmp_path: Path) -> None:
     ):
         assert bullet in section
     assert "inference endpoint" not in text and "supports image input" not in text
+
+
+def test_a_cleanup_failure_fails_the_report_instead_of_being_swallowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    report_dir, _ = _build(tmp_path)
+    path = report_dir.parent / "summary.json"
+
+    def refuse(target: Any, *args: Any, **kwargs: Any) -> None:
+        raise PermissionError(f"cannot remove {target}")
+
+    monkeypatch.setattr("benchmark.report.build.shutil.rmtree", refuse)
+    with pytest.raises(PermissionError):
+        build_report(path, report_dir, related_runs=(), base_dir=tmp_path)
+
+
+def test_the_command_exits_non_zero_when_cleanup_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import report as report_script
+
+    report_dir, _ = _build(tmp_path)
+    monkeypatch.setattr("benchmark.report.build.shutil.rmtree", lambda *a, **k: (_ for _ in ()).throw(PermissionError("no")))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(report_script, "setup_logging", lambda **kwargs: None)
+    config = tmp_path / "config.yaml"
+    from tests.unit.index_world import write_index_config
+
+    write_index_config(tmp_path)
+    assert config.exists()
+    assert report_script.main(["--run", report_dir.parent.name, "--config", str(config)]) != 0

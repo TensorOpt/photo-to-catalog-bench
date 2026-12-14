@@ -117,7 +117,8 @@ def build_report(
     except KeyError as exc:  # a field the schema of DESIGN.md §10.4 requires is absent
         raise ReportError(f"{summary_path} lacks the field {exc}: it does not follow DESIGN.md §10.4") from exc
     for directory in (ASSETS_DIR, PLOT_DIR):  # the report owns these two: rewrite them whole, no stale file stays
-        shutil.rmtree(report_dir / directory, ignore_errors=True)
+        if (report_dir / directory).exists():
+            shutil.rmtree(report_dir / directory)  # any OSError propagates: a half-cleared report must not look written
     write_assets(images, report_dir)
     written = [write_bytes_atomic(report_dir / Path(name).parent, Path(name).name, data) for name, data in files.items()]
     logger.info("reported run %s into %s", summary["run_id"], report_dir)

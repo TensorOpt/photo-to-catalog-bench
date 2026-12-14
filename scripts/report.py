@@ -7,7 +7,7 @@ of the example images), ``plots/*.png`` and ``plots/*.svg``. It computes no stat
 - ``--related-run <run_id>`` (repeatable): list another run, such as the ``small``-gallery or spin run, by ID with a
   relative link to its report. Links only: no file of that run is read and no number is copied.
 
-Exit codes: 0 success, 2 for a refused report (no ``summary.json``, an unusable one, a missing example image).
+Exit codes: 0 success, 1 when the report directory could not be written, 2 for a refused report (no ``summary.json``, an unusable one, a missing example image).
 Logs to ``logs/report_{ts}.log``.
 """
 
@@ -26,6 +26,7 @@ from scripts._cli import DEFAULT_CONFIG, utc_now
 
 logger = get_logger(__name__)
 
+EXIT_FAILED = 1
 EXIT_REFUSED = 2
 _TIMESTAMP = "%Y%m%dT%H%M%SZ"
 
@@ -57,6 +58,9 @@ def main(argv: list[str] | None = None) -> int:
     except (ReportError, ValueError) as exc:
         logger.error("%s", exc)
         return EXIT_REFUSED
+    except OSError as exc:  # clearing or writing the report directory failed: it may be half written
+        logger.error("could not write the report: %s", exc)
+        return EXIT_FAILED
     return 0
 
 

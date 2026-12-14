@@ -339,6 +339,7 @@ def test_wrong_type_rejected(tmp_path: Path, dotted: str, value: Any) -> None:
         ("stats.ci_level", 1.0),
         ("stats.bootstrap_B", 0),
         ("stats.power.discordance_rates", [0.1, 1.0]),
+        ("stats.power.discordance_rates", [0.1, 0.3]),  # no 0.20: the §6.7 warning has no row to read
         ("stats.power.grid_step_pp", 0),
         ("stats.power.grid_step_pp", 0.5001),
         ("stats.power.grid_step_pp", 0.005),
@@ -850,3 +851,8 @@ def test_families_treat_a_reversed_pair_as_the_same_test(tmp_path: Path) -> None
     _set(raw, "stats.families.secondary.metrics", ["hit@1"])
     with pytest.raises(ConfigError, match=r"stats\.families\.secondary.*primary"):
         _load(tmp_path, raw)
+
+
+def test_discordance_rates_with_0_20_among_others_are_accepted(tmp_path: Path) -> None:
+    raw = _set(_raw_config(), "stats.power.discordance_rates", [0.3, 0.2, 0.05])
+    assert _load(tmp_path, raw).stats.power.discordance_rates == (0.3, 0.2, 0.05)
