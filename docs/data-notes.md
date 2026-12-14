@@ -298,3 +298,21 @@ Prepare (`logs/data_prepare_20261214T165705Z.log`, exit 0, about 11 minutes, Pil
 | mvr-abeff9eb47bb664a | B085FJY5SW@amazon.com | 0.4069 | 0.2805 | 20 | yes |
 
 Confirmed by this run: the model ID `embed-v5.0-pro` is accepted; base64 image input and text input are embedded into one space; the default output dimension is 2048. Not answered by this run (the command records neither usage nor batch limits): the supported output dimensions, the maximum image batch size and how image inputs are billed.
+
+## Section 2 item 8: Cohere Rerank, pointwise check (2026-12-14)
+
+`hatch run eval:verify-rerank-pointwise --model rerank-v5.0-fast` on the owner's machine, exit 0, output `verify/rerank_pointwise_20261214T171725Z.json`, log `logs/verify_rerank_pointwise_20261214T171725Z.log`. The command's summary:
+
+Checked at 2026-12-14T17:17:25Z, seed 20261212.
+
+| model | queries | documents | noise floor | permutation | subset | tolerance | result |
+|---|---:|---:|---:|---:|---:|---:|---|
+| rerank-v5.0-pro | 20 | 100 | 1.4e-07 | 1.4e-07 | 3.3e-08 | 0.001 | PASS |
+| rerank-v5.0-fast | 20 | 100 | 1.1e-08 | 1.3e-08 | 3e-08 | 0.001 | PASS |
+
+Billed units of the last request, per model:
+
+- `rerank-v5.0-pro`: {"input_tokens": 1468}
+- `rerank-v5.0-fast`: {"input_tokens": 1688}
+
+Confirmed by this run: both model IDs (`rerank-v5.0-pro`, `rerank-v5.0-fast`) are accepted; a document's score does not depend on the order or on the other documents of the request (differences of at most 1.4e-07, four orders of magnitude under the 1e-3 tolerance), so `pointwise_cache: true` holds for both; requests of 100 documents are accepted; the response reports usage as `input_tokens`, with no search units, so the billing unit is tokens.
