@@ -16,6 +16,7 @@ photo-to-catalog-bench measures how well three ways of finding a catalog product
 
 - `DESIGN.md` is the source of truth for architecture, methodology and decisions. Read the relevant sections before changing code. When code and `DESIGN.md` disagree on a name or schema, `DESIGN.md` wins.
 - `docs/data-notes.md` holds the findings of the `DESIGN.md` section 2 checks and of every probe.
+- `docs/owner-handoff.md` orders the remaining local, paid and manual steps (API checks, VLM pin, prices, index builds, smoke and measured runs) with their commands and what to record.
 - `PLAN.md` holds the task plan and its status. Each task has a Jira ticket under epic [TO-216](https://crsw.atlassian.net/browse/TO-216); the plan id (for example `M1.T3`) and the Jira key (for example `TO-220`) name the same task.
 - Agent roles are in `.claude/agents/`: `fable` (architect, auditor), `opus` (planner, reviewer), `sonnet` (developer).
 - Start sessions with `claude --agent fable`, so the main thread is the architect and can delegate to `opus` and `sonnet`.
@@ -130,3 +131,4 @@ The user has authorized agents to commit and push to a working branch without as
 - Pinning the VLM (`PIN_BEFORE_RUN` in `config.yaml`) and filling in `prices.yaml` are the owner's decisions. Don't fill them in.
 - No prompt tuning or model selection on measured queries; use only the reserved smoke groups (`DESIGN.md` section 4.7).
 - Never put secrets in code, config, cache keys, logs or artifacts. Config refers to them as `${VAR}`.
+- Never read, source, print or copy `.env` or `.env.*`, and never echo an API key variable. The keys live there on the owner's machine; `.claude/settings.json` denies the obvious reads, and the code takes keys only from the process environment (`docs/owner-handoff.md`, Secrets).
