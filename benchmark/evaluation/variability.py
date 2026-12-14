@@ -9,7 +9,6 @@ their spend is reported.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -17,9 +16,7 @@ from benchmark.config import ConfigError, Prices
 from benchmark.evaluation.cost import RunModels, actual_spend
 from benchmark.evaluation.metrics import hit_at_k
 from benchmark.evaluation.stats import Comparator
-from benchmark.io_csv import RUN_MODE_VARIABILITY
-
-REPEAT_VARIANT = re.compile(r"^A-rep(\d+)$")
+from benchmark.io_csv import RUN_MODE_VARIABILITY, repeat_system_id
 
 
 def check_variability_run(variability_config: Mapping[str, Any], run_id: str) -> None:
@@ -75,7 +72,7 @@ def variability_shares(
         for repeat in expected:
             row = by_query[query_id][repeat]
             failed = row["error"] is not None or row["refused"] is True
-            ranking = [] if failed else [p for p, _ in rankings.get(f"A-rep{repeat}", {}).get(query_id, ())]
+            ranking = [] if failed else [p for p, _ in rankings.get(repeat_system_id(repeat), {}).get(query_id, ())]
             top1.append(ranking[0] if ranking else None)
             hits.append(hit_at_k(ranking, relevant[query_id], 1))
             captions.append(None if failed else row["caption"])

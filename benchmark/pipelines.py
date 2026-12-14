@@ -47,6 +47,7 @@ from benchmark.io_csv import (
     OPEN_WEIGHT_SUFFIXES,
     PER_QUERY_CAPTION,
     PER_QUERY_IMAGE,
+    repeat_system_id,
     variant_prefix,
 )
 from benchmark.providers.inference import IMAGE_TOKEN_FIELD, TEXT_TOKEN_FIELD
@@ -62,7 +63,6 @@ IMAGE_PIPELINE = "image"
 #: Variants that are their own pipeline (DESIGN.md §5.1); ``a+r-fast`` runs inside the caption pipeline.
 A_R_FAST = "a+r-fast"
 A_LARGE = "a-large"
-REPEAT_SYSTEM_PREFIX = "A-rep"
 STANDALONE_VARIANTS = tuple(variant for variant in VARIANT_IDS if variant != A_R_FAST)
 
 #: One billing block of the search-unit rule: one unit per started block of 100 documents (DESIGN.md §5.2).
@@ -155,13 +155,6 @@ def _shuffled(seed: int, purpose: str, query_id: str, items: Sequence[str]) -> l
     """``items`` in the order of ``derive_rng(seed, purpose, query_id).permutation`` (DESIGN.md §5.1)."""
     rng = derive_rng(seed, purpose, query_id)
     return [items[int(i)] for i in rng.permutation(len(items))]
-
-
-def repeat_system_id(repeat: int) -> str:
-    """The ID of caption repeat ``repeat`` in ``result_{ts}.csv`` and ``progress.jsonl``: ``A-rep0``, ``A-rep1`` ... (DESIGN.md §5.8)."""
-    if repeat < 0:
-        raise ValueError(f"repeat must be >= 0, got {repeat}")
-    return f"{REPEAT_SYSTEM_PREFIX}{repeat}"
 
 
 def variant_vector_key(kind: str, variant: str) -> str:

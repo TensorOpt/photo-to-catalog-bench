@@ -52,12 +52,13 @@ from benchmark.io_csv import (
     RUN_MODE_VARIABILITY,
     queries_name,
     read_per_query_csv,
+    repeat_system_id,
     update_run_config,
     write_calls_jsonl,
     write_results_csv,
     write_variability_csv,
 )
-from benchmark.pipelines import CaptionPipeline, repeat_system_id
+from benchmark.pipelines import CaptionPipeline
 from benchmark.runner import (
     PROGRESS_NAME,
     ClientFactory,

@@ -303,6 +303,16 @@ PHASE_WARMUP, PHASE_MEASURED, PHASE_SMOKE, PHASE_VARIABILITY, PHASE_REPLAY_FILL 
 RUN_MODE_MEASURED, RUN_MODE_SMOKE, RUN_MODE_VARIABILITY, RUN_MODE_REPLAY = "measured", "smoke", "variability", "replay"
 #: The modes ``bench analyze --run`` takes; a variability run goes to ``--variability-run``.
 ANALYZED_RUN_MODES: tuple[str, ...] = (RUN_MODE_MEASURED, RUN_MODE_SMOKE, RUN_MODE_REPLAY)
+REPEAT_SYSTEM_PREFIX = "A-rep"
+
+
+def repeat_system_id(repeat: int) -> str:
+    """The ID of caption repeat ``repeat`` in ``result_{ts}.csv`` and ``progress.jsonl``: ``A-rep0``, ``A-rep1`` ... (DESIGN.md §5.8)."""
+    if repeat < 0:
+        raise ValueError(f"repeat must be >= 0, got {repeat}")
+    return f"{REPEAT_SYSTEM_PREFIX}{repeat}"
+
+
 CALL_PHASES: tuple[str, ...] = (PHASE_WARMUP, PHASE_MEASURED, PHASE_SMOKE, PHASE_VARIABILITY, PHASE_REPLAY_FILL)
 
 

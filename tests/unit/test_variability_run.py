@@ -24,6 +24,7 @@ from benchmark.io_csv import (
     read_per_query_csv,
     read_results_csv,
     read_variability_csv,
+    repeat_system_id,
     update_run_config,
     write_groups_csv,
 )
@@ -479,3 +480,11 @@ def test_analyze_refuses_a_variability_run_given_as_the_run(tmp_path: Path, monk
     var = _vary(world, source)
     assert analyze_main(_analyze_args(world, var.name)) == 2
     assert analyze_main(_analyze_args(world, source.name, "--variability-run", source.name)) == 2
+
+
+def test_the_run_and_analyze_share_one_repeat_system_id(tmp_path: Path) -> None:
+    world = _world(tmp_path)
+    source = _source(world)
+    var = _vary(world, source)
+    written = list(read_results_csv(next(var.glob("result_*.csv"))))
+    assert written == [repeat_system_id(r) for r in range(3)]  # what the run writes is what analyze looks up
