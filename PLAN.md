@@ -31,7 +31,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M2.T7 | TO-255 | One home for the fetch and prepare rules | M2.T6 | signed off |
 | M2.T8 | TO-256 | Fetch robustness and end-to-end data tests | M2.T7 | signed off |
 | M3.T1 | TO-231 | `bench verify cross-modal` and `bench verify rerank-pointwise` | M1.T6, M2.T4 | signed off |
-| M3.T2 | TO-232 | Section 2 API checks (items 7 to 10) | M3.T1 | done |
+| M3.T2 | TO-232 | Section 2 API checks (items 7, 8 and 10) | M3.T1 | validated |
 | M4.T1 | TO-233 | Exact search with deterministic cut-off and B's adaptive k | M1.T1 | signed off |
 | M4.T2 | TO-234 | `bench index build` and checked index loading | M4.T1, M1.T6, M1.T3, M2.T3, M1.T11 | signed off |
 | M4.T3 | TO-235 | Open-weight image variants (`b-dinov2`, `b-siglip2`) | M4.T2 | signed off |
@@ -401,9 +401,9 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 
 **Acceptance criteria.** With stubbed clients: a failing check exits non-zero after writing its JSON; the rerank check refuses to start when the document caps exceed `max_tokens_per_doc`; neither command needs prices or `--confirm-cost`.
 
-### M3.T2: Section 2 API checks, items 7 to 10 (TO-232)
+### M3.T2: Section 2 API checks, items 7, 8 and 10 (TO-232)
 
-**Context.** Model IDs, dimensions, batch limits, billing units and request shapes must be confirmed against the live APIs (§2 items 7 to 10). This task spends money and needs the owner's keys and go-ahead.
+**Context.** Model IDs, dimensions, batch limits, billing units and request shapes must be confirmed against the live APIs (§2 items 7, 8 and 10; item 9, the VLM, is in M7.T2). This task spends money and needs the owner's keys and go-ahead.
 
 **Dependencies.** M3.T1.
 
@@ -412,7 +412,7 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - Set `output_dimension`, `batch_size_image`, `billing_unit`, `query_budget_tokens`, `pointwise_cache` and the confirmed prices.
 - Item 10 only if the model proxy is used.
 
-**Acceptance criteria.** Both verify commands pass (or the fallback of §2 item 8 is configured); every config value marked "set from section 2" is filled; findings recorded with dates.
+**Acceptance criteria.** Both verify commands pass (or the fallback of §2 item 8, `pointwise_cache: false`, is configured); every config value marked "set from section 2" is filled; findings recorded in `docs/data-notes.md` with dates and a working example request for image embedding.
 
 ---
 
@@ -623,13 +623,13 @@ These tasks spend money or need owner decisions; each starts only with the owner
 
 ### M7.T1: Build the `small-mvr` and `full` indexes (TO-245)
 
-**Context.** Indexing cost is reported separately; `small-mvr` first because it is cheap (§5.5, §9.5).
+**Context.** Indexing cost is reported separately; `small-mvr` first because it is cheap, and its image build is the check of what §2 item 7 left open: tokens per catalog image and whether a greyscale JPEG is accepted (§2 item 7, §3.6, §5.5, §9.5).
 
 **Dependencies.** M3.T2, M4.T2.
 
-**Tasks.** Probe and build the text and image indexes for `small-mvr`, then `full`; record indexing cost.
+**Tasks.** Probe and build the text and image indexes for `small-mvr`, then `full`, under the rate limit of §5.5 (`http.index_rate_limit_per_min`); record indexing cost, the measured tokens per catalog image and whether a greyscale (mode `L`) JPEG was accepted.
 
-**Acceptance criteria.** Four complete indexes pass the load check; paid and from-scratch costs recorded.
+**Acceptance criteria.** Four complete indexes pass the load check; paid and from-scratch costs recorded in each `index_meta.json` and summarised in `docs/data-notes.md`; the builds ran under the rate limit of §5.5 (`http.index_rate_limit_per_min` set, not null, for both kinds); `small-mvr` was built first, and `docs/data-notes.md` records the measured tokens per catalog image and whether a greyscale (mode `L`) JPEG was accepted.
 
 ### M7.T2: Pin the VLM, its settings and prices (TO-246)
 
