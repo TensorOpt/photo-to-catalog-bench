@@ -40,6 +40,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M5.T3 | TO-238 | `bench run`: resume, materialize, smoke and budget guard | M5.T2 | signed off |
 | M5.T4 | TO-239 | `bench run --variability` | M5.T3 | signed off |
 | M5.T5 | TO-240 | `bench replay` | M5.T3 | signed off |
+| M5.T6 | TO-258 | M4/M5 audit fixes: local errors, resume, revisions, refusals, DRY | M6.T5 | todo |
 | M6.T1 | TO-241 | Retrieval metrics | M1.T1 | signed off |
 | M6.T2 | TO-242 | Statistics: house `Comparator` with five extensions | M1.T2 | signed off |
 | M6.T3 | TO-243 | `bench analyze` | M5.T2, M6.T1, M6.T2 | signed off |
@@ -525,6 +526,25 @@ Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HT
 - Failures carried over; `r_billed` and `r_billed_live` rules; temporary directory renamed on success; calls copied plus `replay_fill`.
 
 **Acceptance criteria.** The `replay` tests of §9.4, and replay of an unchanged run reproduces its metrics and comparison files byte for byte (house reproducibility test).
+
+---
+
+### M5.T6: M4/M5 audit fixes: local errors, resume, revisions, refusals, DRY (TO-258)
+
+**Context.** The M4/M5 milestone audit ran a full stubbed chain without a blocking finding and found smaller issues: tracebacks instead of logged exits on some paths, a resume that refuses when its smoke run is gone, an open-weight resume that breaks once upstream `main` moves, and knowledge kept in several places (DESIGN.md "Changes in v2.8.61", §3, §4.8, §5.2, §5.6, §5.7, §5.8, §9.6).
+
+**Dependencies.** M6.T5 (lands first).
+
+**Tasks.**
+- `LocalImageEmbedder` wraps every exception raised while preprocessing or running the model into `LocalEmbeddingError`; `run` logs and exits 1; `index build` logs the failed batch and exits 1.
+- A resume loads open-weight variants at the revision recorded in `resolved_models`.
+- A resume with no matching eligible smoke run logs "no estimate" and continues.
+- `--materialize` of a replay and a second run in the same second are refused with exit 2 before any client.
+- `huggingface_hub` declared and pinned in the `open-weight` group.
+- DRY: exit codes, the run-ID timestamp format, `_clock`, `FIRST_SESSION`/`_LOG_EVERY`, finding a run's config, artifact file names, a named index-build cache mode, variant-ID literals in `runner.py`, `_plan_variant_build` reusing `_resolve`.
+- A test that every `derive_rng` label is in DESIGN §3's list; CLAUDE.md cache-mode line, run synopsis, run docstring exit codes and report exit codes corrected.
+
+**Acceptance criteria.** A `RuntimeError` in the fake model forward makes `run` exit 1 with a logged message and `index build` write an `error` line for the batch and exit 1; a resume after the fake hub's `main` moved loads the recorded SHA and finishes; a resume whose smoke run was deleted finishes and logs that no estimate is available; `--materialize` of a replay and a same-second second run exit 2 with a message and no traceback; a test fails on a `derive_rng` label not in DESIGN §3's list.
 
 ---
 
