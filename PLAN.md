@@ -47,7 +47,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M6.T4 | TO-244 | `bench report` | M6.T3 | signed off |
 | M6.T5 | TO-257 | M6 audit fixes: replay drift, report settings and contents, DRY | M6.T1 to M6.T4, M5.T5, M4.T3 | signed off |
 | M7.T1 | TO-245 | Build the `small-mvr` and `full` indexes (paid) | M3.T2, M4.T2 | todo |
-| M7.T2 | TO-246 | Pin the VLM, its settings and prices (owner) | M1.T7, M3.T2 | todo |
+| M7.T2 | TO-246 | Pin the VLM, its settings and prices (owner) | M1.T7, M3.T2 | in progress |
 | M7.T3 | TO-247 | Smoke run and end-to-end check (paid) | M7.T1, M7.T2, M5.T3, M6.T4 | todo |
 | M7.T4 | TO-248 | Measured primary run, analysis and report (paid) | M7.T3 | todo |
 | M7.T5 | TO-249 | Optional runs: spin set, `small` gallery, variants, variability (paid) | M7.T4, M4.T3, M5.T4 | todo |

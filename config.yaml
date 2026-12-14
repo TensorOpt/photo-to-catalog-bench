@@ -51,14 +51,15 @@ models:
     pointwise_tolerance: 1.0e-3        # floor; actual tolerance max(this, 3 x noise floor), section 2 item 8
     pointwise_cache: true             # false after a failed pointwise check: whole-request rerank keys
   vlm:
-    provider: PIN_BEFORE_RUN          # openai | anthropic | gemini (5.6 mappings)
-    model_id: PIN_BEFORE_RUN
-    base_url: PIN_BEFORE_RUN
+    provider: anthropic               # openai | anthropic | gemini (5.6 mappings); pinned by the owner on 2026-12-14
+    model_id: claude-sonnet-5-5
+    base_url: https://api.anthropic.com
     api_key: ${VLM_API_KEY}
-    temperature: 0                    # null = omit (for models that reject it)
+    temperature: null                 # null = omit: Claude Sonnet 5.5 rejects a non-default temperature (section 2 item 9)
     max_tokens: 150
-    max_tokens_field: max_tokens      # or max_completion_tokens (section 2 item 9)
-    extra_params: {}                  # provider-specific, merged recursively into the request body (section 2 item 9, 10.3)
+    max_tokens_field: max_tokens      # OpenAI-compatible providers only; Anthropic always sends max_tokens
+    extra_params: {thinking: {type: between_tools}}   # up-front thinking off, so the 150 tokens are the caption's
+                                      # (section 2 item 9, docs/data-notes.md); merged recursively into the request body (10.3)
     prompt_file: prompts/caption_v1.txt
 
 variants:

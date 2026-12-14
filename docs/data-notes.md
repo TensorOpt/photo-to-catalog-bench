@@ -365,3 +365,17 @@ Working image embedding request, as sent in the cross-modal check (`POST https:/
 With `output_dimension: 2048` now set, the connector adds `"output_dimension": 2048`; that explicit field is first sent by the index probe, so it is not yet confirmed by a run.
 
 Still open after items 7 and 8, to be measured by the image index probe (`index build` without `--confirm-cost`): the number of tokens billed per catalog image and whether image tokens are also counted in `input_tokens`; the explicit `output_dimension` field; whether 1-channel greyscale JPEGs are accepted (the probe sample may not contain one).
+
+## Section 2 item 9: the VLM pin, from documentation (2026-12-14)
+
+The owner pinned Claude Sonnet 5.5 (`claude-sonnet-5-5`, Anthropic Messages API) on 2026-12-14: the benchmark has no target platform, and Sonnet is the middle of Anthropic's range. Settings written to `config.yaml -> models.vlm`: `provider: anthropic`, `base_url: https://api.anthropic.com`, `temperature: null`, `max_tokens: 150`, `extra_params: {thinking: {type: between_tools}}`. Price in `prices.yaml`: $2.00 input and $10.00 output per 1M tokens (`platform.claude.com/docs/en/about-claude/pricing`, read 2026-12-14; no long-context tier; no separate image rate listed).
+
+From Anthropic's documentation, read 2026-12-14 (`/docs/en/build-with-claude/thinking`, `/docs/en/about-claude/models/overview`, `/docs/en/api/versioning`, `/docs/en/build-with-claude/vision`, `/docs/en/build-with-claude/handling-stop-reasons`, `/docs/en/api/messages`):
+
+- **Reasoning:** Sonnet 5.5 thinks by default and rejects `thinking: {type: "disabled"}` with a 400. `thinking: {type: "between_tools"}` turns up-front thinking off; it "accepts no other field" and is accepted at effort `high` or below; the default effort of Sonnet 5.5 is `high`, so no effort setting is needed. "Without tools, the response contains only text." Thinking tokens count toward `max_tokens` and are billed as output tokens, so with thinking off the 150 tokens are the caption's.
+- **Temperature:** under API version `2026-10-21` any `temperature` is a 400 on every model. The connector sends `anthropic-version: 2023-06-01`, for which no verbatim rule was found; omitting the field is valid under both, hence `null`. Captions are therefore not deterministic (the variability run measures it).
+- **Input:** base64 `image/jpeg` blocks are supported; an image costs `ceil(width / 28) x ceil(height / 28)` visual tokens (a 512 x 512 query: 361).
+- **Stops:** `stop_reason` `refusal` and `max_tokens`, as the connector maps them (`DESIGN.md` §5.6). The refusal fallback to another model is not enabled: a refusal stays `a_refused`.
+- **Token limit field:** `max_tokens` (the connector always sends it for Anthropic; `max_tokens_field` applies to OpenAI-compatible providers only).
+
+Not stated in the documentation, to be confirmed by the 20 smoke captions: that `anthropic-version: 2023-06-01` is still accepted for this model; that `usage.input_tokens` includes the image tokens; that the 20 captions are non-empty within 150 tokens.

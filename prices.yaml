@@ -16,12 +16,12 @@ models:
     input: 0.02
     source: Cohere pricing, read and given by the owner
     looked_up: 2026-12-14
-  PIN_BEFORE_RUN:                     # the pinned VLM's model ID
+  claude-sonnet-5-5:                  # the pinned VLM's model ID
     unit: per_1m_tokens
-    input: null
-    output: null
-    source: null
-    looked_up: null
+    input: 2.00
+    output: 10.00
+    source: https://platform.claude.com/docs/en/about-claude/pricing
+    looked_up: 2026-12-14
 gpu:                                  # open-weight variants only (5.4)
   type: null                          # for example nvidia-l4
   price_per_hour: null
