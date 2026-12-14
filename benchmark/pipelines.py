@@ -62,6 +62,7 @@ IMAGE_PIPELINE = "image"
 #: Variants that are their own pipeline (DESIGN.md §5.1); ``a+r-fast`` runs inside the caption pipeline.
 A_R_FAST = "a+r-fast"
 A_LARGE = "a-large"
+REPEAT_SYSTEM_PREFIX = "A-rep"
 STANDALONE_VARIANTS = tuple(variant for variant in VARIANT_IDS if variant != A_R_FAST)
 
 #: One billing block of the search-unit rule: one unit per started block of 100 documents (DESIGN.md §5.2).
@@ -154,6 +155,13 @@ def _shuffled(seed: int, purpose: str, query_id: str, items: Sequence[str]) -> l
     """``items`` in the order of ``derive_rng(seed, purpose, query_id).permutation`` (DESIGN.md §5.1)."""
     rng = derive_rng(seed, purpose, query_id)
     return [items[int(i)] for i in rng.permutation(len(items))]
+
+
+def repeat_system_id(repeat: int) -> str:
+    """The ID of caption repeat ``repeat`` in ``result_{ts}.csv`` and ``progress.jsonl``: ``A-rep0``, ``A-rep1`` ... (DESIGN.md §5.8)."""
+    if repeat < 0:
+        raise ValueError(f"repeat must be >= 0, got {repeat}")
+    return f"{REPEAT_SYSTEM_PREFIX}{repeat}"
 
 
 def variant_vector_key(kind: str, variant: str) -> str:
@@ -431,6 +439,25 @@ class CaptionPipeline:
         variant = "a-large"
         return cls(
             pipeline_id=variant, system=variant, field_prefix=variant_prefix(variant), vector_key=variant_vector_key("caption", variant),
+            captioner=captioner, embedder=embedder, searcher=searcher, seed=seed, top_k=top_k, clock=clock,
+        )  # fmt: skip
+
+    @classmethod
+    def repeat(
+        cls,
+        repeat: int,
+        *,
+        captioner: CaptionClient,
+        embedder: TextEmbedClient,
+        searcher: Searcher,
+        seed: int,
+        top_k: int,
+        clock: Clock = time.perf_counter_ns,
+    ) -> CaptionPipeline:
+        """Repeat ``repeat`` of the caption variability run: A's caption, caption embedding and text search, no rerank,
+        ranked as ``A-rep<repeat>`` (DESIGN.md §5.8). ``captioner`` is keyed with this ``repeat_index`` (DESIGN.md §5.9)."""
+        return cls(
+            pipeline_id=CAPTION_PIPELINE, system=repeat_system_id(repeat), field_prefix="a_", vector_key="caption",
             captioner=captioner, embedder=embedder, searcher=searcher, seed=seed, top_k=top_k, clock=clock,
         )  # fmt: skip
 

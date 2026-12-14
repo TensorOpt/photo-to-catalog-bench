@@ -14,9 +14,11 @@ from benchmark.budget import (
     FillDemand,
     estimate_cost,
     estimate_replay_fill,
+    estimate_variability_cost,
     find_smoke_run,
     require_replay_prices,
     require_run_prices,
+    require_variability_prices,
 )
 from benchmark.config import ConfigError, Prices, load_prices
 from tests.unit.runner_world import (
@@ -197,7 +199,7 @@ def test_the_estimate_prices_the_average_usage_over_queries_plus_warmup(tmp_path
     estimate = estimate_cost(world.config, prices(world), (), run_dir, n_queries=6, n_warmup=3)
     assert math.isclose(estimate.per_query_total, PER_QUERY, abs_tol=ZERO_ABS_TOL)
     assert math.isclose(estimate.total, PER_QUERY * 9, abs_tol=ZERO_ABS_TOL)
-    assert (estimate.smoke_run_id, estimate.currency, estimate.n_queries, estimate.n_warmup) == (run_dir.name, "USD", 6, 3)
+    assert (estimate.source_run_id, estimate.currency, estimate.n_queries, estimate.n_warmup) == (run_dir.name, "USD", 6, 3)
     assert math.isclose(estimate.per_query["vlm input"], 1200 * 3 / 1e6, abs_tol=ZERO_ABS_TOL)
     assert "0.0758" in estimate.describe() and run_dir.name in estimate.describe()
 
@@ -321,3 +323,50 @@ def test_a_token_fill_in_without_a_source_usage_cannot_be_priced_and_a_unit_mism
     searched = build_run_world(tmp_path / "other", billing_unit="search_units")
     with pytest.raises(ConfigError, match="billing unit"):
         estimate_replay_fill(searched.config, prices(searched), [FillDemand("A+R", "rerank-v5.0-pro", (3,), None)])
+
+
+# --- the caption variability run (DESIGN.md §9.6) -------------------------------------------------
+
+#: One (query, repeat) pair at RUN_PRICES: 1200 x 3 + 40 x 15 + 11 x 2, per million (no rerank, no image embedding).
+PAIR_COST = 0.004222
+
+
+def test_a_variability_run_needs_only_the_vlm_and_the_text_embedding_price(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    only_text = "\n".join(line for line in RUN_PRICES.splitlines() if "rerank" not in line and "large" not in line)
+    require_variability_prices(world.config, prices(world, only_text.replace("image_input: 4.0, ", "") + "\n"))
+    with pytest.raises(ConfigError, match="vlm-stub"):
+        require_variability_prices(world.config, prices(world, RUN_PRICES.replace("  vlm-stub:", "  other:")))
+    with pytest.raises(ConfigError, match="embed-v5.0-pro"):
+        require_variability_prices(world.config, prices(world, RUN_PRICES.replace("input: 2.0, ", "input: null, ")))
+
+
+def test_the_variability_estimate_prices_every_pair_at_the_source_runs_average_usage(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    run_dir = world.run().run_dir
+    estimate = estimate_variability_cost(world.config, prices(world), run_dir, n_calls=18)
+    assert math.isclose(estimate.per_query_total, PAIR_COST, abs_tol=ZERO_ABS_TOL)
+    assert math.isclose(estimate.total, PAIR_COST * 18, abs_tol=ZERO_ABS_TOL)
+    assert set(estimate.per_query) == {"vlm input", "vlm output", "caption embedding"}  # no rerank, no query image
+    assert (estimate.source_run_id, estimate.n_queries, estimate.n_warmup) == (run_dir.name, 18, 0)
+    text = estimate.describe()
+    assert f"from run {run_dir.name}" in text and "(18 caption calls + 0 warm-up)" in text and "0.0760 USD" in text
+
+
+def test_a_refused_caption_is_left_out_of_the_variability_averages(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    world.stubs.act_on(world.measured[0], "refuse")
+    run_dir = world.run().run_dir
+    estimate = estimate_variability_cost(world.config, prices(world), run_dir, n_calls=1)
+    assert math.isclose(estimate.per_query["vlm output"], 40 * 15 / 1e6, abs_tol=ZERO_ABS_TOL)
+
+
+def test_a_variability_estimate_needs_a_per_query_file_with_usage(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path)
+    empty = tmp_path / "empty-run"
+    empty.mkdir()
+    with pytest.raises(ConfigError, match="per_query"):
+        estimate_variability_cost(world.config, prices(world), empty, n_calls=1)
+    refused = {"a_vlm_input_tokens": "1000", "a_vlm_output_tokens": "0", "a_embed_tokens": "", "r_billed": "", "q_embed_tokens": "1", "a_refused": "true"}
+    with pytest.raises(ConfigError, match="no query has a value"):
+        estimate_variability_cost(world.config, prices(world), fake_smoke_run(tmp_path, [refused]), n_calls=1)

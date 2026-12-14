@@ -1,4 +1,4 @@
-"""``bench run``: the measured live pass, a smoke run, a resume or a materialisation (DESIGN.md §5.3, §5.7, §9.3, §9.6).
+"""``bench run``: the measured live pass, a smoke run, a caption variability run, a resume or a materialisation (DESIGN.md §5.3, §5.7, §5.8, §9.3, §9.6).
 
 PAID: every mode but ``--materialize`` calls the VLM, the embedding model and the reranker. The owner runs it; agents
 never do (CLAUDE.md, Guardrails).
@@ -12,8 +12,15 @@ Modes:
   unless ``--confirm-cost`` is given.
 - ``--smoke [--gallery full|small|small-mvr] [--variant ID]...``: the 20 MVR smoke queries, cache ``read_write``, no
   warm-up, no ``--confirm-cost``; it still needs prices. It is the source of estimates.
-- ``--resume <run_id>``: continues an interrupted run from its ``progress.jsonl``; inherits the approval of the run
-  (no ``--confirm-cost``), still checks prices and logs the estimate of what is left before its first call.
+- ``--variability <run_id>``: PAID, needs ``--confirm-cost``. Captions a seeded subset of ``run.variability.n_queries``
+  measured queries of that run ``run.variability.repeats`` times with its VLM settings and searches each caption as in A
+  (cache ``write_only``, no warm-up) into a run directory of its own. It takes query set, gallery and variants from the
+  source run, so ``--query-set``, ``--gallery``, ``--variant`` and ``--estimate-from`` are refused with it. The budget guard
+  prices the pairs at the source run's average VLM and caption-embedding usage per query and stops unless
+  ``--confirm-cost`` is given. Needs ``COHERE_API_KEY`` and ``VLM_API_KEY``. ``bench analyze --variability-run`` reads it.
+- ``--resume <run_id>``: continues an interrupted run (a variability run from its next (query, repeat) pair) from its
+  ``progress.jsonl``; inherits the approval of the run (no ``--confirm-cost``), still checks prices and logs the estimate
+  of what is left before its first call.
 - ``--materialize <run_id>``: rebuilds the CSVs of a killed run from its ``progress.jsonl``; makes no call.
 
 Exit codes: 0 success (or the estimate, when ``--confirm-cost`` is missing), 1 when a main system is above
@@ -29,7 +36,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from benchmark.budget import estimate_cost, find_smoke_run, require_run_prices
+from benchmark.budget import (
+    estimate_cost,
+    estimate_variability_cost,
+    find_smoke_run,
+    require_run_prices,
+    require_variability_prices,
+)
 from benchmark.common.logging_setup import get_logger, setup_logging
 from benchmark.config import (
     QUERY_SETS,
@@ -41,7 +54,7 @@ from benchmark.config import (
 )
 from benchmark.datasets.prepared import GALLERIES, GALLERY_FULL
 from benchmark.index import IndexIntegrityError
-from benchmark.io_csv import RUN_MODE_MEASURED
+from benchmark.io_csv import RUN_MODE_MEASURED, RUN_MODE_VARIABILITY
 from benchmark.pipelines import A_LARGE
 from benchmark.runner import (
     SMOKE_QUERY_SET,
@@ -54,6 +67,14 @@ from benchmark.runner import (
     make_client_factory,
     plan_resume,
     plan_run,
+    stored_run_config,
+)
+from benchmark.variability_run import (
+    VariabilityPlan,
+    execute_variability,
+    finish_variability,
+    plan_variability,
+    plan_variability_resume,
 )
 from scripts._cli import DEFAULT_CONFIG, DEFAULT_PRICES, make_http_client, utc_now
 
@@ -69,7 +90,8 @@ _TIMESTAMP = "%Y%m%dT%H%M%SZ"
 class Request:
     """A checked command line: what to do and, for a new run, its resolved query set, gallery and variants.
 
-    ``kind`` is ``run``, ``smoke``, ``resume`` or ``materialize``; ``run_id`` is the source run of the last two.
+    ``kind`` is ``run``, ``smoke``, ``variability``, ``resume`` or ``materialize``; ``run_id`` is the source run of the
+    last three (the run a variability run repeats).
     """
 
     kind: str
@@ -89,6 +111,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--variant", action="append", choices=VARIANT_IDS, default=[], help="add a variant (repeatable)")
     parser.add_argument("--smoke", action="store_true", help="run the 20 MVR smoke queries (cache read_write, no warm-up)")
+    parser.add_argument(
+        "--variability", metavar="RUN_ID", help="PAID: caption a seeded subset of this run's queries again and again (needs --confirm-cost)"
+    )
     parser.add_argument("--resume", metavar="RUN_ID", help="continue an interrupted run")
     parser.add_argument("--materialize", metavar="RUN_ID", help="rebuild the CSVs of a run from its progress.jsonl")
     parser.add_argument("--estimate-from", metavar="SMOKE_RUN_ID", help="the smoke run to estimate the cost from")
@@ -100,19 +125,26 @@ def _parser() -> argparse.ArgumentParser:
 
 def resolve_request(args: argparse.Namespace, config: Config) -> Request:
     """The invalid combinations of DESIGN.md §9.3 fail here, as a ``ConfigError``, before any work is done."""
-    modes = [name for name, given in (("--smoke", args.smoke), ("--resume", args.resume), ("--materialize", args.materialize)) if given]
+    modes = [
+        name
+        for name, given in (("--smoke", args.smoke), ("--variability", args.variability), ("--resume", args.resume), ("--materialize", args.materialize))
+        if given
+    ]
     if len(modes) > 1:
         raise ConfigError(f"{' and '.join(modes)} cannot be combined: each is its own mode")
     if (args.smoke or args.materialize) and (args.confirm_cost or args.estimate_from):
         flags = [f for f, v in (("--confirm-cost", args.confirm_cost), ("--estimate-from", args.estimate_from)) if v]
         raise ConfigError(f"{', '.join(flags)} cannot be combined with {modes[0]}: it needs no estimate approval")
-    if args.resume or args.materialize:
+    if args.variability and args.estimate_from:
+        raise ConfigError("--estimate-from cannot be combined with --variability: its estimate comes from the run it repeats")
+    if args.variability or args.resume or args.materialize:
         given = [flag for flag, value in (("--query-set", args.query_set), ("--gallery", args.gallery), ("--variant", args.variant)) if value]
         if given:
             raise ConfigError(
                 f"{', '.join(given)} cannot be combined with {modes[0]}: query set, gallery and variants come from the source run"
             )
-        return Request("resume" if args.resume else "materialize", run_id=args.resume or args.materialize)
+        kind = "variability" if args.variability else "resume" if args.resume else "materialize"
+        return Request(kind, run_id=args.variability or args.resume or args.materialize)
     if args.smoke:
         if args.query_set not in (None, SMOKE_QUERY_SET):
             raise ConfigError(f"--smoke always runs the {SMOKE_QUERY_SET} smoke queries, not --query-set {args.query_set}")
@@ -129,9 +161,14 @@ def resolve_request(args: argparse.Namespace, config: Config) -> Request:
     return Request("smoke" if args.smoke else "run", query_set, gallery, variants)
 
 
-def _require_api_keys(config: Config, variants: tuple[str, ...]) -> None:
-    """``ConfigError`` for a missing API key, before the cache file or any run directory is created."""
-    secrets = [config.models.embed.api_key, config.models.rerank.api_key, config.models.vlm.api_key]
+def _require_api_keys(config: Config, variants: tuple[str, ...], *, rerank: bool = True) -> None:
+    """``ConfigError`` for a missing API key, before the cache file or any run directory is created.
+
+    A caption variability run reranks nothing (``rerank`` false), so it needs no rerank key.
+    """
+    secrets = [config.models.embed.api_key, config.models.vlm.api_key]
+    if rerank:
+        secrets.append(config.models.rerank.api_key)
     large = config.variants.a_large.vlm
     if A_LARGE in variants and large is not None:
         secrets.append(large.api_key)
@@ -145,11 +182,37 @@ def _clock(first: datetime) -> Callable[[], datetime]:
     return lambda: pending.pop() if pending else utc_now()
 
 
-def _prepare(config: Config, request: Request, args: argparse.Namespace) -> RunPlan | None:
+def _prepare_variability(config: Config, request: Request, args: argparse.Namespace) -> VariabilityPlan | None:
+    """The checked plan of a variability run (or its resume), the prices and the estimate (DESIGN.md §9.6).
+
+    The estimate is the pairs to run x the source run's average VLM and caption-embedding usage; a new run stops
+    after it unless ``--confirm-cost`` is given. ``None`` when the command must stop without running.
+    """
+    assert request.run_id is not None
+    plan = plan_variability_resume(config, request.run_id) if request.kind == "resume" else plan_variability(config, request.run_id)
+    prices = load_prices(args.prices)
+    require_variability_prices(config, prices)
+    if not plan.pairs:
+        return plan  # a finished run has nothing left to price
+    estimate = estimate_variability_cost(config, prices, plan.source_dir, n_calls=len(plan.pairs))
+    logger.info("%s", estimate.describe())
+    if plan.resume is None and not args.confirm_cost:
+        logger.info("nothing was run: pass --confirm-cost to run for this estimate")
+        return None
+    return plan
+
+
+def _prepare(config: Config, request: Request, args: argparse.Namespace) -> RunPlan | VariabilityPlan | None:
     """Everything before the first paid call: the checked plan, the prices and the estimate (DESIGN.md §9.6).
 
-    ``None`` when the command must stop without running (a measured run without ``--confirm-cost``).
+    ``None`` when the command must stop without running (a measured or variability run without ``--confirm-cost``).
     """
+    if request.kind == "variability" or (
+        request.kind == "resume"
+        and request.run_id is not None
+        and stored_run_config(config, request.run_id)["run_mode"] == RUN_MODE_VARIABILITY
+    ):
+        return _prepare_variability(config, request, args)
     if request.kind == "resume":
         assert request.run_id is not None
         plan = plan_resume(config, request.run_id)
@@ -190,13 +253,16 @@ def main(argv: list[str] | None = None) -> int:
         if request.kind == "materialize":
             assert request.run_id is not None
             run_dir = config.paths.runs_dir / request.run_id
-            if not run_dir.is_dir():
-                raise ConfigError(f"there is no run {request.run_id!r} in {config.paths.runs_dir}")
+            if stored_run_config(config, request.run_id)["run_mode"] == RUN_MODE_VARIABILITY:
+                return finish_variability(run_dir).exit_code
             return finish(config, run_dir).exit_code
         plan = _prepare(config, request, args)
         if plan is None:
             return 0
-        _require_api_keys(config, plan.variants)
+        if isinstance(plan, VariabilityPlan):
+            _require_api_keys(config, (), rerank=False)
+        else:
+            _require_api_keys(config, plan.variants)
     except FileNotFoundError as exc:
         logger.error("file not found: %s", exc.filename)
         return EXIT_REFUSED
@@ -205,7 +271,10 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_REFUSED
     http = make_http_client(config)
     try:
-        result = execute(plan, make_clients=make_client_factory(config, http), now=_clock(started))
+        if isinstance(plan, VariabilityPlan):
+            result = execute_variability(plan, make_clients=make_client_factory(config, http), now=_clock(started))
+        else:
+            result = execute(plan, make_clients=make_client_factory(config, http), now=_clock(started))
     except ProxyCacheHitError as exc:
         logger.error("%s", exc)
         return EXIT_FAILED

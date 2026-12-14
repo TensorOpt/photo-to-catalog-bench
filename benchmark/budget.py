@@ -154,20 +154,22 @@ class CostEstimate:
     """The estimated cost of a run: ``per_query`` prices each component's average usage, ``total`` covers
     ``n_queries`` queries to run plus ``n_warmup`` warm-up queries, each through every active pipeline."""
 
-    smoke_run_id: str
+    source_run_id: str
     currency: str
     n_queries: int
     n_warmup: int
     per_query: Mapping[str, float]
     per_query_total: float
     total: float
+    source_kind: str = "smoke run"
+    unit: str = "queries"
 
     def describe(self) -> str:
         """A multi-line text for the log: the components, the sum per query and the total."""
-        lines = [f"estimated cost, from smoke run {self.smoke_run_id}:"]
+        lines = [f"estimated cost, from {self.source_kind} {self.source_run_id}:"]
         lines += [f"  {name}: {value:.6f} {self.currency} per query" for name, value in self.per_query.items()]
         lines.append(
-            f"  all calls: {self.per_query_total:.6f} {self.currency} per query x ({self.n_queries} queries + "
+            f"  all calls: {self.per_query_total:.6f} {self.currency} per query x ({self.n_queries} {self.unit} + "
             f"{self.n_warmup} warm-up) = {self.total:.4f} {self.currency}"
         )
         return "\n".join(lines)
@@ -239,7 +241,7 @@ def estimate_cost(
     per_query = {name: averages[column] * unit_price for name, (column, unit_price) in components.items()}
     per_query_total = sum(per_query.values())
     return CostEstimate(
-        smoke_run_id=smoke_run.name,
+        source_run_id=smoke_run.name,
         currency=prices.currency,
         n_queries=n_queries,
         n_warmup=n_warmup,
@@ -325,4 +327,43 @@ def estimate_replay_fill(config: Config, prices: Prices, demands: Sequence[FillD
         n_documents=sum(sum(demand.request_sizes) for demand in demands),
         per_system=per_system,
         total=sum(per_system.values()),
+    )
+
+
+# --- the caption variability run (DESIGN.md §5.8, §9.6) -------------------------------------------
+
+
+def require_variability_prices(config: Config, prices: Prices) -> None:
+    """``ConfigError`` listing every price a caption variability run needs and ``prices.yaml`` lacks (DESIGN.md §9.6).
+
+    Only the pinned VLM and the text price of the embedding model: the run has no image pipeline and no rerank.
+    """
+    require_prices(prices, model_ids=[config.models.embed.model_id], generative_model_ids=[config.models.vlm.model_id])
+
+
+def estimate_variability_cost(config: Config, prices: Prices, source_run: Path, *, n_calls: int) -> CostEstimate:
+    """The cost of ``n_calls`` (query, repeat) pairs at the average usage per query of ``source_run`` (DESIGN.md §9.6).
+
+    Per pair: the VLM (input and output tokens) and the caption embedding, as measured in the source run's
+    ``per_query_{ts}.csv`` (a refused caption leaves its query out of the averages). No warm-up.
+    """
+    embed_id, vlm_id = config.models.embed.model_id, config.models.vlm.model_id
+    components = {  # name -> (per_query_{ts}.csv column, price of one unit)
+        "vlm input": ("a_vlm_input_tokens", token_price(prices, vlm_id, "input")),
+        "vlm output": ("a_vlm_output_tokens", token_price(prices, vlm_id, "output")),
+        "caption embedding": ("a_embed_tokens", token_price(prices, embed_id, "input")),
+    }
+    averages = _averages(source_run, [column for column, _ in components.values()], {column: "a_refused" for column, _ in components.values()})
+    per_query = {name: averages[column] * unit_price for name, (column, unit_price) in components.items()}
+    per_query_total = sum(per_query.values())
+    return CostEstimate(
+        source_run_id=source_run.name,
+        currency=prices.currency,
+        n_queries=n_calls,
+        n_warmup=0,
+        per_query=per_query,
+        per_query_total=per_query_total,
+        total=per_query_total * n_calls,
+        source_kind="run",
+        unit="caption calls",
     )

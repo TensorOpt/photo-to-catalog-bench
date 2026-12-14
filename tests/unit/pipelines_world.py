@@ -347,6 +347,8 @@ def make_caption_world(
         built = CaptionPipeline.main(
             **common, rerank_stages=stages, doc_texts=doc_texts(shared=shared), billing_unit=unit
         )
+    elif pipeline == "repeat":
+        built = CaptionPipeline.repeat(2, **common)
     else:
         built = CaptionPipeline.a_large(**common)
     return CaptionWorld(

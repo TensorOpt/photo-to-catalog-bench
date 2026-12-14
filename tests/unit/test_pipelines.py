@@ -26,6 +26,7 @@ from benchmark.pipelines import (
     PipelineOutcome,
     QueryPipelines,
     pipeline_order,
+    repeat_system_id,
     rerank_billed,
 )
 from tests.unit.pipelines_world import (
@@ -120,6 +121,25 @@ def test_the_a_large_pipeline_is_its_own_caption_pipeline_without_rerank(cache: 
     assert not any(key.startswith(("r_", "v_a_r_fast_")) for key in out.fields)
     assert [call.system for call in out.calls] == ["a-large", "a-large"]
     assert out.fields["v_a_large_caption"] == CAPTION_TEXT
+
+
+def test_a_repeat_pipeline_is_a_caption_pipeline_ranked_as_its_repeat_without_rerank(cache: DiskCache) -> None:
+    world = make_caption_world(cache, pipeline="repeat")
+    out = run_caption(world)
+    assert out.pipeline == "caption" and list(out.rankings) == ["A-rep2"] and len(out.rankings["A-rep2"]) == TOP_K
+    assert list(out.vectors) == ["caption"] and out.vectors["caption"] is not None
+    assert world.events == ["vlm", "embed_text", "search_A"]
+    assert [(call.pipeline, call.system, call.call) for call in out.calls] == [
+        ("caption", "A-rep2", "vlm"),
+        ("caption", "A-rep2", "embed_text"),
+    ]
+    assert out.fields["a_caption"] == CAPTION_TEXT and not any(key.startswith(("r_", "v_a_")) for key in out.fields)
+
+
+def test_repeat_system_ids_count_from_zero_and_reject_a_negative_repeat() -> None:
+    assert [repeat_system_id(i) for i in range(3)] == ["A-rep0", "A-rep1", "A-rep2"]
+    with pytest.raises(ValueError, match="repeat"):
+        repeat_system_id(-1)
 
 
 def test_the_caption_pipeline_returns_one_ranking_per_system_and_the_caption_vector(cache: DiskCache) -> None:

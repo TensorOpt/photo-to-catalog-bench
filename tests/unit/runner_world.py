@@ -284,6 +284,9 @@ class Stubs:
             captioner_large=CachingCaptioner(
                 self.large, cache, mode=mode, scope=vlm_scope(LARGE_MODEL), read_call=self.large.read_call
             ),
+            repeat_captioner=lambda repeat: CachingCaptioner(
+                self.captioner, cache, mode=mode, scope=vlm_scope("vlm-stub"), repeat_index=repeat, read_call=self.captioner.read_call
+            ),
         )
 
 

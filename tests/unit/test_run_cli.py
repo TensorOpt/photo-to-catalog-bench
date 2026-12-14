@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from benchmark.common.cache import CacheMode
+from benchmark.variability_run import plan_variability
 from scripts import run
 from tests.unit.index_world import ROOT
 from tests.unit.runner_world import (
@@ -103,6 +104,13 @@ INVALID = [
     ["--smoke", "--estimate-from", "X"],
     ["--materialize", "X", "--confirm-cost"],
     ["--materialize", "X", "--estimate-from", "Y"],
+    ["--variability", "X", "--query-set", "mvr"],
+    ["--variability", "X", "--gallery", "full"],
+    ["--variability", "X", "--variant", "a-large"],
+    ["--variability", "X", "--smoke"],
+    ["--variability", "X", "--resume", "Y"],
+    ["--variability", "X", "--materialize", "Y"],
+    ["--variability", "X", "--estimate-from", "Y"],
     ["--variant", "b-dinov2"],  # open-weight variants are not built yet
     ["--variant", "b-siglip2"],
     ["--smoke", "--variant", "b-dinov2"],
@@ -291,3 +299,93 @@ def test_the_cli_never_builds_a_client_before_the_guard_has_passed(cli: Cli, mon
     cli.main("--confirm-cost")  # no smoke run: refused
     cli.main()  # still none
     assert built == [] and not cli.http.closed
+
+
+# --- the caption variability run (DESIGN.md §5.8, §9.3, §9.6) ---------------------------------------
+
+VARIABILITY_TOTAL = 0.004222 * 18  # 6 queries x 3 repeats at the stub usage of one caption and one caption embedding
+
+
+def measured_run(cli: Cli) -> Path:
+    """A finished measured run (after the smoke run its estimate needs) to make a variability run from."""
+    assert cli.main("--smoke") == 0 and cli.main("--confirm-cost") == 0
+    return cli.runs[-1]
+
+
+def test_a_variability_run_prints_the_estimate_and_stops_without_confirm_cost(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    source = measured_run(cli)
+    calls = cli.calls
+    with caplog.at_level(logging.INFO):
+        assert cli.main("--variability", source.name) == 0
+    assert f"{VARIABILITY_TOTAL:.4f} USD" in caplog.text and "18 caption calls + 0 warm-up" in caplog.text
+    assert source.name in caplog.text and "--confirm-cost" in caplog.text
+    assert cli.calls == calls and cli.runs == [*cli.runs[:2]] and len(cli.runs) == 2  # nothing ran, no run directory
+
+
+def test_a_variability_run_with_confirm_cost_runs_write_only_and_writes_the_reduced_artifact_set(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    source = measured_run(cli)
+    calls = cli.calls
+    with caplog.at_level(logging.INFO):
+        assert cli.main("--variability", source.name, "--confirm-cost") == 0
+    var = cli.runs[-1]
+    assert cli.calls == calls + 18 and cli.world.stubs.modes[-1] is CacheMode.WRITE_ONLY and cli.http.closed
+    config = run_config_of(var)
+    assert config["run_mode"] == "variability" and config["variability_of"] == source.name and config["materialized"] is True
+    assert {p.name.rsplit("_", 1)[0] for p in var.iterdir()} == {"run_config", "progress.jsonl", "variability", "result", "calls"}
+    assert len(read_csv_rows(next(var.glob("variability_*.csv")))) == 18
+
+
+def test_the_variability_guard_checks_the_source_the_prices_and_the_keys_before_any_call(
+    cli: Cli, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    source = measured_run(cli)
+    calls, runs = cli.calls, len(cli.runs)
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--variability", "20000101T000000Z", "--confirm-cost") == 2  # no such run
+        assert cli.main("--variability", cli.runs[0].name, "--confirm-cost") == 2  # the smoke run is not a measured one
+    write_prices(cli.world.root)  # the embedding model only
+    assert cli.main("--variability", source.name, "--confirm-cost") == 2 and "vlm-stub" in caplog.text
+    write_run_prices(cli.world.root)
+    monkeypatch.delenv("VLM_API_KEY")
+    assert cli.main("--variability", source.name, "--confirm-cost") == 2
+    monkeypatch.setenv("VLM_API_KEY", "test-key-not-real")
+    monkeypatch.delenv("COHERE_API_KEY")
+    assert cli.main("--variability", source.name, "--confirm-cost") == 2
+    assert cli.calls == calls and len(cli.runs) == runs
+
+
+def test_a_variability_run_needs_no_rerank_key(cli: Cli) -> None:
+    source = measured_run(cli)
+    path = cli.world.root / "config.yaml"
+    text, key = path.read_text(), "api_key: ${COHERE_API_KEY}"
+    second = text.index(key, text.index(key) + 1)  # the rerank model's key now names a variable that is not set
+    path.write_text(text[:second] + "api_key: ${RERANK_KEY_NOT_SET}" + text[second + len(key) :])
+    assert cli.main("--variability", source.name, "--confirm-cost") == 0
+    assert cli.main("--smoke") == 2  # a run that reranks does need it
+def test_an_interrupted_variability_run_is_resumed_without_confirm_cost_and_materialised_on_request(
+    cli: Cli, caplog: pytest.LogCaptureFixture
+) -> None:
+    source = measured_run(cli)
+    order = [image.query_id for image, repeat in plan_variability(cli.world.config, source.name).pairs if repeat == 0]
+    cli.world.stubs.act_on(order[4], "kill")
+    with pytest.raises(Killed):
+        cli.main("--variability", source.name, "--confirm-cost")
+    cli.world.stubs.plan.clear()
+    var = cli.runs[-1]
+    assert run_config_of(var)["materialized"] is False
+    assert cli.main("--materialize", var.name) == 0  # the pairs written so far
+    assert len(read_csv_rows(next(var.glob("variability_*.csv")))) == 12
+    calls = cli.calls
+    with caplog.at_level(logging.INFO):
+        assert cli.main("--resume", var.name) == 0  # no --confirm-cost: the run's approval is inherited
+    assert "6 caption calls" in caplog.text and cli.calls == calls + 6  # 2 queries x 3 repeats were left
+    assert run_config_of(var)["materialized"] is True and len(read_csv_rows(next(var.glob("variability_*.csv")))) == 18
+
+
+def test_a_proxy_cache_hit_exits_non_zero_for_a_variability_run(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:
+    source = measured_run(cli)
+    order = [image.query_id for image, repeat in plan_variability(cli.world.config, source.name).pairs if repeat == 0]
+    cli.world.stubs.act_on(order[1], "hit")
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--variability", source.name, "--confirm-cost") == 1
+    assert "proxy cache" in caplog.text and cli.http.closed and run_config_of(cli.runs[-1])["materialized"] is False

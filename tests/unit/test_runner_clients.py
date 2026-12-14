@@ -103,6 +103,24 @@ def test_the_factory_builds_the_captioner_the_two_rerankers_and_a_large(config: 
     assert models == ["vlm-stub", "vlm-large-stub", "rerank-v5.0-pro", "rerank-v5.0-fast"]
 
 
+def test_the_repeat_captioners_key_every_repeat_apart_and_keep_them_all(config: Config, cache: DiskCache) -> None:
+    http = FakeHttp(respond)
+    clients = make_client_factory(config, http)(cache, CacheMode.WRITE_ONLY)
+    assert clients.repeat_captioner is not None
+    keys = []
+    for repeat in range(3):
+        captioner = clients.repeat_captioner(repeat)
+        captioner.caption(b"photo")
+        report = captioner.last_report()
+        assert report.namespace == "vlm/vlm-stub" and report.n_items_cached == 0
+        keys.extend(report.keys)
+    clients.captioner.caption(b"photo")  # the main captioner has no repeat_index: a fourth key
+    keys.extend(clients.captioner.last_report().keys)
+    assert len(set(keys)) == 4
+    assert sorted(key for _, key in cache.all_keys()) == sorted(keys)  # nothing overwritten
+    assert len(http.sent) == 4  # write_only: every repeat is a live call
+
+
 def test_a_large_is_absent_while_it_is_not_configured(tmp_path: Path, cache: DiskCache) -> None:
     clients = make_client_factory(pinned_config(tmp_path, large=False), FakeHttp(respond))(cache, CacheMode.WRITE_ONLY)
     assert clients.captioner_large is None

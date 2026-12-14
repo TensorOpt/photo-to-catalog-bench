@@ -176,6 +176,9 @@ class ModelClients:
     rerank_pro: RerankReportingClient
     rerank_fast: RerankReportingClient | None = None
     captioner_large: CaptionClient | None = None
+    #: ``repeat_captioner(i)`` is the main captioner keyed with ``repeat_index = i``, for the caption variability run only
+    #: (DESIGN.md §5.8, §5.9); ``None`` where a factory makes none.
+    repeat_captioner: Callable[[int], CaptionClient] | None = None
 
 
 #: Builds the clients over ``cache`` in ``mode``. The runner calls it with :data:`MEASURED_CACHE_MODE`.
@@ -210,11 +213,12 @@ def make_client_factory(config: Config, http: HttpClient) -> ClientFactory:
                 read_call=connector.read_call,
             )
 
-        def captioner(vlm: VlmConfig) -> CachingCaptioner:
+        def captioner(vlm: VlmConfig, repeat_index: int | None = None) -> CachingCaptioner:
             connector = make_captioner(vlm, http, timeout_s=config.http.timeout_s.vlm, via_proxy=via_proxy)
             return CachingCaptioner(
-                connector, cache, mode=mode, scope=connector.cache_scope(config.proxy), read_call=connector.read_call
-            )
+                connector, cache, mode=mode, scope=connector.cache_scope(config.proxy),
+                repeat_index=repeat_index, read_call=connector.read_call,
+            )  # fmt: skip
 
         large = config.variants.a_large.vlm
         return ModelClients(
@@ -228,6 +232,7 @@ def make_client_factory(config: Config, http: HttpClient) -> ClientFactory:
             rerank_pro=reranker(config.models.rerank.model_id),
             rerank_fast=reranker(config.variants.a_r_fast.rerank_model_id),
             captioner_large=None if large is None else captioner(large),
+            repeat_captioner=lambda repeat: captioner(config.models.vlm, repeat),
         )  # fmt: skip
 
     return build
@@ -375,7 +380,7 @@ def call_model_id(config: Config, stage_call: StageCall) -> str:
             raise ValueError(f"no model ID for call type {stage_call.call!r}")
 
 
-def _proxy_hit(stage_call: StageCall) -> str | None:
+def proxy_hit(stage_call: StageCall) -> str | None:
     """The ``X-Cache`` value of a request of ``stage_call`` that the proxy answered from its cache, else ``None``."""
     report = stage_call.report
     records = [meta.record for meta in report.calls]
@@ -385,6 +390,20 @@ def _proxy_hit(stage_call: StageCall) -> str | None:
         if is_proxy_cache_hit(record.cache_status):
             return record.cache_status
     return None
+
+
+def check_proxy_hits(query_id: str, stage_calls: Sequence[StageCall]) -> None:
+    """:class:`ProxyCacheHitError` when the proxy answered a request of ``stage_calls`` from its cache (DESIGN.md §5.3).
+
+    The query is not logged, so a resume runs it again after the proxy is fixed.
+    """
+    for stage_call in stage_calls:
+        if (status := proxy_hit(stage_call)) is not None:
+            raise ProxyCacheHitError(
+                f"query {query_id}: the {stage_call.call} request ({stage_call.report.namespace}) was answered from "
+                f"the proxy cache (X-Cache: {status}); the proxy is not honouring Cache-Control: no-cache, so the "
+                "measurements are not live. The query is not logged; fix the proxy and run again"
+            )
 
 
 # --- progress.jsonl ------------------------------------------------------------------------------
@@ -408,7 +427,7 @@ class ProgressLog:
         self._file.close()
 
 
-def _read_progress(path: Path) -> tuple[list[dict[str, Any]], int]:
+def read_progress_and_size(path: Path) -> tuple[list[dict[str, Any]], int]:
     """The complete lines of ``progress.jsonl`` and the byte length they occupy (the log without a partial last line)."""
     raw_lines = path.read_bytes().splitlines(keepends=True)
     lines: list[dict[str, Any]] = []
@@ -434,10 +453,10 @@ def read_progress(path: Path) -> list[dict[str, Any]]:
     A process that died mid-write leaves a partial last line; a query counts as done only once its line is complete.
     An unparseable earlier line is a :class:`ProgressLogError`.
     """
-    return _read_progress(path)[0]
+    return read_progress_and_size(path)[0]
 
 
-def _repair_progress(path: Path, size: int) -> None:
+def repair_progress(path: Path, size: int) -> None:
     """Cut ``progress.jsonl`` back to its ``size`` complete bytes and end it with a newline, so a resumed pass appends
     whole lines (DESIGN.md §5.7)."""
     with path.open("r+b") as handle:
@@ -461,9 +480,13 @@ def progress_line(
     record: Mapping[str, Any] | None = None,
     rankings: Mapping[str, Sequence[ScoredDoc]] | None = None,
     vectors: Mapping[str, np.ndarray | None] | None = None,
+    repeat: int | None = None,
 ) -> dict[str, Any]:
-    """One ``progress.jsonl`` object (DESIGN.md §10.4); a warm-up line has no record, rankings or vectors."""
-    return {
+    """One ``progress.jsonl`` object (DESIGN.md §10.4); a warm-up line has no record, rankings or vectors.
+
+    A variability line (one per query and repeat) adds ``repeat``; every other line has no such key.
+    """
+    line = {
         "query_id": query_id,
         "phase": phase,
         "session": session,
@@ -477,6 +500,9 @@ def progress_line(
         if vectors is None
         else {key: None if vector is None else encode_vector(vector) for key, vector in vectors.items()},
     }
+    if repeat is not None:
+        line["repeat"] = repeat
+    return line
 
 
 # --- pre-flight ----------------------------------------------------------------------------------
@@ -681,13 +707,7 @@ class _Pass:
 
     def _calls(self, query_id: str, phase: str, stage_calls: Sequence[StageCall]) -> list[dict[str, Any]]:
         if not self._mode.is_smoke:  # a smoke run reads the cache and judges no latency (DESIGN.md §5.3)
-            for stage_call in stage_calls:
-                if (status := _proxy_hit(stage_call)) is not None:
-                    raise ProxyCacheHitError(
-                        f"query {query_id}: the {stage_call.call} request ({stage_call.report.namespace}) was answered from "
-                        f"the proxy cache (X-Cache: {status}); the proxy is not honouring Cache-Control: no-cache, so the "
-                        "measurements are not live. The query is not logged; fix the proxy and run again"
-                    )
+            check_proxy_hits(query_id, stage_calls)
         return [
             call_row(
                 stage_call, query_id=query_id, session=self._session, phase=phase,
@@ -729,7 +749,7 @@ class _Pass:
 
 
 @dataclass(frozen=True)
-class _Resume:
+class Resume:
     """What a resumed pass continues: the run directory, the session it opens and the complete bytes of its log."""
 
     run_dir: Path
@@ -758,7 +778,7 @@ class RunPlan:
     source_checksums: Mapping[str, Any]
     query_set_sha256: str
     prompt_sha256: str
-    resume: _Resume | None = None
+    resume: Resume | None = None
 
     @property
     def run_mode(self) -> str:
@@ -773,7 +793,7 @@ def _plan(
     variants: Sequence[str],
     *,
     done: frozenset[str] = frozenset(),
-    resume: _Resume | None = None,
+    resume: Resume | None = None,
 ) -> RunPlan:
     """Check everything that can be checked before the first paid call (DESIGN.md §9.6) and load the run.
 
@@ -831,6 +851,14 @@ def differing_sections(config: Config, stored: Mapping[str, Any]) -> list[str]:
     )
 
 
+def stored_run_config(config: Config, run_id: str) -> dict[str, Any]:
+    """The parsed ``run_config_{ts}.json`` of run ``run_id``; ``ConfigError`` when there is no such run."""
+    run_dir = config.paths.runs_dir / run_id
+    if not run_dir.is_dir():
+        raise ConfigError(f"there is no run {run_id!r} in {config.paths.runs_dir}")
+    return run_config_json(run_dir)
+
+
 def plan_resume(config: Config, run_id: str) -> RunPlan:
     """Plan the continuation of run ``run_id`` (DESIGN.md §5.7).
 
@@ -841,9 +869,7 @@ def plan_resume(config: Config, run_id: str) -> RunPlan:
     Nothing is written until :func:`execute`.
     """
     run_dir = config.paths.runs_dir / run_id
-    if not run_dir.is_dir():
-        raise ConfigError(f"there is no run {run_id!r} in {config.paths.runs_dir}")
-    stored = run_config_json(run_dir)
+    stored = stored_run_config(config, run_id)
     if stored["run_mode"] not in _MODES:
         raise ConfigError(f"run {run_id} is a {stored['run_mode']} run; only measured and smoke runs can be resumed")
     mode = _MODES[stored["run_mode"]]
@@ -855,7 +881,7 @@ def plan_resume(config: Config, run_id: str) -> RunPlan:
     prepared = prepared_path(config.paths.data_dir)
     if file_sha256(prepared / queries_name(stored["query_set"])) != stored["query_set_sha256"]:
         raise ConfigError(f"{queries_name(stored['query_set'])} differs from the one run {run_id} started with")
-    lines, size = _read_progress(run_dir / PROGRESS_NAME)
+    lines, size = read_progress_and_size(run_dir / PROGRESS_NAME)
     plan = _plan(
         config,
         mode,
@@ -863,7 +889,7 @@ def plan_resume(config: Config, run_id: str) -> RunPlan:
         stored["gallery"],
         stored["variants"],
         done=frozenset(line["query_id"] for line in lines if line["phase"] != PHASE_WARMUP),
-        resume=_Resume(run_dir, 1 + max((line["session"] for line in lines), default=FIRST_SESSION), size),
+        resume=Resume(run_dir, 1 + max((line["session"] for line in lines), default=FIRST_SESSION), size),
     )
     if plan.indexes.records != stored["indexes"]:
         raise ConfigError(f"the indexes differ from the ones run {run_id} started with (index_meta.json hashes)")
@@ -874,45 +900,74 @@ def plan_resume(config: Config, run_id: str) -> RunPlan:
 
 
 def _open_run(plan: RunPlan, started: datetime, environment: Callable[[], Mapping[str, Any]]) -> tuple[Path, str, int]:
-    """Create the run directory and its ``run_config_{ts}.json``, or reopen the one being resumed.
+    """Create the run directory and its ``run_config_{ts}.json``, or reopen the one being resumed (:func:`open_run`)."""
+    config, mode = plan.config, plan.mode
+    return open_run(
+        config,
+        run_mode=mode.run_mode,
+        is_smoke=mode.is_smoke,
+        cache_mode=mode.cache_mode,
+        started=started,
+        environment=environment,
+        resume=plan.resume,
+        items={
+            "query_set": plan.query_set,
+            "gallery": plan.gallery,
+            "variants": list(plan.variants),
+            "prompt": {"file": str(config.models.vlm.prompt_file), "sha256": plan.prompt_sha256},
+            "rerank_billing_unit": rerank_billing_unit(config),
+            "indexes": plan.indexes.records,
+            "dataset_checksums": plan.source_checksums,
+            "query_set_sha256": plan.query_set_sha256,
+            "variability_of": None,
+        },
+    )
+
+
+def open_run(
+    config: Config,
+    *,
+    run_mode: str,
+    is_smoke: bool,
+    cache_mode: CacheMode,
+    started: datetime,
+    environment: Callable[[], Mapping[str, Any]],
+    resume: Resume | None,
+    items: Mapping[str, Any],
+) -> tuple[Path, str, int]:
+    """Create ``runs/<run_id>/`` and its ``run_config_{ts}.json``, or reopen the run being resumed (DESIGN.md §5.7).
+
+    ``items`` are the entries of the run config that depend on the run (query set, gallery, variants, prompt, rerank
+    billing unit, indexes, dataset checksums, query-set hash, ``variability_of``); the rest is the same for every mode.
+    Returns the run directory, the run ID and the session number.
 
     A resumed run is not materialised until its pass ends: ``materialized`` goes back to false, so nothing mistakes
     the CSVs of an earlier partial materialisation for the finished run.
     """
-    config, mode = plan.config, plan.mode
-    if plan.resume is not None:
-        _, timestamp = run_config_path(plan.resume.run_dir)
-        _repair_progress(plan.resume.run_dir / PROGRESS_NAME, plan.resume.progress_size)
-        update_run_config(plan.resume.run_dir, timestamp, {"materialized": False})
-        return plan.resume.run_dir, plan.resume.run_dir.name, plan.resume.session
+    if resume is not None:
+        _, timestamp = run_config_path(resume.run_dir)
+        repair_progress(resume.run_dir / PROGRESS_NAME, resume.progress_size)
+        update_run_config(resume.run_dir, timestamp, {"materialized": False})
+        return resume.run_dir, resume.run_dir.name, resume.session
     run_id = started.astimezone(UTC).strftime(RUN_ID_FORMAT)
     run_dir = config.paths.runs_dir / run_id
     run_dir.mkdir(parents=True)
-    prompt_file = config.models.vlm.prompt_file
     write_run_config(
         config,
         run_id,
         run_dir,
         extra={
             "run_id": run_id,
-            "run_mode": mode.run_mode,
-            "is_smoke": mode.is_smoke,
+            "run_mode": run_mode,
+            "is_smoke": is_smoke,
             "materialized": False,
-            "query_set": plan.query_set,
-            "gallery": plan.gallery,
-            "variants": list(plan.variants),
             "resolved_models": {},
-            "prompt": {"file": str(prompt_file), "sha256": plan.prompt_sha256},
             "embedding_dimension": output_dimension_of(config.models.embed),
-            "rerank_billing_unit": rerank_billing_unit(config),
-            "indexes": plan.indexes.records,
-            "dataset_checksums": plan.source_checksums,
-            "query_set_sha256": plan.query_set_sha256,
             "faiss_threads": config.search.faiss_threads,
-            "cache": {"file": str(config.paths.cache_file), "mode": mode.cache_mode.value},
+            "cache": {"file": str(config.paths.cache_file), "mode": cache_mode.value},
             "replay_of": None,
-            "variability_of": None,
             "estimate_eligible": None,
+            **items,
             **environment(),
         },
     )  # fmt: skip
@@ -1094,6 +1149,24 @@ def _diagnostics(
     of the run, warm-up included, so the first call to a host counts as its one fresh connection.
     """
     records = [line["record"] for line in measured]
+    return {
+        "n_queries": len(measured),
+        "failures": sum(
+            1 for r in records if r["a_error"] is not None or r["r_error"] is not None or r["q_error"] is not None
+        ),
+        "refusals": sum(1 for r in records if r["a_refused"] is True),
+        "retries": retries(measured),
+        **call_diagnostics(lines, config_json),
+    }
+
+
+def retries(measured: Sequence[Mapping[str, Any]]) -> int:
+    """``attempts - 1`` summed over the API calls of the ``measured`` lines (DESIGN.md §5.7)."""
+    return sum(call["attempts"] - 1 for line in measured for call in line["calls"] if call["attempts"] is not None)
+
+
+def call_diagnostics(lines: Sequence[Mapping[str, Any]], config_json: Mapping[str, Any]) -> dict[str, Any]:
+    """The diagnostics that come from the calls of every line: ``cache``, ``connections``, ``sessions``, ``warmup_calls``."""
     calls = [call for line in lines for call in line["calls"]]
     cache: dict[str, dict[str, int]] = {}
     connections: dict[str, dict[str, int]] = {}
@@ -1109,14 +1182,6 @@ def _diagnostics(
         stamps = [line["completed_at"] for line in lines if line["session"] == session]
         sessions.append({"session": session, "started_at": min(stamps), "ended_at": max(stamps)})
     return {
-        "n_queries": len(measured),
-        "failures": sum(
-            1 for r in records if r["a_error"] is not None or r["r_error"] is not None or r["q_error"] is not None
-        ),
-        "refusals": sum(1 for r in records if r["a_refused"] is True),
-        "retries": sum(
-            call["attempts"] - 1 for line in measured for call in line["calls"] if call["attempts"] is not None
-        ),
         "cache": cache,
         "connections": connections,
         "sessions": sessions,

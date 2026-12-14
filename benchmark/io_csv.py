@@ -6,6 +6,7 @@ One writer per artifact of a run directory, each naming its file with the run's 
 - :func:`write_results_csv`           -> ``result_{ts}.csv``
 - :func:`write_per_query_csv`         -> ``per_query_{ts}.csv``
 - :func:`write_calls_jsonl`           -> ``calls_{ts}.jsonl``
+- :func:`write_variability_csv`       -> ``variability_{ts}.csv``
 - :func:`write_metrics_csv`           -> ``metrics_{ts}.csv``
 - :func:`write_comparison_csv`        -> ``comparison_{ts}.csv``
 - :func:`write_latency_comparison_csv` -> ``latency_comparison_{ts}.csv``
@@ -459,6 +460,14 @@ def write_calls_jsonl(calls: Iterable[Mapping[str, Any]], timestamp: str, output
             raise ValueError(f"unknown call type {call['call']!r}; expected one of {CALL_TYPES}")
         lines.append(canonical_json(call) + "\n")
     return _write_atomic(output_dir, f"calls_{timestamp}.jsonl", "".join(lines))
+
+
+def write_variability_csv(rows: Iterable[Mapping[str, Any]], timestamp: str, output_dir: str | Path) -> Path:
+    """Write ``variability_{ts}.csv``: ``query_id, repeat, caption, caption_truncated, refused, error`` (DESIGN.md §5.8).
+
+    Rows are written in the order given; each must hold exactly these columns.
+    """
+    return _write_table(VARIABILITY_HEADER, rows, f"variability_{timestamp}.csv", output_dir)
 
 
 def write_metrics_csv(

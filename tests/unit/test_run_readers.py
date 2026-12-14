@@ -26,6 +26,7 @@ from benchmark.io_csv import (
     write_per_query_csv,
     write_results_csv,
     write_summary_json,
+    write_variability_csv,
 )
 from tests.unit.analyze_world import PRICES_TEXT, call, clean_row, settings_and_prices
 
@@ -81,6 +82,29 @@ def test_variability_reader(tmp_path: Path) -> None:
     rows = read_variability_csv(path)
     assert rows[0] == {"query_id": "q1", "repeat": 0, "caption": "a chair", "caption_truncated": False, "refused": False, "error": None}
     assert rows[1]["caption"] is None and rows[1]["refused"] is True
+
+
+def test_variability_writer_round_trips_through_the_reader_and_is_byte_stable(tmp_path: Path) -> None:
+    rows = [
+        {"query_id": "q1", "repeat": 0, "caption": "a chair, red", "caption_truncated": False, "refused": False, "error": None},
+        {"query_id": "q1", "repeat": 1, "caption": "", "caption_truncated": False, "refused": True, "error": None},
+        {"query_id": "q2", "repeat": 0, "caption": None, "caption_truncated": None, "refused": False, "error": "http_500"},
+    ]
+    path = write_variability_csv(rows, "20261214T102231Z", tmp_path)
+    assert path.name == "variability_20261214T102231Z.csv"
+    assert path.read_text().splitlines()[0] == "query_id,repeat,caption,caption_truncated,refused,error"
+    back = read_variability_csv(path)
+    assert back[0] == rows[0] and back[1] == {**rows[1], "caption": None} and back[2] == rows[2]  # an empty caption reads back as None
+    first = path.read_bytes()
+    assert write_variability_csv(rows, "20261214T102231Z", tmp_path).read_bytes() == first
+
+
+def test_variability_writer_refuses_a_row_off_the_schema(tmp_path: Path) -> None:
+    row = {"query_id": "q1", "repeat": 0, "caption": "c", "caption_truncated": False, "refused": False, "error": None}
+    with pytest.raises(ValueError, match="columns differ"):
+        write_variability_csv([{k: v for k, v in row.items() if k != "error"}], "20261214T102231Z", tmp_path)
+    with pytest.raises(ValueError, match="columns differ"):
+        write_variability_csv([{**row, "extra": 1}], "20261214T102231Z", tmp_path)
 
 
 def test_strict_json_writers_refuse_nan_and_are_byte_stable(tmp_path: Path) -> None:
