@@ -401,3 +401,9 @@ Built on the owner's machine with `embed-v5.0-pro`, `output_dimension: 2048`, un
 - **Explicit `output_dimension: 2048`** is accepted for text and image inputs.
 - **A 96-image request** took 1.2 s at the median and 12.9 s at most, inside the 30 s timeout.
 - **Pacing:** one request per 3.2 s (text) and per 16 s (image); no rate limit error from Cohere at these settings.
+
+## `full` text index built (2026-12-14)
+
+`text-full-embed-v5.0-pro-f42dda98`, same settings and rate limit as the `small-mvr` builds: exit 0, 122,573 rows, 121,334 distinct documents, 1,266 calls (probe included), every call `ok` on the first attempt, wall time 4,057 s. Paid 14,366,660 tokens ($1.72); the 7,038 documents of the `small-mvr` index came from the cache, so the from-scratch usage is 15,391,662 tokens ($1.85; probe estimate 15,470,800 tokens, $1.86). A rerun reported the index complete and matching the settings.
+
+The `full` image probe (100 items) estimated 330,168 distinct images at about 18.0M tokens, $7.20 (`image-full-small-embed-v5.0-pro-bf1828c4`).
