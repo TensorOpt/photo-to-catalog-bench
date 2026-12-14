@@ -17,20 +17,18 @@ from typing import Any
 
 from benchmark.common.logging_setup import get_logger
 from benchmark.config import (
-    PRICE_UNIT_BILLING,
     Config,
     ConfigError,
-    ModelPrice,
     Prices,
     require_prices,
+    rerank_unit_price,
+    token_price,
 )
 from benchmark.pipelines import A_LARGE, A_R_FAST
 from benchmark.runner import RUN_MODE_SMOKE
 
 logger = get_logger(__name__)
 
-#: Tokens per price unit of a ``per_1m_tokens`` model and units per price unit of ``per_1k_search_units``.
-_UNIT_SIZE = {"per_1m_tokens": 1_000_000.0, "per_1k_search_units": 1_000.0}
 #: ``dataset`` settings that shape the query images and the documents, hence the usage per query (DESIGN.md §9.6).
 _USAGE_DATASET_KEYS = ("query_long_side", "jpeg_quality", "doc_char_cap", "doc_byte_cap")
 
@@ -174,35 +172,6 @@ class CostEstimate:
         return "\n".join(lines)
 
 
-def _price(prices: Prices, model_id: str) -> ModelPrice:
-    return prices.models[model_id]  # require_run_prices has checked that the entry exists
-
-
-def _token_price(prices: Prices, model_id: str, field: str) -> float:
-    """The price of one token of ``model_id``'s ``field`` (``input``, ``output`` or ``image_input``)."""
-    entry = _price(prices, model_id)
-    if entry.unit != "per_1m_tokens":
-        raise ConfigError(f"prices.yaml: models.{model_id}.unit is {entry.unit!r}, expected per_1m_tokens")
-    price: float | None = getattr(entry, field)
-    if price is None:
-        raise ConfigError(f"prices.yaml has no models.{model_id}.{field}")
-    return price / _UNIT_SIZE[entry.unit]
-
-
-def _rerank_unit_price(config: Config, prices: Prices, model_id: str) -> float:
-    """The price of one billed unit of a reranker, which must be priced in the unit the run's ``billing_unit`` reports."""
-    entry = _price(prices, model_id)
-    billing_unit = config.models.rerank.billing_unit
-    if entry.unit is None or PRICE_UNIT_BILLING[entry.unit] != billing_unit:
-        raise ConfigError(
-            f"prices.yaml: models.{model_id}.unit is {entry.unit!r} but models.rerank.billing_unit is {billing_unit!r}; "
-            "the run's usage would be priced by a factor of 1,000 wrong"
-        )
-    if entry.input is None:
-        raise ConfigError(f"prices.yaml has no models.{model_id}.input")
-    return entry.input / _UNIT_SIZE[entry.unit]
-
-
 def _averages(run_dir: Path, columns: Sequence[str], refused_column: Mapping[str, str | None]) -> dict[str, float]:
     """The mean of each of ``columns`` over the rows of a smoke run's ``per_query_{ts}.csv`` with the cell filled.
     ``refused_column`` names the ``*_refused`` column that leaves a refused query out of a caption-pipeline column;
@@ -244,26 +213,26 @@ def estimate_cost(
     """
     embed_id, vlm_id = config.models.embed.model_id, config.models.vlm.model_id
     components: dict[str, tuple[str, float]] = {  # name -> (per_query_{ts}.csv column, price of one unit)
-        "vlm input": ("a_vlm_input_tokens", _token_price(prices, vlm_id, "input")),
-        "vlm output": ("a_vlm_output_tokens", _token_price(prices, vlm_id, "output")),
-        "caption embedding": ("a_embed_tokens", _token_price(prices, embed_id, "input")),
-        "rerank": ("r_billed", _rerank_unit_price(config, prices, config.models.rerank.model_id)),
-        "query image embedding": ("q_embed_tokens", _token_price(prices, embed_id, "image_input")),
+        "vlm input": ("a_vlm_input_tokens", token_price(prices, vlm_id, "input")),
+        "vlm output": ("a_vlm_output_tokens", token_price(prices, vlm_id, "output")),
+        "caption embedding": ("a_embed_tokens", token_price(prices, embed_id, "input")),
+        "rerank": ("r_billed", rerank_unit_price(config.models.rerank.billing_unit, prices, config.models.rerank.model_id)),
+        "query image embedding": ("q_embed_tokens", token_price(prices, embed_id, "image_input")),
     }
     refused: dict[str, str | None] = {column: "a_refused" for column, _ in components.values()}
     refused["q_embed_tokens"] = None  # the image pipeline does not depend on the caption
     if A_LARGE in variants:
         large_id = _vlm_ids(config, variants)[1]
         for name, column, entry in (
-            ("a-large vlm input", "v_a_large_vlm_input_tokens", _token_price(prices, large_id, "input")),
-            ("a-large vlm output", "v_a_large_vlm_output_tokens", _token_price(prices, large_id, "output")),
-            ("a-large caption embedding", "v_a_large_embed_tokens", _token_price(prices, embed_id, "input")),
+            ("a-large vlm input", "v_a_large_vlm_input_tokens", token_price(prices, large_id, "input")),
+            ("a-large vlm output", "v_a_large_vlm_output_tokens", token_price(prices, large_id, "output")),
+            ("a-large caption embedding", "v_a_large_embed_tokens", token_price(prices, embed_id, "input")),
         ):
             components[name] = (column, entry)
             refused[column] = "v_a_large_refused"
     if A_R_FAST in variants:
         fast_id = config.variants.a_r_fast.rerank_model_id
-        components["a+r-fast rerank"] = ("v_a_r_fast_billed", _rerank_unit_price(config, prices, fast_id))
+        components["a+r-fast rerank"] = ("v_a_r_fast_billed", rerank_unit_price(config.models.rerank.billing_unit, prices, fast_id))
         refused["v_a_r_fast_billed"] = "a_refused"
     averages = _averages(smoke_run, [column for column, _ in components.values()], refused)
     per_query = {name: averages[column] * unit_price for name, (column, unit_price) in components.items()}

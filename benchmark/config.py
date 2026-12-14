@@ -1115,3 +1115,37 @@ def require_prices(
             missing.append("gpu.price_per_hour")
     if missing:
         raise ConfigError(f"prices.yaml is missing or null for: {', '.join(missing)}")
+
+
+#: Tokens per price unit of a ``per_1m_tokens`` model and units per price unit of ``per_1k_search_units``.
+_UNIT_SIZE = {"per_1m_tokens": 1_000_000.0, "per_1k_search_units": 1_000.0}
+
+
+def token_price(prices: Prices, model_id: str, field: str) -> float:
+    """The price of one token of ``model_id``'s ``field`` (``input``, ``output`` or ``image_input``).
+
+    ``ConfigError`` for a model priced in another unit or a null price. Used by the budget guard and by ``analyze``.
+    """
+    entry = prices.models[model_id]  # require_prices has checked that the entry exists
+    if entry.unit != "per_1m_tokens":
+        raise ConfigError(f"prices.yaml: models.{model_id}.unit is {entry.unit!r}, expected per_1m_tokens")
+    price: float | None = getattr(entry, field)
+    if price is None:
+        raise ConfigError(f"prices.yaml has no models.{model_id}.{field}")
+    return price / _UNIT_SIZE[entry.unit]
+
+
+def rerank_unit_price(billing_unit: str | None, prices: Prices, model_id: str) -> float:
+    """The price of one billed unit of a reranker, which must be priced in the unit the run's ``billing_unit`` reports.
+
+    A mismatch (tokens against search units) would misprice by a factor of 1,000 (DESIGN.md §5.4): ``ConfigError``.
+    """
+    entry = prices.models[model_id]
+    if entry.unit is None or PRICE_UNIT_BILLING[entry.unit] != billing_unit:
+        raise ConfigError(
+            f"prices.yaml: models.{model_id}.unit is {entry.unit!r} but the rerank billing unit is {billing_unit!r}; "
+            "the run's usage would be priced by a factor of 1,000 wrong"
+        )
+    if entry.input is None:
+        raise ConfigError(f"prices.yaml has no models.{model_id}.input")
+    return entry.input / _UNIT_SIZE[entry.unit]

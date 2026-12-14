@@ -117,6 +117,15 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.search",
     ),
     "benchmark.providers": ("benchmark.common", "benchmark.config", "benchmark.providers"),
+    # The analysis loader (DESIGN.md §9.3): reads the run, the prepared data and the index metadata, and writes the
+    # analysis files; it computes through benchmark.evaluation and never reaches a model.
+    "benchmark.analyze": (
+        "benchmark.common",
+        "benchmark.config",
+        "benchmark.io_csv",
+        "benchmark.datasets.prepared",
+        "benchmark.evaluation",
+    ),
     "benchmark.evaluation": (
         "benchmark.common",
         "benchmark.config",
@@ -130,6 +139,7 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
 # Source prefix -> prefixes it must not reach even through other modules (transitive closure).
 NEVER_REACHES: dict[str, tuple[str, ...]] = {
     "benchmark.evaluation": ("benchmark.providers",),  # DESIGN.md §5.7: analyze never calls a model
+    "benchmark.analyze": ("benchmark.providers",),  # DESIGN.md §5.7: analyze never calls a model
     "benchmark.report": ("benchmark.providers",),  # DESIGN.md §5.7: report never calls a model
     "benchmark.search": ("benchmark.providers",),
 }

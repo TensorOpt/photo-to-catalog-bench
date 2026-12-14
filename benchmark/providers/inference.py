@@ -53,6 +53,9 @@ from benchmark.common.determinism import thaw
 from benchmark.common.logging_setup import get_logger
 from benchmark.common.models import CallError, CallRecord, Caption, FailedAttempt
 from benchmark.common.protocols import Captioner, Embedder, ImageEmbedder, RerankClient
+from benchmark.common.usage import IMAGE_TOKEN_FIELD, TEXT_TOKEN_FIELD, vlm_tokens
+from benchmark.common.usage import number as _number
+from benchmark.common.usage import walk as _walk
 from benchmark.config import (
     PIN_BEFORE_RUN,
     RERANK_BILLED_FIELD,
@@ -795,25 +798,11 @@ class HttpClient:
         return "", ""
 
 
-def _walk(value: Mapping[str, Any], path: Sequence[str]) -> Mapping[str, Any] | None:
-    """The mapping at ``path`` inside ``value``, or ``None`` if any step is missing or not a mapping."""
-    node: Any = value
-    for key in path:
-        if not isinstance(node, Mapping) or key not in node:
-            return None
-        node = node[key]
-    return node if isinstance(node, Mapping) else None
-
-
-
 # --- Cohere connectors (DESIGN.md §4.1, §4.3, §10.3) -----------------------------------------
 
 #: The ``input_type`` of query and catalog (document) inputs (DESIGN.md §4.1); the one home, also read by the verify commands
 #: (the callers say ``query`` or ``document``).
 INPUT_TYPES: Mapping[str, str] = {"query": "search_query", "document": "search_document"}
-
-#: Usage field billing a text batch (``meta.billed_units``); the one home, also read by the verify commands.
-TEXT_TOKEN_FIELD = "input_tokens"
 
 #: unconfirmed until DESIGN.md §2 items 7 and 8: the response field with the model ID; the
 #: responses are not documented to carry one, so ``model_id_returned`` is usually ``None``.
@@ -823,8 +812,6 @@ _MODEL_ID_FIELD = "model"
 _IMAGE_INPUT_FIELD = "images"
 #: unconfirmed until DESIGN.md §2 item 7: the data URL prefix (prepared images are JPEG, §3.6).
 _IMAGE_DATA_URL_PREFIX = "data:image/jpeg;base64,"
-#: unconfirmed until DESIGN.md §2 item 7: the usage field billing an image batch.
-IMAGE_TOKEN_FIELD = "image_tokens"
 
 
 def is_proxy_cache_hit(cache_status: str | None) -> bool:
@@ -859,11 +846,6 @@ def _call_meta(response: JsonResponse, model_field: str) -> CallMeta:
     """The :class:`CallMeta` of a response: its record and the model ID it names, if any."""
     returned = response.body.get(model_field)
     return CallMeta(response.record, returned if isinstance(returned, str) else None)
-
-
-def _number(value: Any) -> float | None:
-    """``value`` as a float if it is a JSON number (not a bool), else ``None``."""
-    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
 class _CohereConnector:
@@ -1215,18 +1197,6 @@ _VLM_IMAGE_MEDIA_TYPE = "image/jpeg"
 _OPENAI_MODEL_FIELD = "model"
 _ANTHROPIC_MODEL_FIELD = "model"
 _GEMINI_MODEL_FIELD = "modelVersion"
-#: unconfirmed until DESIGN.md §2 item 9: usage fields. OpenAI and Anthropic output counts already
-#: include hidden reasoning; Gemini reports ``thoughtsTokenCount`` apart and bills it as output.
-_OPENAI_INPUT_TOKENS = "prompt_tokens"
-_OPENAI_OUTPUT_TOKENS = "completion_tokens"
-_OPENAI_IMAGE_TOKENS = ("prompt_tokens_details", "image_tokens")
-_ANTHROPIC_INPUT_TOKENS = "input_tokens"
-_ANTHROPIC_OUTPUT_TOKENS = "output_tokens"
-_GEMINI_INPUT_TOKENS = "promptTokenCount"
-_GEMINI_OUTPUT_TOKENS = "candidatesTokenCount"
-_GEMINI_THOUGHT_TOKENS = "thoughtsTokenCount"
-_GEMINI_DETAILS = "promptTokensDetails"
-_GEMINI_IMAGE_MODALITY = "IMAGE"
 
 
 class _Stop(StrEnum):
@@ -1344,8 +1314,8 @@ class _VlmConnector(Captioner):
         raise NotImplementedError
 
     def _tokens(self, usage: Mapping[str, Any] | None) -> tuple[int | None, int | None, int | None]:
-        """``(input, output, image)`` tokens of a usage object; ``None`` where not reported."""
-        raise NotImplementedError
+        """``(input, output, image)`` tokens of a usage object; ``None`` where not reported (``benchmark.common.usage``)."""
+        return vlm_tokens(self.provider, usage)
 
     # --- shared -------------------------------------------------------------------------------
     def read_call(self) -> CallMeta | None:
@@ -1440,10 +1410,6 @@ class _VlmConnector(Captioner):
             raise self._invalid(response, f"unknown or missing stop reason {reason!r}")
         return stop
 
-    def _count(self, usage: Mapping[str, Any] | None, name: str) -> int | None:
-        value = _number(usage.get(name)) if usage is not None else None
-        return None if value is None else int(value)
-
 
 class OpenAiCaptioner(_VlmConnector):
     """OpenAI-compatible ``/chat/completions`` (DESIGN.md §10.3).
@@ -1501,14 +1467,6 @@ class OpenAiCaptioner(_VlmConnector):
             return _Reply(text, str(finish), _Stop.REFUSAL, _OPENAI_REFUSAL_SOURCE)
         return _Reply(text, str(finish), stop)
 
-    def _tokens(self, usage: Mapping[str, Any] | None) -> tuple[int | None, int | None, int | None]:
-        details = _walk(usage, _OPENAI_IMAGE_TOKENS[:-1]) if usage is not None else None
-        return (
-            self._count(usage, _OPENAI_INPUT_TOKENS),
-            self._count(usage, _OPENAI_OUTPUT_TOKENS),
-            self._count(details, _OPENAI_IMAGE_TOKENS[-1]),
-        )
-
 
 class AnthropicCaptioner(_VlmConnector):
     """Anthropic Messages API, ``/v1/messages`` (DESIGN.md §10.3).
@@ -1565,9 +1523,6 @@ class AnthropicCaptioner(_VlmConnector):
                     raise self._invalid(response, "a text block has no string text")
                 texts.append(text)
         return _Reply("".join(texts), str(reason), stop)
-
-    def _tokens(self, usage: Mapping[str, Any] | None) -> tuple[int | None, int | None, int | None]:
-        return self._count(usage, _ANTHROPIC_INPUT_TOKENS), self._count(usage, _ANTHROPIC_OUTPUT_TOKENS), None
 
 
 class GeminiCaptioner(_VlmConnector):
@@ -1634,18 +1589,6 @@ class GeminiCaptioner(_VlmConnector):
                     raise self._invalid(response, "a part has a non-string text")
                 texts.append(part["text"])
         return _Reply("".join(texts), str(reason), stop)
-
-    def _tokens(self, usage: Mapping[str, Any] | None) -> tuple[int | None, int | None, int | None]:
-        candidates = self._count(usage, _GEMINI_OUTPUT_TOKENS)
-        thoughts = self._count(usage, _GEMINI_THOUGHT_TOKENS)
-        output = None if candidates is None and thoughts is None else (candidates or 0) + (thoughts or 0)
-        image: int | None = None
-        details = usage.get(_GEMINI_DETAILS) if usage is not None else None
-        if isinstance(details, list):
-            for entry in details:
-                if isinstance(entry, Mapping) and entry.get("modality") == _GEMINI_IMAGE_MODALITY:
-                    image = self._count(entry, "tokenCount")
-        return self._count(usage, _GEMINI_INPUT_TOKENS), output, image
 
 
 def make_captioner(

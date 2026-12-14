@@ -17,6 +17,7 @@ from benchmark.common.models import CatalogImage, ImageQuery, Product, sha512_he
 from benchmark.config import QUERY_SETS, Config, ConfigError
 from benchmark.io_csv import (
     CATALOG_IMAGES_NAME,
+    GROUPS_NAME,
     PREPARE_META_NAME,
     PRODUCTS_NAME,
     QUERY_ROLES,
@@ -91,6 +92,24 @@ def read_products(prepared_dir: Path) -> list[Product]:
                 f"{path} line {number} is not a product row ({type(exc).__name__}: {exc}): run `bench data prepare` again"
             ) from exc
     return products
+
+
+def read_groups(prepared_dir: Path) -> dict[str, frozenset[str]]:
+    """``groups.csv`` as ``group_id -> the product IDs of the group`` (the relevant set of a query, DESIGN.md §3.5)."""
+    path = prepared_dir / GROUPS_NAME
+    try:
+        handle = path.open(newline="", encoding="utf-8")
+    except FileNotFoundError:
+        raise PreparedDataError(f"{path} does not exist: run `bench data prepare` first") from None
+    members: dict[str, set[str]] = {}
+    with handle:
+        reader = csv.DictReader(handle)
+        try:
+            for row in reader:
+                members.setdefault(row["group_id"], set()).add(row["product_id"])
+        except KeyError as exc:
+            raise PreparedDataError(f"{path} has no column {exc}: run `bench data prepare` again") from exc
+    return {group_id: frozenset(products) for group_id, products in members.items()}
 
 
 def read_queries(prepared_dir: Path, query_set: str, role: str) -> list[QueryRow]:

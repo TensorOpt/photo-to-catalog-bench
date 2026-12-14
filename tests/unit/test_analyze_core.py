@@ -1,0 +1,493 @@
+"""``bench analyze``, the computation (DESIGN.md §6, §9.4): metrics, eligibility, families, sensitivity, examples, power."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from benchmark.config import ConfigError, ReportExamples
+from benchmark.evaluation.analysis import (
+    AnalysisError,
+    Flags,
+    HighFailureRateError,
+    analyze_run,
+)
+from benchmark.evaluation.stats import DegenerateFamilyMemberError
+from tests.unit.analyze_world import (
+    analyze,
+    build_run,
+    prepared,
+    qid,
+    settings_and_prices,
+)
+
+N = 40
+
+
+def _by(entries: list[dict[str, Any]], a: str, b: str, metric: str) -> dict[str, Any]:
+    (found,) = (e for e in entries if (e["system_a"], e["system_b"], e["metric"]) == (a, b, metric))
+    return found
+
+
+def _all_entries(summary: dict[str, Any]) -> list[dict[str, Any]]:
+    return [e for key in ("primary", "secondary", "exploratory") for e in summary["contrasts"][key]]
+
+
+def _metrics_of(out: Any, system: str) -> dict[str, dict[str, Any]]:
+    return {r["query_id"]: r for r in out.metrics if r["variant"] == system}
+
+
+# --- metrics rows ---------------------------------------------------------------------------------------------
+
+
+def test_metrics_has_one_row_per_system_and_measured_query(tmp_path: Path) -> None:
+    out = analyze(build_run(N, variants=("a+r-fast",)), tmp_path)
+    assert len(out.metrics) == 5 * N
+    keys = [(r["variant"], r["query_id"]) for r in out.metrics]
+    assert len(set(keys)) == len(keys)
+    assert [r["variant"] for r in out.metrics][::N] == ["A", "A+R", "B", "C", "a+r-fast"]
+
+
+def test_refused_caption_is_a_miss_for_a_and_a_plus_r_only(tmp_path: Path) -> None:
+    def edit(i: int, row: dict[str, Any]) -> None:
+        if i == 0:
+            row.update(a_refused=True, a_embed_attempts=0, r_attempts=0, a_ms_total=None, r_ms_total=None)
+
+    out = analyze(build_run(N, edit=edit), tmp_path, allow_high_failure_rate=True)
+    for system in ("A", "A+R"):
+        miss = _metrics_of(out, system)[qid(0)]
+        assert (miss["hit@1"], miss["hit@5"], miss["hit@100"], miss["mrr@100"]) == (0, 0, 0, 0.0)
+        assert miss["first_relevant_rank"] is None
+        assert miss["n_results"] == 0
+    assert _metrics_of(out, "B")[qid(0)]["n_results"] == 10
+    assert out.summary["systems"]["A"]["refusals"] == 1
+    assert out.summary["systems"]["A"]["refused_query_ids"] == [qid(0)]
+    assert out.summary["systems"]["B"]["refusals"] == 0
+
+
+def test_failed_query_embedding_is_a_miss_for_b_and_c(tmp_path: Path) -> None:
+    def edit(i: int, row: dict[str, Any]) -> None:
+        if i == 1:
+            row.update(q_error="http_503", q_attempts=4, q_ms_embed=None, b_ms_total=None, c_ms_total=None)
+
+    out = analyze(build_run(N, edit=edit), tmp_path, allow_high_failure_rate=True)
+    for system in ("B", "C"):
+        assert _metrics_of(out, system)[qid(1)]["n_results"] == 0
+        assert _metrics_of(out, system)[qid(1)]["hit@100"] == 0
+    assert _metrics_of(out, "A")[qid(1)]["n_results"] == 10
+    # the failed query stays in the common subset of every contrast (a miss, not a dropped query)
+    assert _by(out.summary["contrasts"]["primary"], "B", "A", "hit@1")["n_common"] == N
+
+
+def test_result_for_a_failed_system_is_an_inconsistency(tmp_path: Path) -> None:
+    run = build_run(N)
+    run.per_query[0]["a_error"] = "timeout"
+    with pytest.raises(AnalysisError, match="failed or was refused"):
+        analyze(run, tmp_path, allow_high_failure_rate=True)
+
+
+def test_query_product_outside_its_group_is_an_error(tmp_path: Path) -> None:
+    run = build_run(N)
+    run.per_query[0]["product_id"] = "P999@amazon.com"
+    with pytest.raises(AnalysisError, match="not in group"):
+        analyze(run, tmp_path)
+
+
+# --- failure limit -----------------------------------------------------------------------------------------------
+
+
+def _failing(n_failed: int) -> Any:
+    def edit(i: int, row: dict[str, Any]) -> None:
+        if i < n_failed:
+            row.update(q_error="http_500", q_attempts=4, q_ms_embed=None, b_ms_total=None, c_ms_total=None)
+
+    return edit
+
+
+def test_run_above_the_failure_limit_is_refused_without_the_flag(tmp_path: Path) -> None:
+    run = build_run(N, edit=_failing(3))  # 7.5% of the queries for B and C
+    with pytest.raises(HighFailureRateError, match="allow-high-failure-rate"):
+        analyze(run, tmp_path)
+    out = analyze(run, tmp_path, allow_high_failure_rate=True)
+    assert out.analysis["flags"]["allow_high_failure_rate"] is True
+    assert out.summary["flags"]["allow_high_failure_rate"] is True
+
+
+def test_run_at_the_failure_limit_is_analysed(tmp_path: Path) -> None:
+    out = analyze(build_run(50, edit=_failing(1)), tmp_path)  # 2.0% is not "more than" 2%
+    assert out.summary["n_queries"] == 50
+
+
+def test_smoke_run_is_exempt_from_the_failure_limit(tmp_path: Path) -> None:
+    out = analyze(build_run(20, edit=_failing(3), run_mode="smoke", is_smoke=True), tmp_path)
+    assert out.summary["flags"]["is_smoke"] is True
+
+
+def test_variability_run_is_not_analysed_as_the_run(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="measured, smoke and replay"):
+        analyze(build_run(N, run_mode="variability"), tmp_path)
+
+
+# --- latency eligibility -----------------------------------------------------------------------------------------
+
+
+def _vlm_retried(i: int, row: dict[str, Any]) -> None:
+    if i == 5:  # two 429s then success: three attempts, the timing cells hold the last attempt only
+        row.update(a_vlm_attempts=3, a_ms_total_incl_retries=4000.0, r_ms_total_incl_retries=4300.0)
+
+
+def test_vlm_retry_leaves_primary_latency_but_not_accuracy(tmp_path: Path) -> None:
+    out = analyze(build_run(N, edit=_vlm_retried), tmp_path)
+    systems = out.summary["systems"]
+    assert systems["A"]["latency_ms"]["n_latency_eligible"] == N - 1
+    assert systems["A+R"]["latency_ms"]["n_latency_eligible"] == N - 1
+    assert systems["B"]["latency_ms"]["n_latency_eligible"] == N
+    assert systems["A"]["latency_exclusions"] == {"failure": 0, "refusal": 0, "cache_hit": 0, "retry": 1}
+    assert systems["A"]["retries"] == 0  # retries come from the calls file, which this fixture left at one attempt
+    assert _metrics_of(out, "A")[qid(5)]["n_results"] == 10  # counted in accuracy
+    assert _by(out.summary["contrasts"]["primary"], "B", "A", "hit@1")["n_common"] == N
+
+
+def test_rerank_retry_removes_the_query_from_a_plus_r_only(tmp_path: Path) -> None:
+    def edit(i: int, row: dict[str, Any]) -> None:
+        if i == 7:
+            row.update(r_attempts=2, r_ms_total_incl_retries=2500.0)
+
+    out = analyze(build_run(N, edit=edit), tmp_path)
+    systems = out.summary["systems"]
+    assert systems["A+R"]["latency_ms"]["n_latency_eligible"] == N - 1
+    assert systems["A"]["latency_ms"]["n_latency_eligible"] == N
+    entries = _all_entries(out.summary)
+    assert _by(entries, "B", "A", "total_ms")["n_common"] == N
+    assert _by(entries, "C", "A", "total_ms")["n_common"] == N
+    assert _by(entries, "A+R", "A", "total_ms")["n_common"] == N - 1
+    assert _by(entries, "A+R", "B", "total_ms")["n_common"] == N - 1
+
+
+def test_exclusion_reasons_one_per_query_in_a_fixed_order(tmp_path: Path) -> None:
+    def edit(i: int, row: dict[str, Any]) -> None:
+        if i == 0:  # a failure and a retry: counted as a failure
+            row.update(a_error="http_503", a_vlm_attempts=4, a_embed_attempts=0, r_attempts=0, a_ms_total=None, r_ms_total=None)
+        if i == 1:
+            row.update(a_refused=True, a_embed_attempts=0, r_attempts=0, a_ms_total=None, r_ms_total=None)
+        if i == 2:
+            row.update(a_embed_attempts=None, a_ms_embed=None, a_ms_total=None, r_ms_total=None)
+        if i == 3:
+            row.update(a_embed_attempts=2)
+
+    out = analyze(build_run(N, edit=edit), tmp_path, allow_high_failure_rate=True)
+    exclusions = out.summary["systems"]["A"]["latency_exclusions"]
+    assert exclusions == {"failure": 1, "refusal": 1, "cache_hit": 1, "retry": 1}
+    assert out.summary["systems"]["A"]["latency_ms"]["n_latency_eligible"] == N - 4
+    assert out.summary["systems"]["A"]["failures"] == 1
+
+
+def test_latency_effect_is_the_median_of_paired_differences(tmp_path: Path) -> None:
+    out = analyze(build_run(N), tmp_path)
+    row = _by(out.summary["contrasts"]["secondary"], "B", "A", "total_ms")
+    assert row["in_family"] is True
+    # B total 42 + i/100 against A total 941 + i: every query is faster with B, by about 918 ms
+    assert -925.0 < row["delta"] < -910.0
+    assert math.isclose(row["share_first_faster"], 1.0, abs_tol=1e-6)
+    assert row["n_common"] == N
+
+
+def test_search_time_row_compares_c_with_b_and_has_no_total_row(tmp_path: Path) -> None:
+    def edit(i: int, row: dict[str, Any]) -> None:
+        if i == 3:  # a retried query embedding: out of total_ms, but its search time still counts
+            row.update(q_attempts=2, q_ms_embed_incl_retries=900.0)
+        if i == 4:
+            row.update(q_error="http_503", q_attempts=4, q_ms_embed=None, b_ms_search=None, c_ms_search=None, b_ms_total=None, c_ms_total=None)
+
+    out = analyze(build_run(N, edit=edit), tmp_path, allow_high_failure_rate=True)
+    entries = [e for e in _all_entries(out.summary) if (e["system_a"], e["system_b"]) == ("C", "B") and "median_a" in e]
+    assert [e["metric"] for e in entries] == ["search_ms"]
+    assert entries[0]["n_common"] == N - 1  # the failed embedding only
+    assert entries[0]["in_family"] is False
+    assert [r["metric"] for r in out.latency_comparison if (r["system_a"], r["system_b"]) == ("C", "B")] == ["search_ms"]
+
+
+def test_retry_sensitivity_row_uses_incl_retries_fields(tmp_path: Path) -> None:
+    out = analyze(build_run(N, edit=_vlm_retried), tmp_path)
+    sensitivity = out.summary["sensitivity"]["latency_including_retries"]
+    assert sensitivity["systems"]["A"]["n"] == N  # the retried query is in
+    assert sensitivity["systems"]["A"]["median"]["value"] is not None
+    row = _by(sensitivity["contrasts"], "B", "A", "total_ms_incl_retries")
+    assert row["in_family"] is False
+    assert row["p_value_adjusted"] is None
+    assert row["n_common"] == N
+    assert all(c["metric"] == "total_ms_incl_retries" for c in sensitivity["contrasts"])
+    assert not any(e["metric"] == "total_ms_incl_retries" for e in _all_entries(out.summary))
+
+
+def test_accuracy_sensitivity_drops_transport_failures_but_keeps_refusals(tmp_path: Path) -> None:
+    def edit(i: int, row: dict[str, Any]) -> None:
+        if i == 0:
+            row.update(q_error="http_503", q_attempts=4, q_ms_embed=None, b_ms_total=None, c_ms_total=None)
+        if i == 1:
+            row.update(a_refused=True, a_embed_attempts=0, r_attempts=0, a_ms_total=None, r_ms_total=None)
+        if i == 2:
+            row.update(r_error="timeout", r_attempts=4, r_ms_rerank=None, r_ms_total=None)
+
+    out = analyze(build_run(N, edit=edit), tmp_path, allow_high_failure_rate=True)
+    block = out.summary["sensitivity"]["accuracy_excluding_failures"]
+    assert block["n_queries"] == N - 2  # query 0 (q_error) and 2 (r_error); the refusal stays
+    assert all(r["n_common"] == N - 2 for r in block["contrasts"])
+    assert all(r["in_family"] is False for r in block["contrasts"])
+
+
+# --- confirmatory runs, families -----------------------------------------------------------------------------------
+
+
+def test_confirmatory_run_has_both_families_with_holm(tmp_path: Path) -> None:
+    out = analyze(build_run(N), tmp_path)
+    assert out.analysis["confirmatory"] is True
+    assert out.analysis["families"]["primary"]["m"] == 2
+    assert out.analysis["families"]["secondary"]["m"] == 6
+    primary = out.summary["contrasts"]["primary"]
+    assert [(e["system_a"], e["system_b"], e["metric"]) for e in primary] == [("B", "A", "hit@1"), ("C", "A", "hit@1")]
+    assert all(e["in_family"] and e["significant"] is not None for e in primary)
+    ps = sorted(r["p_value"] for r in out.analysis["families"]["primary"]["rows"])
+    adjusted = sorted(r["p_value_adjusted"] for r in out.analysis["families"]["primary"]["rows"])
+    assert math.isclose(adjusted[0], min(1.0, 2 * ps[0]), abs_tol=1e-9)  # Holm: smallest p times m
+    assert len(out.summary["contrasts"]["secondary"]) == 6
+    assert any(e["metric"] == "total_ms" for e in out.summary["contrasts"]["secondary"])
+    exploratory = out.summary["contrasts"]["exploratory"]
+    assert exploratory and all(e["in_family"] is False and e["p_value_adjusted"] is None and e["significant"] is None for e in exploratory)
+    assert {(e["system_a"], e["system_b"]) for e in exploratory} >= {("C", "B"), ("A+R", "A")}
+
+
+def test_discordant_counts_and_statistic_on_hit_rows(tmp_path: Path) -> None:
+    out = analyze(build_run(N), tmp_path)
+    row = _by(out.summary["contrasts"]["primary"], "B", "A", "hit@1")
+    assert (row["n_10"], row["n_01"]) == (20, 10)  # B-only right, A-only right
+    assert math.isclose(row["statistic"], row["delta"], abs_tol=1e-9)
+    assert _by(out.summary["contrasts"]["secondary"], "B", "A", "mrr@100")["n_10"] is None
+    latency = _by(out.summary["contrasts"]["secondary"], "B", "A", "total_ms")
+    assert latency["statistic"] is not None and latency["statistic"] >= 0.0  # a Wilcoxon W
+    assert "n_10" not in latency
+
+
+def test_observed_discordance_and_power_use_the_runs_own_n(tmp_path: Path) -> None:
+    out = analyze(build_run(N), tmp_path)
+    power = out.summary["power"]
+    assert power["n_groups"] == N
+    assert power["alpha"] == pytest.approx(0.025)
+    assert [e["d"] for e in power["mde_by_discordance"]] == [0.1, 0.2, 0.3]
+    assert power["mde_by_discordance"][0] == {"d": 0.1, "mde": None, "reachable": False}
+    assert power["observed_discordance"][0] == {"system_a": "B", "system_b": "A", "d": 0.75, "n_10": 20, "n_01": 10}
+    assert out.analysis["observed_discordance"] == power["observed_discordance"]
+
+
+def test_untestable_family_member_stops_unless_allowed(tmp_path: Path) -> None:
+    def edit(i: int, row: dict[str, Any]) -> None:
+        row.update(a_vlm_attempts=2)  # every query retried for A: A's latency set is empty
+
+    run = build_run(N, edit=edit)
+    with pytest.raises(DegenerateFamilyMemberError, match="total_ms"):
+        analyze(run, tmp_path)
+    out = analyze(run, tmp_path, allow_degenerate=True)
+    assert out.analysis["families"]["secondary"]["m"] == 6
+    degenerate = _by(out.summary["contrasts"]["secondary"], "B", "A", "total_ms")
+    assert degenerate["p_value"] == 1.0 and degenerate["n_common"] == 0
+    assert degenerate["statistic"] is None and degenerate["median_a"] is None
+    assert {(r["system_a"], r["metric"]) for r in out.analysis["degenerate_rows"]} >= {("B", "total_ms"), ("C", "total_ms")}
+    assert out.analysis["flags"]["allow_degenerate"] is True
+
+
+@pytest.mark.parametrize(
+    "config_args",
+    [
+        {"query_set": "spin"},
+        {"gallery": "small-mvr"},
+        {"run_mode": "smoke", "is_smoke": True},
+    ],
+)
+def test_other_runs_are_not_confirmatory_and_have_no_families(tmp_path: Path, config_args: dict[str, Any]) -> None:
+    out = analyze(build_run(20, **config_args), tmp_path)
+    assert out.analysis["confirmatory"] is False and out.summary["flags"]["confirmatory"] is False
+    assert out.analysis["families"] == {}
+    assert out.summary["contrasts"]["primary"] == [] and out.summary["contrasts"]["secondary"] == []
+    assert out.summary["contrasts"]["exploratory"]
+    assert all(r["in_family"] is False and r["p_value_adjusted"] is None and r["significant"] is None for r in out.comparison)
+    assert all(r["in_family"] is False for r in out.latency_comparison)
+    assert out.summary["power"]["n_groups"] == 20  # power for the run's own query count
+
+
+def test_replay_of_a_measured_run_is_confirmatory_and_a_replay_of_smoke_is_not(tmp_path: Path) -> None:
+    assert analyze(build_run(N, run_mode="replay"), tmp_path).summary["flags"] == {
+        "allow_high_failure_rate": False, "is_replay": True, "is_smoke": False, "confirmatory": True,
+    }  # fmt: skip
+    smoke = analyze(build_run(20, run_mode="replay", is_smoke=True), tmp_path)
+    assert smoke.summary["flags"]["confirmatory"] is False and smoke.summary["flags"]["is_replay"] is True
+
+
+def test_variants_get_automatic_exploratory_contrasts(tmp_path: Path) -> None:
+    variants = ("a-large", "a+r-fast", "b-dinov2")
+    out = analyze(build_run(N, variants=variants), tmp_path)
+    pairs = {(e["system_a"], e["system_b"]) for e in out.summary["contrasts"]["exploratory"]}
+    assert {("a-large", "A"), ("a+r-fast", "A+R"), ("a+r-fast", "A"), ("b-dinov2", "B"), ("b-dinov2", "A")} <= pairs
+    assert len([1 for r in out.comparison if (r["system_a"], r["system_b"]) == ("a-large", "A")]) == 3  # once, not twice
+    assert all(not e["in_family"] for e in out.summary["contrasts"]["exploratory"])
+
+
+# --- smoke runs served from the cache --------------------------------------------------------------------------------
+
+
+def test_fully_cached_smoke_run_has_null_latency_and_no_nan(tmp_path: Path) -> None:
+    def edit(i: int, row: dict[str, Any]) -> None:
+        for column in list(row):
+            if column.endswith(("_attempts", "_ms_total", "_incl_retries")) or "_ms_" in column:
+                row[column] = None
+
+    run = build_run(20, edit=edit, variants=("b-dinov2",), run_mode="smoke", is_smoke=True)
+    run = type(run)(run.run_config, run.timestamp, run.per_query, run.rankings, [])  # no live call at all
+    out = analyze(run, tmp_path)
+    a = out.summary["systems"]["A"]
+    assert a["latency_ms"]["n_latency_eligible"] == 0
+    assert a["latency_ms"]["median"] == {"value": None, "ci_lo": None, "ci_high": None}
+    assert a["latency_ms"]["p95"]["value"] is None and a["latency_ms"]["p95"]["approximate"] is True
+    assert a["latency_ms"]["ecdf_ms"] == []
+    assert a["connection_reuse"]["share_fresh"] is None
+    assert a["latency_exclusions"]["cache_hit"] == 20
+    assert out.summary["systems"]["b-dinov2"]["cost_per_1000_usd"]["gpu_range"]["lower_bound"]["value"] is not None
+    for document in (out.summary, out.analysis):
+        json.dumps(document, allow_nan=False)  # raises on NaN
+    for rows in (out.comparison, out.latency_comparison, out.metrics):
+        assert all(not (isinstance(v, float) and math.isnan(v)) for r in rows for v in r.values())
+    assert out.latency_comparison and all(r["median_a"] is None for r in out.latency_comparison if r["metric"] == "total_ms")
+
+
+def test_open_weight_variant_gpu_cost_range(tmp_path: Path) -> None:
+    out = analyze(build_run(N, variants=("b-dinov2",)), tmp_path)
+    block = out.summary["systems"]["b-dinov2"]["cost_per_1000_usd"]
+    assert block["total"] is None and block["breakdown"] is None and block["ci_lo"] is None
+    assert block["n_completed"] == N
+    # 0.02 GPU seconds x 3.6 USD per hour = 2e-5 USD per query = 0.02 USD per 1,000 queries
+    assert block["gpu_range"]["lower_bound"]["value"] == pytest.approx(0.02)
+    assert block["gpu_range"]["dedicated"] == {"1000": pytest.approx(3.6 / (1000 / 24) * 1000), "10000": pytest.approx(3.6 / (10000 / 24) * 1000)}
+    assert out.summary["systems"]["b-dinov2"]["connection_reuse"] == {"share_fresh": None, "stale_reconnects": 0}
+    assert not any(c["system_a"] == "b-dinov2" for c in out.summary["cost_contrasts"])
+
+
+# --- product types, examples -----------------------------------------------------------------------------------------
+
+
+def test_product_type_breakdown_takes_the_top_types_by_count_then_name(tmp_path: Path) -> None:
+    types: dict[int, str | None] = {}
+    for i in range(N):
+        types[i] = "chair" if i < 10 else "table" if i < 20 else "lamp" if i < 25 else "desk" if i < 30 else None
+    out = analyze(build_run(N), tmp_path, types=types)
+    breakdown = out.summary["by_product_type"]
+    assert [(b["product_type"], b["n"]) for b in breakdown] == [("chair", 10), ("table", 10), ("desk", 5), ("lamp", 5)]
+    assert set(breakdown[0]["hit@1"]) == {"A", "B", "C"}
+    assert breakdown[0]["hit@1"]["A"]["value"] is not None  # a mean with a CI, no p-value anywhere
+
+
+def test_examples_follow_the_bucket_rule(tmp_path: Path) -> None:
+    out = analyze(build_run(N), tmp_path)
+    summary = out.summary
+    assert summary["example_bucket_sizes"] == {"b_over_a": 20, "a_over_b": 10, "c_over_a": 13, "a_over_c": 7}
+    examples = summary["examples"]
+    assert len(examples) == 8
+    assert len({e["query_id"] for e in examples}) == 8
+    assert [e["bucket"] for e in examples] == ["b_over_a"] * 3 + ["a_over_b"] + ["c_over_a"] * 3 + ["a_over_c"]
+    by_query = {r["query_id"]: r for r in out.metrics if r["variant"] == "A"}
+    for example in examples:
+        top3 = example["top3"]
+        assert len(top3["A"]) == 3 and len(top3["B"]) == 3
+        assert example["correct_product_id"] == f"P{int(example['query_id'][4:], 16):03d}@amazon.com"
+        assert example["group_size"] == 1
+        assert example["correct_image_path"].endswith("catalog_small/img" + str(int(example["query_id"][4:], 16)) + "a.jpg")
+        assert example["query_image_path"].endswith(example["query_id"] + ".jpg")
+        wrong = example["bucket"].endswith("_over_a") or example["bucket"] == "a_over_b" and False
+        if example["bucket"].endswith("_over_a"):
+            assert by_query[example["query_id"]]["hit@1"] == 0 and wrong
+
+
+def test_examples_are_deterministic_and_skip_transport_failures_but_keep_refusals(tmp_path: Path) -> None:
+    def edit(i: int, row: dict[str, Any]) -> None:
+        if i == 1:  # B right (i % 4 != 0), A wrong (odd): would be a b_over_a candidate; an A transport failure
+            row.update(a_error="http_503", a_vlm_attempts=4, a_embed_attempts=0, r_attempts=0, a_ms_total=None, r_ms_total=None)
+        if i == 3:  # a refusal stays eligible and is shown with an empty A list
+            row.update(a_refused=True, a_embed_attempts=0, r_attempts=0, a_ms_total=None, r_ms_total=None)
+
+    run = build_run(N, edit=edit)
+    first = analyze(run, tmp_path, allow_high_failure_rate=True)
+    again = analyze(run, tmp_path, allow_high_failure_rate=True)
+    assert first.summary["examples"] == again.summary["examples"]
+    sizes = first.summary["example_bucket_sizes"]
+    assert sizes == {"b_over_a": 19, "a_over_b": 10, "c_over_a": 12, "a_over_c": 7}  # query 1 is in no bucket
+    assert qid(1) not in {e["query_id"] for e in first.summary["examples"]}
+    # with room for every member, the refused query 3 (B right, A wrong) is shown with an empty A list
+    settings, prices, _ = settings_and_prices(tmp_path)
+    big = dataclasses.replace(settings, examples=ReportExamples(100, 100, 100, 100))
+    out = analyze_run(run, prepared(N), {}, prices, big, Flags(True, False), variability=None, analyzed_at="x")
+    (refused,) = [e for e in out.summary["examples"] if e["query_id"] == qid(3)]
+    assert refused["a_refused"] is True and refused["top3"]["A"] == [] and len(refused["top3"]["B"]) == 3
+    ids = [e["query_id"] for e in out.summary["examples"]]
+    assert len(ids) == len(set(ids))  # a query is shown once, in the first bucket that wants it
+
+
+def test_example_quotas_come_from_config_and_buckets_may_run_dry(tmp_path: Path) -> None:
+    hits = {"A": lambda i: True, "B": lambda i: True, "C": lambda i: i < 2}  # C is never right where A is wrong
+    out = analyze(build_run(N, hits=hits), tmp_path)
+    assert out.summary["example_bucket_sizes"] == {"b_over_a": 0, "a_over_b": 0, "c_over_a": 0, "a_over_c": N - 2}
+    assert [e["bucket"] for e in out.summary["examples"]] == ["a_over_c"]
+
+
+# --- shape of the outputs --------------------------------------------------------------------------------------------
+
+
+def test_analysis_twice_gives_identical_documents(tmp_path: Path) -> None:
+    run = build_run(N, variants=("a-large", "a+r-fast"))
+    first, second = analyze(run, tmp_path), analyze(run, tmp_path)
+    assert json.dumps(first.summary, sort_keys=True) == json.dumps(second.summary, sort_keys=True)
+    assert json.dumps(first.analysis, sort_keys=True) == json.dumps(second.analysis, sort_keys=True)
+    assert (first.metrics, first.comparison, first.latency_comparison) == (second.metrics, second.comparison, second.latency_comparison)
+
+
+def test_documents_are_strict_json_and_have_the_designed_keys(tmp_path: Path) -> None:
+    out = analyze(build_run(N, variants=("a-large", "a+r-fast")), tmp_path)
+    json.dumps(out.summary, allow_nan=False)
+    json.dumps(out.analysis, allow_nan=False)
+    assert set(out.summary) == {
+        "run_id", "replay_of", "query_set", "gallery", "n_queries", "systems", "actual_spend_usd", "manifest", "contrasts",
+        "cost_contrasts", "indexing_cost", "example_bucket_sizes", "examples", "power", "by_product_type", "sensitivity",
+        "variability", "flags",
+    }  # fmt: skip
+    assert set(out.analysis) == {
+        "run_id", "analyzed_at", "confirmatory", "flags", "stats_settings", "families", "common_subsets", "degenerate_rows",
+        "cost_tables", "observed_discordance", "caption_variability",
+    }  # fmt: skip
+    assert out.summary["variability"] is None and out.analysis["caption_variability"] is None
+    assert set(out.summary["systems"]) == {"A", "A+R", "B", "C", "a-large", "a+r-fast"}
+    a = out.summary["systems"]["A"]
+    assert set(a) == {
+        "hit@1", "hit@5", "mrr@100", "hit@100", "latency_ms", "connection_reuse", "cost_per_1000_usd", "failures", "refusals",
+        "retries", "latency_exclusions", "refused_query_ids",
+    }  # fmt: skip
+    assert set(a["latency_ms"]) == {"n_latency_eligible", "median", "p95", "ecdf_ms", "stages"}
+    assert set(a["latency_ms"]["stages"]) == {"caption", "embed", "search"}
+    assert set(out.summary["systems"]["A+R"]["latency_ms"]["stages"]) == {"caption", "embed", "search", "rerank"}
+    assert set(out.summary["systems"]["B"]["latency_ms"]["stages"]) == {"embed", "search"}
+    assert a["latency_ms"]["ecdf_ms"] == sorted(a["latency_ms"]["ecdf_ms"])
+    assert out.analysis["analyzed_at"] == "2026-12-14T10:22:31Z"
+
+
+def test_a_run_without_queries_or_with_unknown_prices_is_refused(tmp_path: Path) -> None:
+    empty = build_run(N)
+    empty = type(empty)(empty.run_config, empty.timestamp, [], empty.rankings, empty.calls)
+    with pytest.raises(AnalysisError, match="no measured queries"):
+        analyze(empty, tmp_path)
+    settings, prices, _ = settings_and_prices(tmp_path)
+    run = build_run(N, billing_unit="search_units")
+    with pytest.raises(ConfigError, match="factor of 1,000"):
+        analyze_run(
+            run, prepared(N), {}, prices, settings, Flags(False, False), variability=None, analyzed_at="x"
+        )

@@ -172,6 +172,7 @@ class ComparisonResult:
     significant: bool | None
     n_common: int
     note: str | None = None
+    statistic: float | None = None
 
 
 @dataclass(frozen=True)
@@ -194,6 +195,7 @@ class LatencyComparisonResult:
     significant: bool | None
     n_common: int
     note: str | None = None
+    statistic: float | None = None
 
 
 @dataclass(frozen=True)
@@ -329,6 +331,7 @@ class Comparator:
                 p_value=1.0,
                 significant_raw=False,
                 note=NOTE_EMPTY_PAIRED_SET,
+                statistic=None,
             )
         if _all_zero(deltas):
             equal_value = float(np.mean(a_arr))  # every delta is 0, so the means are equal
@@ -341,6 +344,7 @@ class Comparator:
                 p_value=1.0,
                 significant_raw=False,
                 note=NOTE_ALL_ZERO_DELTA,
+                statistic=0.0,  # a sentinel (DESIGN.md §10.4)
             )
         ci_lo, ci_high = self._bootstrap_ci(deltas, _resampled_mean)
         p_value = self._permutation_p_value(deltas)
@@ -353,6 +357,7 @@ class Comparator:
             p_value=p_value,
             significant_raw=p_value <= self._cfg.alpha,
             note=None,
+            statistic=float(np.mean(deltas)),
         )
 
     def _compare_latency_one(
@@ -389,6 +394,7 @@ class Comparator:
                 p_value=1.0,
                 significant_raw=False,
                 note=NOTE_EMPTY_PAIRED_SET,
+                statistic=None,
             )
         median_a, median_b = float(np.median(ms_a)), float(np.median(ms_b))
         share_first_faster = float(np.mean(ms_a < ms_b))
@@ -403,9 +409,10 @@ class Comparator:
                 p_value=1.0,
                 significant_raw=False,
                 note=NOTE_ALL_ZERO_DELTA,
+                statistic=0.0,  # a sentinel, not a Wilcoxon W (DESIGN.md §10.4)
             )
         ci_lo, ci_high = self._bootstrap_ci(deltas, _resampled_median)
-        p_value = self._wilcoxon_p_value(deltas)
+        statistic, p_value = self._wilcoxon(deltas)
         return row(
             median_a=median_a,
             median_b=median_b,
@@ -416,6 +423,7 @@ class Comparator:
             p_value=p_value,
             significant_raw=p_value <= self._cfg.alpha,
             note=None,
+            statistic=statistic,
         )
 
     # --- intervals and tests -----------------------------------------------------------------
@@ -434,7 +442,8 @@ class Comparator:
         ci_lo, ci_high = np.percentile(resampled, [tail, 100.0 - tail])
         return float(ci_lo), float(ci_high)
 
-    def _wilcoxon_p_value(self, deltas: _Float) -> float:
+    def _wilcoxon(self, deltas: _Float) -> tuple[float, float]:
+        """``(statistic, p-value)`` of the pinned two-sided Wilcoxon signed-rank test."""
         cfg = self._cfg
         result = scipy_stats.wilcoxon(
             deltas,
@@ -443,7 +452,7 @@ class Comparator:
             alternative="two-sided",
             method=cfg.wilcoxon_method,
         )
-        return float(result.pvalue)
+        return float(result.statistic), float(result.pvalue)
 
     def _permutation_p_value(self, deltas: _Float) -> float:
         """Two-sided sign-flip permutation p-value on ``mean(delta)``, add-one (DESIGN.md §6.3).

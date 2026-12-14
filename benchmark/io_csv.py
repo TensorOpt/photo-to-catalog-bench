@@ -11,6 +11,10 @@ One writer per artifact of a run directory, each naming its file with the run's 
 - :func:`write_latency_comparison_csv` -> ``latency_comparison_{ts}.csv``
 - :func:`write_run_config`            -> ``run_config_{ts}.json`` (and :func:`update_run_config`, which adds the diagnostics)
 - :func:`write_query_vectors_npz`     -> ``query_vectors_{ts}.npz``
+- :func:`write_analysis_json`, :func:`write_summary_json` -> ``analysis_{ts}.json``, ``summary.json`` (strict JSON)
+
+and the readers ``analyze`` uses on a materialised run: :func:`read_per_query_csv`, :func:`read_results_csv`,
+:func:`read_calls_jsonl`, :func:`read_variability_csv`.
 
 and the prepared-data files of ``bench data prepare`` (DESIGN.md §3.7), which have no timestamp and are
 sorted as the contract says:
@@ -580,6 +584,9 @@ def _redact_secrets(node: Any, *, secret: bool = False) -> Any:
 #: File names of prepared files that later commands read (DESIGN.md §3.7); the one home of writers and readers.
 PRODUCTS_NAME = "products.jsonl"
 CATALOG_IMAGES_NAME = "catalog_images.csv"
+GROUPS_NAME = "groups.csv"
+#: Directory of the small catalog images below ``data/prepared/`` (DESIGN.md §3.6, §3.7).
+CATALOG_SMALL_DIR = "catalog_small"
 
 #: Roles of a query (DESIGN.md §3.3, §3.7).
 ROLE_MEASURED, ROLE_WARMUP, ROLE_SMOKE = "measured", "warmup", "smoke"
@@ -619,7 +626,7 @@ def write_exclusions_csv(rows: Iterable[Mapping[str, Any]], output_dir: str | Pa
 def write_groups_csv(rows: Iterable[Mapping[str, Any]], output_dir: str | Path) -> Path:
     """Write ``groups.csv`` sorted by ``group_id, product_id``."""
     ordered = sorted(rows, key=lambda row: (row["group_id"], row["product_id"]))
-    return _write_table(GROUPS_HEADER, ordered, "groups.csv", output_dir)
+    return _write_table(GROUPS_HEADER, ordered, GROUPS_NAME, output_dir)
 
 
 def write_queries_csv(rows: Iterable[Mapping[str, Any]], query_set: str, output_dir: str | Path) -> Path:
@@ -663,3 +670,150 @@ def write_index_meta(meta: Mapping[str, Any], output_dir: str | Path) -> Path:
     """Write ``index_meta.json``: sorted keys, indented, no NaN, ending with a newline."""
     text = json.dumps(meta, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
     return _write_atomic(output_dir, INDEX_META_NAME, text + "\n")
+
+
+# --- readers of run files (DESIGN.md §5.2, §10.4) ----------------------------------------------
+
+_PER_QUERY_STR_COLUMNS = frozenset(
+    {"query_id", "group_id", "product_id", "view_id", "pipeline_order", "search_order", "rerank_order", "a_caption", "v_a_large_caption"}
+)
+_PER_QUERY_INT_COLUMNS = frozenset(
+    {"frame_index", "query_bytes", "query_width", "query_height", "session"}
+)
+
+
+def _per_query_kind(column: str) -> str:
+    """``str``, ``bool``, ``int`` or ``float``: the type of a ``per_query_{ts}.csv`` column (DESIGN.md §5.2)."""
+    if column in _PER_QUERY_STR_COLUMNS or column.endswith("_error"):
+        return "str"
+    if column.endswith(("_refused", "_truncated")):
+        return "bool"
+    if column in _PER_QUERY_INT_COLUMNS or column.endswith(("_attempts", "k_final", "n_images_kept")):
+        return "int"
+    return "float"
+
+
+def _read_cell(kind: str, cell: str, where: str) -> str | bool | int | float | None:
+    """One typed cell; the empty cell is ``None`` (the writers' encoding of a missing value)."""
+    if cell == "":
+        return None
+    try:
+        match kind:
+            case "str":
+                return cell
+            case "bool":
+                if cell not in ("true", "false"):
+                    raise ValueError(f"expected true or false, got {cell!r}")
+                return cell == "true"
+            case "int":
+                return int(cell)
+            case "float":
+                return float(cell)
+    except ValueError as exc:
+        raise ValueError(f"{where}: {exc}") from exc
+    raise ValueError(f"unknown cell kind {kind!r}")
+
+
+def read_per_query_csv(path: str | Path, variants: Sequence[str]) -> list[dict[str, Any]]:
+    """The rows of ``per_query_{ts}.csv`` with typed cells and ``None`` for an empty cell, in file order.
+
+    The header must equal :func:`per_query_header` of ``variants`` exactly; otherwise ``ValueError``.
+    """
+    path = Path(path)
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.reader(handle)
+        header = next(reader, None)
+        expected = list(per_query_header(variants))
+        if header != expected:
+            raise ValueError(f"{path}: the header differs from the per-query schema for variants {list(variants)}")
+        kinds = [_per_query_kind(column) for column in expected]
+        rows: list[dict[str, Any]] = []
+        for number, cells in enumerate(reader, start=2):
+            if len(cells) != len(expected):
+                raise ValueError(f"{path} line {number}: {len(cells)} cells, expected {len(expected)}")
+            rows.append(
+                {
+                    column: _read_cell(kind, cell, f"{path} line {number}, column {column}")
+                    for column, kind, cell in zip(expected, kinds, cells, strict=True)
+                }
+            )
+    return rows
+
+
+def read_results_csv(path: str | Path) -> dict[str, dict[str, list[tuple[str, float]]]]:
+    """``result_{ts}.csv`` as ``variant -> query_id -> [(product_id, score), ...]`` in rank order.
+
+    ``ValueError`` for another header, or positions that are not 1, 2, 3 ... per (variant, query).
+    A (variant, query) with no row (a failed or refused stage) is simply absent.
+    """
+    path = Path(path)
+    results: dict[str, dict[str, list[tuple[str, float]]]] = {}
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.reader(handle)
+        header = next(reader, None)
+        if header != list(RESULT_HEADER):
+            raise ValueError(f"{path}: the header differs from {list(RESULT_HEADER)}")
+        for number, cells in enumerate(reader, start=2):
+            if len(cells) != len(RESULT_HEADER):
+                raise ValueError(f"{path} line {number}: {len(cells)} cells, expected {len(RESULT_HEADER)}")
+            variant, query_id, product_id, score, position = cells
+            ranking = results.setdefault(variant, {}).setdefault(query_id, [])
+            try:
+                parsed = (int(position), float(score))
+            except ValueError as exc:
+                raise ValueError(f"{path} line {number}: {exc}") from exc
+            if parsed[0] != len(ranking) + 1:
+                raise ValueError(f"{path} line {number}: position {parsed[0]} follows {len(ranking)} rows of {variant} {query_id}")
+            ranking.append((product_id, parsed[1]))
+    return results
+
+
+def read_calls_jsonl(path: str | Path) -> list[dict[str, Any]]:
+    """The objects of ``calls_{ts}.jsonl`` in file order; ``ValueError`` for a line that is not an object with the call keys."""
+    path = Path(path)
+    calls: list[dict[str, Any]] = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        try:
+            call = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path} line {number}: not JSON ({exc})") from exc
+        if not isinstance(call, dict) or set(call) != CALL_KEYS:
+            raise ValueError(f"{path} line {number}: not a call object with the keys of DESIGN.md §10.4")
+        calls.append(call)
+    return calls
+
+
+VARIABILITY_HEADER: tuple[str, ...] = ("query_id", "repeat", "caption", "caption_truncated", "refused", "error")
+
+
+def read_variability_csv(path: str | Path) -> list[dict[str, Any]]:
+    """The rows of ``variability_{ts}.csv`` (DESIGN.md §5.8) with typed cells, ``None`` for an empty one."""
+    path = Path(path)
+    kinds = {"query_id": "str", "repeat": "int", "caption": "str", "caption_truncated": "bool", "refused": "bool", "error": "str"}
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.reader(handle)
+        if next(reader, None) != list(VARIABILITY_HEADER):
+            raise ValueError(f"{path}: the header differs from {list(VARIABILITY_HEADER)}")
+        rows: list[dict[str, Any]] = []
+        for number, cells in enumerate(reader, start=2):
+            if len(cells) != len(VARIABILITY_HEADER):
+                raise ValueError(f"{path} line {number}: {len(cells)} cells, expected {len(VARIABILITY_HEADER)}")
+            rows.append(
+                {c: _read_cell(kinds[c], cell, f"{path} line {number}, column {c}") for c, cell in zip(VARIABILITY_HEADER, cells, strict=True)}
+            )
+    return rows
+
+
+def write_analysis_json(analysis: Mapping[str, Any], timestamp: str, output_dir: str | Path) -> Path:
+    """Write ``analysis_{ts}.json``: strict JSON (no NaN), sorted keys, indented, ending with a newline."""
+    text = json.dumps(analysis, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    return _write_atomic(output_dir, f"analysis_{timestamp}.json", text + "\n")
+
+
+SUMMARY_NAME = "summary.json"
+
+
+def write_summary_json(summary: Mapping[str, Any], output_dir: str | Path) -> Path:
+    """Write ``summary.json``: strict JSON (``allow_nan=False``, a missing value is ``null``), sorted keys, indented."""
+    text = json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    return _write_atomic(output_dir, SUMMARY_NAME, text + "\n")
