@@ -149,7 +149,7 @@ def make_summary(
         "correct_product_id": "P-correct", "correct_item_name": "Blue chair", "correct_image_path": images["correct"], "group_size": 1,
     }
     return {
-        "run_id": RUN_ID, "replay_of": replay_of, "query_set": "mvr", "gallery": "full" if confirmatory else "small", "n_queries": 100,
+        "run_id": RUN_ID, "replay_of": replay_of, "query_set": "mvr", "gallery": "full" if confirmatory else "small-mvr", "n_queries": 100,
         "systems": systems,
         "actual_spend_usd": {"total": 12.5, "by_phase": {"warmup": 0.5, "measured": 12.0}, "gpu_seconds_total": 0.0},
         "manifest": {"run_mode": "measured", "variants": ["a-large"], "seed": 1, "models": {"embed": {"model_id": "embed-v5.0-pro"}}, "host": None},

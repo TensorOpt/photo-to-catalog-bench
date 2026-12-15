@@ -90,6 +90,19 @@ def test_an_unknown_query_set_is_a_report_error(tmp_path: Path) -> None:
         _build(tmp_path, mutate)
 
 
+def test_an_unknown_gallery_is_a_report_error(tmp_path: Path) -> None:
+    def mutate(summary: dict[str, Any]) -> None:
+        summary["gallery"] = "small"
+
+    with pytest.raises(ReportError, match="unknown gallery"):
+        _build(tmp_path, mutate)
+
+
+def test_the_spin_limitation_states_the_side_angle() -> None:
+    spin = query_photo_limitation("spin")
+    assert "45 to 135 degrees" in spin and "not documented" in spin and "work against" in spin
+
+
 def test_the_main_section_describes_the_test_set_in_plain_words(tmp_path: Path) -> None:
     _, text = _build(tmp_path)
     first = text.split("## Results")[0]

@@ -15,8 +15,9 @@ QUERY_PHOTOS = {
     ),
     "spin": (
         "The test photos are studio photos of the products on a turntable, not photos taken by customers: evenly lit, "
-        "sharp, without clutter, and close in style to the catalog images. This probably flatters searching the catalog "
-        "photos (B)."
+        "sharp, without clutter, and close in style to the catalog images, but taken from a side angle (45 to 135 "
+        "degrees from the start of the turntable sequence); which side of the product that shows is not documented. The "
+        "similar style probably flatters searching the catalog photos (B), the unusual angle may work against it."
     ),
 }
 
