@@ -628,3 +628,9 @@ So MPS gives correct vectors; the small differences are why vectors of different
 | Embedding one query photo, median | 62 ms | 196 ms |
 
 The estimates leave out reading, caching and indexing, and a build of many hours may slow down from heat.
+
+## Replay of the main run, `20261215T233545Z` (2026-12-16)
+
+`bench replay --run 20261215T150512Z`, its first use on a real run: exit 0, 1,164 queries searched again from the recorded captions and vectors in about 3 minutes, no model call, $0. `result_{ts}.csv` is byte-identical to the source's, and `analyze` gives the same numbers in every block; only the run ID, the replay fields, the manifest, the spend (0) and the variability block (not passed) differ. So the published accuracy results follow from the recorded vectors and indexes alone.
+
+The first attempt was refused, because `variants.a-large` was set in `config.yaml` after the main run, although that run had no variant. It ran with a copy of the config in which `a-large` is null, as it was at the time.
