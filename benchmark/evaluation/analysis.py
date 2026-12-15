@@ -476,14 +476,28 @@ def _system_block(
 # --- the analysis ------------------------------------------------------------------------------------------
 
 
+#: The VLM settings the manifest summary shows next to the provider and model ID (DESIGN.md §7.2).
+_VLM_MANIFEST_FIELDS = ("temperature", "max_tokens", "extra_params")
+
+
 def _manifest(run: RunInputs, prices: Prices) -> dict[str, Any]:
     """The manifest summary of DESIGN.md §7.2, copied from ``run_config_{ts}.json`` (secrets are never in it)."""
     config, snapshot = run.run_config, run.run_config["config"]
-    models = {}
+    models: dict[str, dict[str, Any]] = {}
     for name in ("embed", "rerank", "vlm"):
         block = snapshot["models"][name]
         models[name] = {k: block[k] for k in ("provider", "model_id") if k in block}
-    models["vlm"].update({k: snapshot["models"]["vlm"][k] for k in ("temperature", "max_tokens") if k in snapshot["models"]["vlm"]})
+    models["vlm"].update({k: snapshot["models"]["vlm"][k] for k in _VLM_MANIFEST_FIELDS if k in snapshot["models"]["vlm"]})
+    # The snapshot holds the variant already resolved by the config loader (fields set on it replace the inherited
+    # ones whole); only the listed fields are copied, so the key and URL never reach the summary.
+    if "a-large" in config["variants"]:
+        large = snapshot["variants"]["a-large"]["vlm"]
+        models["a-large"] = {k: large[k] for k in ("provider", "model_id", *_VLM_MANIFEST_FIELDS) if k in large}
+    if "a+r-fast" in config["variants"]:
+        models["a+r-fast"] = {
+            "provider": snapshot["models"]["rerank"]["provider"],
+            "model_id": snapshot["variants"]["a+r-fast"]["rerank_model_id"],
+        }
     return {
         "run_mode": config["run_mode"],
         "variants": list(config["variants"]),

@@ -352,6 +352,9 @@ def test_named_confirmatory_run_is_confirmatory_and_a_later_run_of_the_same_sett
 
 def test_null_confirmatory_run_keeps_the_rule_of_the_setting_alone(tmp_path: Path) -> None:
     assert _flags_of(build_run(N, run_id=LATER_RUN), tmp_path, None)["confirmatory"] is True
+    run = build_run(N, run_mode="replay", run_id="20261216T090000Z")
+    replay = dataclasses.replace(run, run_config={**run.run_config, "replay_of": FIRST_RUN})
+    assert _flags_of(replay, tmp_path, None)["confirmatory"] is True  # a real replay_of must not matter when null
 
 
 def test_replay_of_the_named_run_is_confirmatory_and_a_replay_of_another_run_is_not(tmp_path: Path) -> None:
@@ -715,3 +718,35 @@ def test_a_replay_without_calls_of_its_own_has_a_float_zero_actual_spend(tmp_pat
     spend = analyze(build_run(N, run_mode="replay"), tmp_path).summary["actual_spend_usd"]
     assert spend["by_phase"] == {} and isinstance(spend["total"], float)
     assert '"total": 0.0' in json.dumps(spend)
+
+
+def _variant_run(variants: tuple[str, ...]) -> Any:
+    run = build_run(N, variants=variants)
+    snapshot = run.run_config["config"]
+    snapshot["models"]["vlm"]["extra_params"] = {"thinking": {"type": "between_tools"}}
+    snapshot["variants"]["a-large"]["vlm"] = {
+        "provider": "anthropic", "model_id": "vlm-large-stub", "temperature": None, "max_tokens": 2000,
+        "extra_params": {"output_config": {"effort": "low"}}, "api_key": "${VLM_API_KEY}", "base_url": "https://x",
+    }  # fmt: skip
+    snapshot["models"]["rerank"]["provider"] = "cohere"
+    return run
+
+
+def test_manifest_models_name_the_api_variants_and_the_vlm_extra_params(tmp_path: Path) -> None:
+    models = analyze(_variant_run(("a-large", "a+r-fast", "b-dinov2")), tmp_path).summary["manifest"]["models"]
+    assert models["vlm"]["extra_params"] == {"thinking": {"type": "between_tools"}}
+    assert models["a-large"] == {
+        "provider": "anthropic", "model_id": "vlm-large-stub", "temperature": None, "max_tokens": 2000,
+        "extra_params": {"output_config": {"effort": "low"}},
+    }  # fmt: skip
+    assert models["a+r-fast"] == {"provider": "cohere", "model_id": "rerank-v5.0-fast"}
+    assert "b-dinov2" not in models  # open-weight variants are in resolved_models
+    assert "VLM_API_KEY" not in json.dumps(models)
+
+
+def test_manifest_models_have_only_the_variants_of_the_run_and_old_configs_work(tmp_path: Path) -> None:
+    assert set(analyze(_variant_run(()), tmp_path).summary["manifest"]["models"]) == {"embed", "rerank", "vlm"}
+    old = build_run(N)  # a snapshot without extra_params
+    del old.run_config["config"]["models"]["vlm"]["temperature"]
+    models = analyze(old, tmp_path).summary["manifest"]["models"]
+    assert "extra_params" not in models["vlm"] and "temperature" not in models["vlm"]

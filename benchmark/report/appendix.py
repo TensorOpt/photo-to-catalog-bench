@@ -431,8 +431,7 @@ def _variants(summary: Mapping[str, Any], related_runs: Sequence[str], run_links
     ]
     if related_runs:
         parts += [
-            ("Runs on a `small` gallery, the spin query set or the `original` resolution are separate runs with their own "
-            "analysis and report:"),
+            "Related runs, each with its own analysis and report; none of their figures are used here:",
             "",
             *(f"- [{md_escape(r)}]({run_links[r]})" for r in related_runs),
             "",

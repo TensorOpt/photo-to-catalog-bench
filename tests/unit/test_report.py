@@ -176,6 +176,20 @@ def test_high_failure_flag_is_stated(tmp_path: Path) -> None:
     assert "--allow-high-failure-rate" in text.split("## What was compared")[0]
 
 
+def test_related_runs_sentence_is_true_for_every_kind_of_run(tmp_path: Path) -> None:
+    _, text = _build(tmp_path, related=("20261214T110000Z",))
+    assert "Related runs, each with its own analysis and report; none of their figures are used here:" in text
+    assert "spin query set" not in text
+
+
+def test_not_confirmatory_sentence_names_direct_replays(tmp_path: Path) -> None:
+    _, text = _build(tmp_path, confirmatory=False)
+    assert (
+        "**Not confirmatory.** Only the one pre-registered run (the first measured MVR run on the full gallery at "
+        "small resolution, and its direct replays) is confirmatory;"
+    ) in text
+
+
 def test_related_runs_are_links_only(tmp_path: Path) -> None:
     _, text = _build(tmp_path, related=("20261214T110000Z", "spin-run_1"))
     assert "[20261214T110000Z](../../20261214T110000Z/report/report.md)" in text
