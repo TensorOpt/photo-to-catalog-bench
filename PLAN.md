@@ -49,7 +49,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M7.T1 | TO-245 | Build the `small-mvr` and `full` indexes (paid) | M3.T2, M4.T2 | signed off |
 | M7.T2 | TO-246 | Pin the VLM, its settings and prices (owner) | M1.T7, M3.T2 | signed off |
 | M7.T3 | TO-247 | Smoke run and end-to-end check (paid) | M7.T1, M7.T2, M5.T3, M6.T4 | signed off |
-| M7.T4 | TO-248 | Measured primary run, analysis and report (paid) | M7.T3 | done |
+| M7.T4 | TO-248 | Measured primary run, analysis and report (paid) | M7.T3 | validated |
 | M7.T5 | TO-249 | Optional runs: spin set, `small` gallery, variants, variability (paid) | M7.T4, M4.T3, M5.T4 | todo |
 | M7.T6 | TO-250 | Search-engine deployment path for the report (section 2 item 11) | M0.T1 | signed off |
 
@@ -653,13 +653,13 @@ These tasks spend money or need owner decisions; each starts only with the owner
 
 ### M7.T4: Measured primary run, analysis and report (TO-248)
 
-**Context.** The confirmatory result: MVR queries, `full` gallery, `small` resolution (§6.5, §9.5).
+**Context.** The confirmatory result: a measured run on the MVR queries, `full` gallery, `small` catalog resolution; the main paid run, which needs the owner's go-ahead on the printed estimate (§6.5, §7, §9.5 steps 5 and 7, §9.6).
 
 **Dependencies.** M7.T3.
 
-**Tasks.** `bench run --confirm-cost`, then `analyze` and `report`.
+**Tasks.** `bench run --confirm-cost` (estimate from the smoke run), then `bench analyze` and `bench report`. If search or aggregation code changes afterwards, use `bench replay` instead of a new live pass.
 
-**Acceptance criteria.** Failure rate within `max_failure_rate`; `confirmatory: true`; report generated with all sections of §7.
+**Acceptance criteria.** Failure rate within `max_failure_rate` for every main system; `analysis_{ts}.json -> confirmatory` is true and both families are filled; the report contains every section of §7.1 and §7.2.
 
 ### M7.T5: Optional runs (TO-249)
 
