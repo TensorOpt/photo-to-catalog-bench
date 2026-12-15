@@ -54,6 +54,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M7.T6 | TO-250 | Search-engine deployment path for the report (section 2 item 11) | M0.T1 | signed off |
 | M7.T7 | TO-259 | Larger caption model (`a-large`) with Claude Opus 5.5 (paid) | M7.T4 | todo |
 | M7.T8 | TO-260 | Open-weight variants on Apple GPUs (detect CUDA or MPS) | M4.T3 | todo |
+| M7.T9 | TO-261 | Check whether at least 1,000 real customer photos exist for our products | M2.T3 | todo |
 
 Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HTTP responses. M3.T2 and M7 spend money and need the owner's go-ahead (`CLAUDE.md`, Guardrails).
 
@@ -702,3 +703,13 @@ These tasks spend money or need owner decisions; each starts only with the owner
 **Tasks.** Detect the device once in `load_variant` (CUDA, then MPS, otherwise a config error); use it for the model, the copies and the synchronised timer; record it in the resolved model, the cache scope, the open-weight index hash and the GPU description; refuse `PYTORCH_ENABLE_MPS_FALLBACK=1` on MPS; update `CLAUDE.md` and the README.
 
 **Acceptance criteria.** Tests with fake libraries cover CUDA only, MPS only, both and neither; the MPS timer synchronises before and after the forward pass; an index or cached vector of one device is never used on the other, and a resume on another device is refused; the hash of a Cohere index is unchanged; the CUDA path keeps its behaviour; suite, lint and type check pass.
+
+### M7.T9: Real customer photos, feasibility (TO-261)
+
+**Context.** The queries are renders and turntable photos, not customer photos (§8). The Amazon Reviews 2023 dataset has photos posted with reviews, keyed by product ID. This task only finds out whether enough of them belong to our products (§3.1 to §3.4, §4.7, §6.7); it builds no query set and calls no paid model.
+
+**Dependencies.** M2.T3.
+
+**Tasks.** Record the dataset's licence and terms; ask the owner before downloading (six matching category files are 24.7 GB compressed, sizes read on 2026-12-15; they can be filtered while streaming, without storing them); confirm on a sample that ABO IDs and `asin` / `parent_asin` mean the same products, counting matches on each separately; count products with at least one photo, photos in total and the split by product type; on a seeded sample check that the links work and screen by hand for usable photos; record the result in `docs/data-notes.md`.
+
+**Acceptance criteria.** A clear yes or no on 1,000 usable photos with one photo per product, using the usable share of the screened sample; matched products and total photos are reported too; the licence finding covers use in the benchmark and display in a report, or says it is unresolved; no photo is committed.
