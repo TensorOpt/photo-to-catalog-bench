@@ -47,7 +47,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M6.T4 | TO-244 | `bench report` | M6.T3 | signed off |
 | M6.T5 | TO-257 | M6 audit fixes: replay drift, report settings and contents, DRY | M6.T1 to M6.T4, M5.T5, M4.T3 | signed off |
 | M7.T1 | TO-245 | Build the `small-mvr` and `full` indexes (paid) | M3.T2, M4.T2 | done |
-| M7.T2 | TO-246 | Pin the VLM, its settings and prices (owner) | M1.T7, M3.T2 | done |
+| M7.T2 | TO-246 | Pin the VLM, its settings and prices (owner) | M1.T7, M3.T2 | validated |
 | M7.T3 | TO-247 | Smoke run and end-to-end check (paid) | M7.T1, M7.T2, M5.T3, M6.T4 | todo |
 | M7.T4 | TO-248 | Measured primary run, analysis and report (paid) | M7.T3 | todo |
 | M7.T5 | TO-249 | Optional runs: spin set, `small` gallery, variants, variability (paid) | M7.T4, M4.T3, M5.T4 | todo |
@@ -637,19 +637,19 @@ These tasks spend money or need owner decisions; each starts only with the owner
 
 **Dependencies.** M1.T7, M3.T2.
 
-**Tasks.** Owner pins provider, model ID and base URL; confirm item 9 (refusal fields, reasoning, temperature, token-limit field) with 20 test captions; fill `prices.yaml`; record in `docs/data-notes.md`.
+**Tasks.** Owner pins provider, model ID and base URL; set `temperature`, `max_tokens`, `max_tokens_field` and `extra_params` from the pinned provider's documentation for item 9 (base64 JPEG input, token reporting, refusal and token-limit stops, default reasoning and how to turn it off, temperature support, token-limit field); fill `prices.yaml`; record the findings with their sources and dates in `docs/data-notes.md`, and list what the documentation leaves open. The 20 test captions of item 9 need a paid call on the reserved smoke queries, so they are checked by the smoke run (M7.T3, §9.5 step 4).
 
-**Acceptance criteria.** No `PIN_BEFORE_RUN` remains; 20 test captions are non-empty; prices have source and date.
+**Acceptance criteria.** No `PIN_BEFORE_RUN` remains in `config.yaml` or `prices.yaml`; `config.yaml` loads and the connector built for it by `make_captioner` (stubbed HTTP, no network) sends the model ID, `max_tokens`, `extra_params` and temperature setting (`null`: no `temperature` field) that `docs/data-notes.md` records; `require_run_prices` passes for the main systems (VLM `input` and `output` set); every VLM price has a source and a date; `docs/data-notes.md` records the item 9 findings with sources and dates and names the facts left to the smoke run.
 
 ### M7.T3: Smoke run and end-to-end check (TO-247)
 
-**Context.** The smoke run validates the whole chain on 20 reserved queries and is the source of the measured run's cost estimate (§9.5).
+**Context.** The smoke run validates the whole chain on 20 reserved queries and is the source of the measured run's cost estimate (§9.5). Its 20 captions are also the test captions of §2 item 9: they confirm the VLM settings pinned in M7.T2 and the facts its documentation left open.
 
 **Dependencies.** M7.T1, M7.T2, M5.T3, M6.T4.
 
-**Tasks.** `bench run --smoke --gallery small`; inspect captions and rankings; check fresh connections per host; `analyze` and `report` on the smoke run.
+**Tasks.** `bench run --smoke --gallery small`; inspect captions and rankings; check fresh connections per host; `analyze` and `report` on the smoke run; record in `docs/data-notes.md` what the 20 captions confirm of §2 item 9.
 
-**Acceptance criteria.** No `empty_output`; about one fresh connection per host; `estimate_eligible: true`; a smoke report headed as such.
+**Acceptance criteria.** No `empty_output`; the 20 captions are non-empty and none stopped at `max_tokens` (`a_caption_truncated` false); about one fresh connection per host; `estimate_eligible: true`; a smoke report headed as such; `docs/data-notes.md` records that the pinned VLM accepted the request as configured (the `anthropic-version` header and `extra_params` of M7.T2) and whether its reported input tokens include the image tokens.
 
 ### M7.T4: Measured primary run, analysis and report (TO-248)
 
