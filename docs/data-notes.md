@@ -407,3 +407,22 @@ Built on the owner's machine with `embed-v5.0-pro`, `output_dimension: 2048`, un
 `text-full-embed-v5.0-pro-f42dda98`, same settings and rate limit as the `small-mvr` builds: exit 0, 122,573 rows, 121,334 distinct documents, 1,266 calls (probe included), every call `ok` on the first attempt, wall time 4,057 s. Paid 14,366,660 tokens ($1.72); the 7,038 documents of the `small-mvr` index came from the cache, so the from-scratch usage is 15,391,662 tokens ($1.85; probe estimate 15,470,800 tokens, $1.86). A rerun reported the index complete and matching the settings.
 
 The `full` image probe (100 items) estimated 330,168 distinct images at about 18.0M tokens, $7.20 (`image-full-small-embed-v5.0-pro-bf1828c4`).
+
+## `full` image index built (2026-12-15)
+
+`image-full-small-embed-v5.0-pro-bf1828c4`, same settings and rate limit: exit 0, 583,194 rows, 330,168 distinct images, 3,442 paid calls (probe included), wall time 55,635 s (15.5 h, started 2026-12-14 23:56 CET). Paid 15,832,073 image tokens ($6.33); the 36,826 images of the `small-mvr` index came from the cache, so the from-scratch usage is 18,022,557 tokens ($7.21; probe estimate 18,008,500 tokens, $7.20), 54.6 tokens per image on average. A rerun reported the index complete and matching the settings.
+
+- **Timeouts:** 25 of 3,465 logged requests ended in the 30 s `timeout` and each succeeded on its second attempt; no other error, no 429, no rejected image. A timed-out request reports no usage, so `paid_usage` does not count it; whether Cohere billed any of them is not visible from the client (at most 25 batches, about 130,000 tokens, $0.05).
+- **Effective pace:** about 320 images per minute against the limit of 360: the limiter spaces requests as if each held a full batch, the batches that shared images with the `small-mvr` cache were smaller, and each timeout cost 30 s.
+
+### Indexing cost, all four indexes
+
+| Index | Distinct items | Paid tokens | Paid | From-scratch tokens | From scratch |
+|---|---:|---:|---:|---:|---:|
+| text `small-mvr` | 7,038 | 1,025,002 | $0.12 | 1,025,002 | $0.12 |
+| image `small-mvr` | 36,826 | 2,190,484 | $0.88 | 2,190,484 | $0.88 |
+| text `full` | 121,334 | 14,366,660 | $1.72 | 15,391,662 | $1.85 |
+| image `full` | 330,168 | 15,832,073 | $6.33 | 18,022,557 | $7.21 |
+| total | | | $9.05 | | |
+
+Text at $0.12 and image at $0.40 per 1M tokens (`prices.yaml`). The paid and from-scratch usage of each index is in its `index_meta.json`. The cache holds 330,168 image and 121,334 text embeddings (3.3 GB).
