@@ -490,6 +490,19 @@ Exploratory: 1,000 spin queries (real studio photos from a turntable), `full` ga
 - **A's first product** differs between repeats in 60% (95% CI 51 to 70).
 - **A's Hit@1** is not the same in every repeat in 7% (95% CI 2 to 12). Over these 100 queries A found the product first in 14, 16 and 19 cases in the three repeats, and in 18 in the measured run.
 
+## Small gallery run `20261215T183524Z` (2026-12-15)
+
+Exploratory: the 1,164 MVR queries of the measured run, searched in the `small-mvr` gallery (7,075 listings instead of 122,573), with `a+r-fast`. Exit 0, 0 failures, 1 retried timeout; spend $5.34 (estimate $5.47).
+
+| | A | A+R | `a+r-fast` | B | C |
+|---|---:|---:|---:|---:|---:|
+| Hit@1 | 23.8% | 23.6% | 22.7% | 43.2% | 19.0% |
+| Hit@5 | 44.5% | 42.2% | 41.5% | 61.6% | 37.0% |
+| Median response time | 2.35 s | 2.82 s | 2.75 s | 0.28 s | 0.27 s |
+| Cost per 1,000 searches | $2.61 | $3.85 | $3.17 | $0.10 | $0.10 |
+
+- B minus A on Hit@1: +19.4 points (95% CI 16.3 to 22.5), against +18.7 on the `full` gallery. Every system finds more in the smaller gallery, and the gap between A and B stays about the same.
+
 ## Temperature as a setting (read 2026-12-15)
 
 Asked after the caption variability run: could a VLM with `temperature: 0` give repeatable captions? Decision of the owner: no extra run, document the facts.
@@ -515,3 +528,12 @@ Asked after the caption variability run: could a VLM with `temperature: 0` give 
 **What it means for this benchmark:** the variation measured in run `20261215T182206Z` (first product differs in 60% of the photos, hit or miss in 7%) belongs to system A as it would be built today. B and C make no generative call.
 
 Sources: `platform.claude.com/docs/en/about-claude/model-deprecations`, `platform.claude.com/docs/en/api/migration-2026-10-21`, `platform.claude.com/docs/en/models/sonnet-5-5/migration-guide`, `aistudio.google.com/docs/changelog`, `aistudio.google.com/docs/whats-new-gemini-3.6`, `aistudio.google.com/docs/whats-new-gemini-3.5`, `developers.openai.com/api/docs/guides/latest-model/gpt-5.4.md`, `ai-sdk.dev/providers/ai-sdk-providers/openai.md`, `thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/`.
+
+## Real customer photos: licence of Amazon Reviews 2023 (read 2026-12-15)
+
+- **No licence for the data.** The Hugging Face card has no licence field, and the dataset site, the GitHub README and the lab's dataset page state no terms. The MIT licence in the GitHub repository covers the code.
+- **The only statement** is the maintainer's on Hugging Face (discussion 1, 2024-03-08): "we are not in a position to assign a license to this dataset or dictate the terms of its usage. We have made the dataset available primarily for research purposes."
+- **Photos are not mentioned** in any of these places. They were posted by customers on Amazon.
+- **Consequence:** counting matches uses only the review records. Whether the photos may be used as queries or sent to the Cohere and Anthropic APIs is unresolved, and so is showing them in a report; none of that happens before the owner decides.
+
+Sources: `github.com/hyp1231/AmazonReviews2023`, `huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023` (card and discussion 1), `amazon-reviews-2023.github.io`, `cseweb.ucsd.edu/~jmcauley/datasets.html`.
