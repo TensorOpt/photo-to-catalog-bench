@@ -53,6 +53,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M7.T5 | TO-249 | Optional runs: spin set, `small` gallery, variants, variability (paid) | M7.T4, M4.T3, M5.T4 | in progress |
 | M7.T6 | TO-250 | Search-engine deployment path for the report (section 2 item 11) | M0.T1 | signed off |
 | M7.T7 | TO-259 | Larger caption model (`a-large`) with Claude Opus 5.5 (paid) | M7.T4 | todo |
+| M7.T8 | TO-260 | Open-weight variants on Apple GPUs (detect CUDA or MPS) | M4.T3 | todo |
 
 Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HTTP responses. M3.T2 and M7 spend money and need the owner's go-ahead (`CLAUDE.md`, Guardrails).
 
@@ -691,3 +692,13 @@ These tasks spend money or need owner decisions; each starts only with the owner
 **Tasks.** Set `variants.a-large` and its price as confirmed by the owner; smoke run with `--variant a-large` and check for truncated, empty and refused captions; measured MVR run on the `full` gallery after the estimate; `analyze`, `report`, `docs/data-notes.md`; link it from the main report.
 
 **Acceptance criteria.** Settings and price are confirmed by the owner with their source; the run has its own report, marked exploratory, with `a-large` against A and B; the main report links it.
+
+### M7.T8: Open-weight variants on Apple GPUs (TO-260)
+
+**Context.** `b-dinov2` and `b-siglip2` name the CUDA device in code; PyTorch also supports Apple GPUs (§4.6, §4.8, §5.3, §5.7, §5.9, v2.8.66).
+
+**Dependencies.** M4.T3.
+
+**Tasks.** Detect the device once in `load_variant` (CUDA, then MPS, otherwise a config error); use it for the model, the copies and the synchronised timer; record it in the resolved model, the cache scope, the open-weight index hash and the GPU description; refuse `PYTORCH_ENABLE_MPS_FALLBACK=1` on MPS; update `CLAUDE.md` and the README.
+
+**Acceptance criteria.** Tests with fake libraries cover CUDA only, MPS only, both and neither; the MPS timer synchronises before and after the forward pass; an index or cached vector of one device is never used on the other, and a resume on another device is refused; the hash of a Cohere index is unchanged; the CUDA path keeps its behaviour; suite, lint and type check pass.
