@@ -52,6 +52,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M7.T4 | TO-248 | Measured primary run, analysis and report (paid) | M7.T3 | signed off |
 | M7.T5 | TO-249 | Optional runs: spin set, `small` gallery, variants, variability (paid) | M7.T4, M4.T3, M5.T4 | in progress |
 | M7.T6 | TO-250 | Search-engine deployment path for the report (section 2 item 11) | M0.T1 | signed off |
+| M7.T7 | TO-259 | Larger caption model (`a-large`) with Claude Opus 5.5 (paid) | M7.T4 | todo |
 
 Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HTTP responses. M3.T2 and M7 spend money and need the owner's go-ahead (`CLAUDE.md`, Guardrails).
 
@@ -680,3 +681,13 @@ These tasks spend money or need owner decisions; each starts only with the owner
 **Tasks.** Find the Elasticsearch versions the target platform's customers run, the status of the multimodal `embedding` inference task, and whether Elastic's Cohere service accepts image input; record with sources in `docs/data-notes.md`.
 
 **Acceptance criteria.** Each question is answered with a cited source and lookup date, or marked unconfirmed with the reason.
+
+### M7.T7: Larger caption model, `a-large` (TO-259)
+
+**Context.** Does a larger caption model narrow the gap between A and B? Asked for by the owner on 2026-12-15, after the measured run, so it is exploratory and the confirmatory run stays as it is (§4.6, §6.5). Claude Opus 5.5 cannot turn thinking off, so it gets its own effort level and token limit.
+
+**Dependencies.** M7.T4.
+
+**Tasks.** Set `variants.a-large` and its price as confirmed by the owner; smoke run with `--variant a-large` and check for truncated, empty and refused captions; measured MVR run on the `full` gallery after the estimate; `analyze`, `report`, `docs/data-notes.md`; link it from the main report.
+
+**Acceptance criteria.** Settings and price are confirmed by the owner with their source; the run has its own report, marked exploratory, with `a-large` against A and B; the main report links it.
