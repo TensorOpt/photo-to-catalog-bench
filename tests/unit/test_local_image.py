@@ -62,7 +62,7 @@ def wide_object() -> Image.Image:
     return image
 
 
-def resolved(variant: str = "b-dinov2", *, size: int = 224, dimension: int = DIM) -> ResolvedVariant:
+def resolved(variant: str = "b-dinov2", *, size: int = 224, dimension: int = DIM, device: str = "cuda") -> ResolvedVariant:
     return ResolvedVariant(
         variant=variant,
         hf_model="facebook/dinov2-large" if variant == "b-dinov2" else "google/siglip2-so400m-patch14-384",
@@ -71,6 +71,7 @@ def resolved(variant: str = "b-dinov2", *, size: int = 224, dimension: int = DIM
         resample=3 if variant == "b-dinov2" else 2,
         dimension=dimension,
         image_size=size,
+        device=device,
     )
 
 
@@ -388,6 +389,13 @@ def test_a_failed_call_leaves_no_stale_metadata() -> None:
     assert embedder.read_call() is None
 
 
+def test_the_cache_scope_holds_the_device_so_the_devices_never_share_an_entry() -> None:
+    cuda = LocalImageEmbedder(resolved(), FakeBackend([]), batch_size=1).cache_scope()
+    mps = LocalImageEmbedder(resolved(device="mps"), FakeBackend([]), batch_size=1).cache_scope()
+    assert cuda.params["device"] == "cuda" and mps.params["device"] == "mps"
+    assert cuda.request({"x": 1}) != mps.request({"x": 1})
+
+
 def test_the_cache_scope_names_the_resolved_revision() -> None:
     embedder, _, _ = make_embedder()
     scope = embedder.cache_scope()
@@ -396,7 +404,7 @@ def test_the_cache_scope_names_the_resolved_revision() -> None:
     assert thaw(scope.params["preprocess"]) == preprocess_settings(224, 3)
     assert scope.params["dtype"] == "fp16" and scope.params["processor_class"] == "BitImageProcessorPil"
     other = LocalImageEmbedder(
-        ResolvedVariant("b-dinov2", "facebook/dinov2-large", "f" * 40, "BitImageProcessorPil", 3, DIM, 224),
+        ResolvedVariant("b-dinov2", "facebook/dinov2-large", "f" * 40, "BitImageProcessorPil", 3, DIM, 224, "cuda"),
         FakeBackend([]),
         batch_size=1,
     ).cache_scope()
@@ -438,15 +446,17 @@ class FakePixels:
 class FakeTorch:
     float16 = "float16-dtype"
 
-    def __init__(self, log: list[Any], *, cuda: bool = True) -> None:
+    def __init__(self, log: list[Any], *, cuda: bool = True, mps: bool = False) -> None:
         self.log = log
         self.__version__ = "9.9.9"
-        self.version = SimpleNamespace(cuda="12.4")
+        self.version = SimpleNamespace(cuda="12.4" if cuda else None)
         self.cuda = SimpleNamespace(
             synchronize=lambda: log.append("cuda.synchronize"),
             is_available=lambda: cuda,
             get_device_name=lambda index: f"Fake GPU {index}",
         )
+        self.mps = SimpleNamespace(synchronize=lambda: log.append("mps.synchronize"))
+        self.backends = SimpleNamespace(mps=SimpleNamespace(is_available=lambda: mps))
 
     @contextmanager
     def inference_mode(self) -> Any:
@@ -511,6 +521,31 @@ def test_synchronize_is_the_cuda_synchronize() -> None:
     assert log == ["cuda.synchronize"]
 
 
+def test_synchronize_on_mps_is_the_mps_synchronize() -> None:
+    log: list[Any] = []
+    backend = TorchBackend(variant="b-siglip2", torch=FakeTorch(log, cuda=False, mps=True), processor=FakeProcessor(log), model=FakeModel(log, None), device="mps")
+    backend.synchronize()
+    assert log == ["mps.synchronize"]
+
+
+def test_an_unknown_device_is_refused_by_the_backend() -> None:
+    log: list[Any] = []
+    with pytest.raises(ValueError, match="cpu"):
+        TorchBackend(variant="b-dinov2", torch=FakeTorch(log), processor=FakeProcessor(log), model=FakeModel(log, None), device="cpu")
+
+
+def test_forward_copies_to_mps_and_the_timed_interval_is_synchronised_on_both_sides() -> None:
+    log: list[Any] = []
+    hidden = FakeTensor(np.ones((1, 3, DIM), dtype=np.float16), log)
+    model = FakeModel(log, SimpleNamespace(last_hidden_state=hidden))
+    backend = TorchBackend(variant="b-dinov2", torch=FakeTorch(log, cuda=False, mps=True), processor=FakeProcessor(log), model=model, device="mps")
+    embedder = LocalImageEmbedder(resolved(device="mps"), backend, batch_size=1)
+    embedder.embed_image_queries([png(wide_object())])
+    synchronizes = [i for i, entry in enumerate(log) if entry == "mps.synchronize"]
+    assert len(synchronizes) == 2 and "cuda.synchronize" not in log
+    assert synchronizes[0] < log.index(("to", "mps", "float16-dtype")) < log.index(("model", ["pixel_values"])) < synchronizes[1]
+
+
 # --- load_variant with fake libraries -----------------------------------------------------------------------------
 
 
@@ -551,18 +586,21 @@ def fake_libraries(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     hub.HfApi = FakeApi  # type: ignore[attr-defined]
     torch = types.ModuleType("torch")
     fake = FakeTorch(log)
-    for name in ("float16", "version", "cuda", "inference_mode", "__version__"):
+    for name in ("float16", "version", "cuda", "mps", "backends", "inference_mode", "__version__"):
         setattr(torch, name, getattr(fake, name))
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "transformers", transformers)
     monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
     monkeypatch.setattr(local_image, "_driver_version", lambda: "550.54.15")
+    monkeypatch.setattr(local_image, "_chip_name", lambda: "Apple M4 Max")
+    monkeypatch.setattr(local_image, "_macos_version", lambda: "15.4.1")
+    monkeypatch.delenv("PYTORCH_ENABLE_MPS_FALLBACK", raising=False)
     return log
 
 
 def test_load_resolves_the_revision_to_a_sha_and_pins_the_files_to_it(fake_libraries: list[Any]) -> None:
     loaded = load_variant("b-dinov2", variant_config())
-    assert loaded.resolved == ResolvedVariant("b-dinov2", "facebook/dinov2-large", SHA, "BitImageProcessorPil", 3, 1024, 224)
+    assert loaded.resolved == ResolvedVariant("b-dinov2", "facebook/dinov2-large", SHA, "BitImageProcessorPil", 3, 1024, 224, "cuda")
     assert type(loaded.resolved.resample) is int  # int(), not Pillow's enum
     assert ("resolve_revision", "facebook/dinov2-large", None) in fake_libraries
     loads = {entry[0]: entry for entry in fake_libraries if isinstance(entry, tuple) and entry[0] in ("AutoModel", "BitImageProcessorPil")}
@@ -597,7 +635,8 @@ def test_siglip2_loads_only_the_vision_tower_with_its_own_processor(fake_librari
 def test_the_gpu_description_records_type_driver_cuda_and_versions(fake_libraries: list[Any]) -> None:
     gpu = load_variant("b-dinov2", variant_config()).gpu
     assert gpu == {
-        "type": "Fake GPU 0", "driver": "550.54.15", "cuda": "12.4", "torch": "9.9.9", "transformers": "5.27.1", "dtype": "fp16",
+        "device": "cuda", "type": "Fake GPU 0", "driver": "550.54.15", "cuda": "12.4", "torch": "9.9.9", "transformers": "5.27.1",
+        "dtype": "fp16",
     }  # fmt: skip
 
 
@@ -611,10 +650,95 @@ def test_a_revision_that_is_not_a_commit_sha_is_refused(fake_libraries: list[Any
         load_variant("b-dinov2", variant_config())
 
 
-def test_loading_without_a_cuda_device_is_a_config_error(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys.modules["torch"].cuda, "is_available", lambda: False)
-    with pytest.raises(ConfigError, match="CUDA"):
+def set_devices(monkeypatch: pytest.MonkeyPatch, *, cuda: bool, mps: bool) -> None:
+    torch = sys.modules["torch"]
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: mps)
+    torch.version = SimpleNamespace(cuda="12.4" if cuda else None)
+
+
+def test_loading_without_any_device_is_a_config_error_naming_both(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    set_devices(monkeypatch, cuda=False, mps=False)
+    with pytest.raises(ConfigError, match="CUDA.*MPS"):
         load_variant("b-dinov2", variant_config())
+    assert not any(isinstance(entry, tuple) and entry[0] == "AutoModel" for entry in fake_libraries)  # nothing was loaded
+
+
+def test_cuda_only_loads_on_cuda(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    set_devices(monkeypatch, cuda=True, mps=False)
+    loaded = load_variant("b-dinov2", variant_config())
+    assert loaded.resolved.device == "cuda" and ("model.to", "cuda") in fake_libraries
+    assert loaded.gpu["device"] == "cuda"
+
+
+def test_mps_only_loads_on_mps_and_describes_the_mac(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    set_devices(monkeypatch, cuda=False, mps=True)
+    loaded = load_variant("b-dinov2", variant_config())
+    assert loaded.resolved.device == "mps"
+    assert ("model.to", "mps") in fake_libraries and ("model.to", "cuda") not in fake_libraries
+    assert loaded.gpu == {
+        "device": "mps", "type": "Apple M4 Max", "driver": "15.4.1", "cuda": None, "torch": "9.9.9", "transformers": "5.27.1",
+        "dtype": "fp16",
+    }  # fmt: skip
+
+
+def test_cuda_wins_when_both_are_available(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    set_devices(monkeypatch, cuda=True, mps=True)
+    assert load_variant("b-siglip2", OpenWeightVariant("google/siglip2-so400m-patch14-384", None, "fp16", "pad", 384, 64)).resolved.device == "cuda"
+
+
+def test_the_device_is_in_the_record_of_a_resolved_model() -> None:
+    assert resolved(device="mps").record()["device"] == "mps"
+    assert resolved().record() == {
+        "hf_model": "facebook/dinov2-large", "revision": SHA, "processor_class": "BitImageProcessorPil", "dimension": DIM, "device": "cuda",
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("value", ["1"])
+def test_mps_refuses_the_cpu_fallback_switch(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    set_devices(monkeypatch, cuda=False, mps=True)
+    monkeypatch.setenv("PYTORCH_ENABLE_MPS_FALLBACK", value)
+    with pytest.raises(ConfigError, match="PYTORCH_ENABLE_MPS_FALLBACK"):
+        load_variant("b-dinov2", variant_config())
+    assert not any(isinstance(entry, tuple) and entry[0] == "AutoModel" for entry in fake_libraries)
+
+
+@pytest.mark.parametrize("value", [None, "0", ""])
+def test_mps_runs_without_the_cpu_fallback_switch(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
+    set_devices(monkeypatch, cuda=False, mps=True)
+    if value is not None:
+        monkeypatch.setenv("PYTORCH_ENABLE_MPS_FALLBACK", value)
+    assert load_variant("b-dinov2", variant_config()).resolved.device == "mps"
+
+
+def test_cuda_ignores_the_mps_fallback_switch(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    set_devices(monkeypatch, cuda=True, mps=False)
+    monkeypatch.setenv("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+    assert load_variant("b-dinov2", variant_config()).resolved.device == "cuda"
+
+
+def test_the_mps_description_needs_the_chip_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(command: list[str], **kwargs: Any) -> Any:
+        assert command == ["sysctl", "-n", "machdep.cpu.brand_string"]
+        return SimpleNamespace(stdout="Apple M4 Max\n")
+
+    monkeypatch.setattr(local_image.subprocess, "run", run)
+    assert local_image._chip_name() == "Apple M4 Max"
+
+    def broken(command: list[str], **kwargs: Any) -> Any:
+        raise OSError("no sysctl")
+
+    monkeypatch.setattr(local_image.subprocess, "run", broken)
+    with pytest.raises(ConfigError, match="sysctl"):
+        local_image._chip_name()
+
+
+def test_the_macos_version_is_the_driver(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(local_image.platform, "mac_ver", lambda: ("15.4.1", ("", "", ""), "arm64"))
+    assert local_image._macos_version() == "15.4.1"
+    monkeypatch.setattr(local_image.platform, "mac_ver", lambda: ("", ("", "", ""), ""))
+    with pytest.raises(ConfigError, match="macOS"):
+        local_image._macos_version()
 
 
 def test_a_variant_that_is_not_open_weight_is_refused(fake_libraries: list[Any]) -> None:

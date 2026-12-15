@@ -13,13 +13,17 @@ default test run needs neither.
   a 2D tensor (not the output object ``get_image_features`` returns). The fp16 output is copied to the CPU and cast to
   float32 before the client-side L2 normalisation.
 - **Timing** (inside the connector, never around a caching decorator): ``ms_preprocess`` covers decoding, padding and the
-  processor on the CPU; ``ms_embed`` starts after a ``torch.cuda.synchronize()`` and covers the host-to-device copy, the
-  forward pass and the device-to-host copy, ending after another synchronise. GPU seconds are ``ms_embed / 1000``.
+  processor on the CPU; ``ms_embed`` starts after a synchronise of the device (``torch.cuda.synchronize()`` or
+  ``torch.mps.synchronize()``) and covers the host-to-device copy, the forward pass and the device-to-host copy, ending
+  after another synchronise. GPU seconds are ``ms_embed / 1000``.
+- **Device** (DESIGN.md §4.6): ``cuda`` if available, otherwise ``mps``, detected once in :func:`load_variant`.
 """
 
 from __future__ import annotations
 
 import io
+import os
+import platform
 import re
 import subprocess
 import time
@@ -53,8 +57,12 @@ PROCESSOR_CLASS = {VARIANT_DINOV2: "BitImageProcessorPil", VARIANT_SIGLIP2: "Sig
 #: The feature each variant takes from the model output (recorded in the cache scope, so a change misses the cache).
 FEATURE = {VARIANT_DINOV2: "last_hidden_state[:, 0]", VARIANT_SIGLIP2: "pooler_output"}
 _FP16 = "fp16"
-#: The model runs on the first CUDA device (DESIGN.md §4.6).
-DEVICE = "cuda"
+#: The two devices a variant runs on (DESIGN.md §4.6): the first CUDA device, or Apple's GPU through MPS.
+DEVICE_CUDA = "cuda"
+DEVICE_MPS = "mps"
+DEVICES = (DEVICE_CUDA, DEVICE_MPS)
+#: With this set to ``1`` PyTorch runs operations MPS lacks on the CPU without saying so (DESIGN.md §4.6).
+MPS_FALLBACK_ENV = "PYTORCH_ENABLE_MPS_FALLBACK"
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -134,7 +142,8 @@ class ResolvedVariant:
     """What loading a variant's model resolved, and what the index hash and the run config record (DESIGN.md §4.8, §5.7).
 
     ``revision`` is the exact commit SHA, never null; ``resample`` the processor's filter as a plain int;
-    ``dimension`` the feature length (the model's hidden size).
+    ``dimension`` the feature length (the model's hidden size); ``device`` the one :func:`load_variant` detected
+    (``cuda`` or ``mps``), which is in the index hash and the cache scope.
     """
 
     variant: str
@@ -144,6 +153,7 @@ class ResolvedVariant:
     resample: int
     dimension: int
     image_size: int
+    device: str
 
     def record(self) -> dict[str, Any]:
         """The ``resolved_models`` entry of ``run_config_{ts}.json`` (DESIGN.md §10.4).
@@ -155,6 +165,7 @@ class ResolvedVariant:
             "revision": self.revision,
             "processor_class": self.processor_class,
             "dimension": self.dimension,
+            "device": self.device,
         }
 
 
@@ -166,7 +177,7 @@ class Backend(Protocol):
         ...
 
     def synchronize(self) -> None:
-        """``torch.cuda.synchronize()``."""
+        """``torch.cuda.synchronize()`` or ``torch.mps.synchronize()``, by the device."""
         ...
 
     def forward(self, pixel_values: Any) -> np.ndarray:
@@ -216,6 +227,7 @@ class LocalImageEmbedder(ImageEmbedder):
             model_id=f"{resolved.hf_model}@{resolved.revision}",
             params={
                 "dtype": _FP16,
+                "device": resolved.device,
                 "processor_class": resolved.processor_class,
                 "feature": FEATURE[resolved.variant],
                 "preprocess": preprocess_settings(resolved.image_size, resolved.resample),
@@ -286,6 +298,8 @@ class TorchBackend(Backend):
     def __init__(self, *, variant: str, torch: Any, processor: Any, model: Any, device: str) -> None:
         if variant not in OPEN_WEIGHT_VARIANTS:
             raise ValueError(f"unknown open-weight variant {variant!r}; expected one of {OPEN_WEIGHT_VARIANTS}")
+        if device not in DEVICES:
+            raise ValueError(f"unknown device {device!r}; expected one of {DEVICES}")
         self._variant, self._torch, self._processor, self._model, self._device = variant, torch, processor, model, device
 
     def preprocess(self, images: Sequence[Image.Image]) -> Any:
@@ -294,7 +308,13 @@ class TorchBackend(Backend):
         return batch["pixel_values"]
 
     def synchronize(self) -> None:
-        self._torch.cuda.synchronize()
+        match self._device:
+            case "cuda":
+                self._torch.cuda.synchronize()
+            case "mps":
+                self._torch.mps.synchronize()
+            case _:
+                raise ValueError(f"unknown device {self._device!r}; expected one of {DEVICES}")
 
     def forward(self, pixel_values: Any) -> np.ndarray:
         torch = self._torch
@@ -322,10 +342,14 @@ VariantLoader = Callable[[str, OpenWeightVariant], LoadedVariant]
 
 
 def load_variant(variant: str, config: OpenWeightVariant) -> LoadedVariant:
-    """Load ``variant``'s processor and model on the GPU and resolve its revision (DESIGN.md §3.6, §4.8).
+    """Load ``variant``'s processor and model on the GPU and resolve its revision (DESIGN.md §3.6, §4.6, §4.8).
 
-    ``ConfigError`` without a CUDA GPU, without the optional dependency group (``torch``, ``transformers``), or when the
-    revision does not resolve to a commit SHA.
+    The device is detected once: ``cuda`` if ``torch.cuda.is_available()``, otherwise ``mps`` if
+    ``torch.backends.mps.is_available()``, otherwise ``ConfigError``. On ``mps`` the load is refused while
+    ``PYTORCH_ENABLE_MPS_FALLBACK`` is ``1`` (unsupported operations would silently run on the CPU).
+
+    ``ConfigError`` without a CUDA or MPS GPU, without the optional dependency group (``torch``, ``transformers``), or
+    when the revision does not resolve to a commit SHA.
 
     A configured revision that is a 40-character commit SHA is used as it is (no hub request): the owner's pin, or the
     revision a resume read from ``resolved_models`` (DESIGN.md §4.8, §5.7). Any other value (null, a branch or a tag) is
@@ -343,8 +367,7 @@ def load_variant(variant: str, config: OpenWeightVariant) -> LoadedVariant:
         raise ConfigError(
             f"variant {variant} needs the optional dependency group: run this command in the hatch environment `gpu` (`hatch run gpu:<script>`) ({exc})"
         ) from exc
-    if not torch.cuda.is_available():
-        raise ConfigError(f"variant {variant} runs on a GPU, but torch.cuda.is_available() is False: it needs a CUDA device")
+    device = _detect_device(torch, variant)
     match config.dtype:
         case "fp16":
             dtype = torch.float16
@@ -364,7 +387,7 @@ def load_variant(variant: str, config: OpenWeightVariant) -> LoadedVariant:
         case _:
             raise ValueError(f"unknown open-weight variant {variant!r}")
     processor = processor_cls.from_pretrained(config.hf_model, revision=revision)
-    model = model_cls.from_pretrained(config.hf_model, revision=revision, dtype=dtype).to(DEVICE).eval()
+    model = model_cls.from_pretrained(config.hf_model, revision=revision, dtype=dtype).to(device).eval()
     resolved = ResolvedVariant(
         variant=variant,
         hf_model=config.hf_model,
@@ -373,10 +396,28 @@ def load_variant(variant: str, config: OpenWeightVariant) -> LoadedVariant:
         resample=int(processor.resample),
         dimension=int(model.config.hidden_size),
         image_size=config.image_size,
+        device=device,
     )
-    backend = TorchBackend(variant=variant, torch=torch, processor=processor, model=model, device=DEVICE)
-    logger.info("loaded %s: %s at %s, dimension %d, resample %d", variant, resolved.hf_model, revision, resolved.dimension, resolved.resample)
-    return LoadedVariant(resolved, config, backend, describe_gpu(torch, transformers, config))
+    backend = TorchBackend(variant=variant, torch=torch, processor=processor, model=model, device=device)
+    logger.info(
+        "loaded %s on %s: %s at %s, dimension %d, resample %d", variant, device, resolved.hf_model, revision, resolved.dimension, resolved.resample
+    )
+    return LoadedVariant(resolved, config, backend, describe_gpu(torch, transformers, config, device))
+
+
+def _detect_device(torch: Any, variant: str) -> str:
+    """``cuda`` if available, otherwise ``mps``, otherwise ``ConfigError`` (DESIGN.md §4.6); no setting, no CPU fallback."""
+    if torch.cuda.is_available():
+        return DEVICE_CUDA
+    if torch.backends.mps.is_available():
+        if os.environ.get(MPS_FALLBACK_ENV) == "1":
+            raise ConfigError(
+                f"variant {variant}: {MPS_FALLBACK_ENV}=1 would run unsupported operations on the CPU without saying so, and the GPU seconds would be wrong: unset it"
+            )
+        return DEVICE_MPS
+    raise ConfigError(
+        f"variant {variant} runs on a GPU, but neither torch.cuda.is_available() (CUDA) nor torch.backends.mps.is_available() (MPS) is True"
+    )
 
 
 def _driver_version() -> str:
@@ -390,13 +431,34 @@ def _driver_version() -> str:
     return done.stdout.strip().splitlines()[0]
 
 
-def describe_gpu(torch: Any, transformers: Any, config: OpenWeightVariant) -> dict[str, Any]:
-    """GPU type, driver, CUDA, torch and transformers versions and dtype, for ``run_config_{ts}.json`` (DESIGN.md §4.6)."""
-    return {
-        "type": torch.cuda.get_device_name(0),
-        "driver": _driver_version(),
-        "cuda": torch.version.cuda,
-        "torch": torch.__version__,
-        "transformers": transformers.__version__,
-        "dtype": config.dtype,
-    }
+def _chip_name() -> str:
+    """The Mac's chip, from ``sysctl -n machdep.cpu.brand_string`` (the GPU type on ``mps``, DESIGN.md §4.6)."""
+    try:
+        done = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], check=True, capture_output=True, text=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ConfigError(f"cannot read the chip name: `sysctl -n machdep.cpu.brand_string` failed ({exc})") from exc
+    return done.stdout.strip()
+
+
+def _macos_version() -> str:
+    """The macOS version, which is the GPU driver version on ``mps`` (the driver ships with the system, DESIGN.md §4.6)."""
+    version = platform.mac_ver()[0]
+    if not version:
+        raise ConfigError("cannot read the macOS version: platform.mac_ver() is empty (is this a Mac?)")
+    return version
+
+
+def describe_gpu(torch: Any, transformers: Any, config: OpenWeightVariant, device: str) -> dict[str, Any]:
+    """Device, GPU type, driver, CUDA, torch and transformers versions and dtype, for ``run_config_{ts}.json`` (DESIGN.md §4.6).
+
+    On ``mps`` the type is the chip name, the driver is the macOS version and ``cuda`` is null.
+    """
+    description: dict[str, Any] = {"device": device}
+    match device:
+        case "cuda":
+            description |= {"type": torch.cuda.get_device_name(0), "driver": _driver_version(), "cuda": torch.version.cuda}
+        case "mps":
+            description |= {"type": _chip_name(), "driver": _macos_version(), "cuda": None}
+        case _:
+            raise ValueError(f"unknown device {device!r}; expected one of {DEVICES}")
+    return description | {"torch": torch.__version__, "transformers": transformers.__version__, "dtype": config.dtype}

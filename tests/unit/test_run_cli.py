@@ -559,6 +559,30 @@ def test_prices_are_checked_before_the_open_weight_model_is_loaded(tmp_path: Pat
     assert cli.world.loader.calls == []
 
 
+def test_a_resume_on_another_device_is_refused_before_any_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    cli = Cli(tmp_path, monkeypatch, variant_indexes=("b-dinov2",))
+    write_run_prices(tmp_path, GPU_RUN_PRICES)
+    cli.world.loader.fail_on_call = 2
+    assert cli.main("--smoke", "--variant", "b-dinov2") == 1
+    (run_dir,) = cli.runs
+    assert run_config_of(run_dir)["resolved_models"]["b-dinov2"]["device"] == "cuda" and run_config_of(run_dir)["gpu"]["device"] == "cuda"
+    cli.world.loader.fail_on_call = None
+    cli.world.loader.device = "mps"
+    calls_before = cli.calls
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--resume", run_dir.name) == 2
+    assert "differ from the ones the run started with" in caplog.text and cli.calls == calls_before
+
+
+def test_an_index_built_on_one_device_is_not_found_on_the_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    cli = Cli(tmp_path, monkeypatch, variant_indexes=("b-dinov2",))  # built for the stub's device, cuda
+    write_run_prices(tmp_path, GPU_RUN_PRICES)
+    cli.world.loader.device = "mps"
+    with caplog.at_level(logging.ERROR):
+        assert cli.main("--smoke", "--variant", "b-dinov2") == 2
+    assert "build the index" in caplog.text and cli.calls == 0 and not cli.runs
+
+
 @pytest.mark.parametrize("failure", [RuntimeError("CUDA out of memory"), LocalEmbeddingError("not finite")])
 def test_a_local_model_error_exits_1_logs_it_and_resume_continues(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception, caplog: pytest.LogCaptureFixture

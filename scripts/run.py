@@ -11,7 +11,7 @@ Modes:
   per query, and the command logs the estimated cost of all calls x (measured queries + warm-up queries) and stops
   unless ``--confirm-cost`` is given.
 - ``--variant b-dinov2|b-siglip2`` runs that open-weight model on the local GPU next to the main systems: the run needs the
-  optional dependency group, a CUDA device, the variant's image index (``bench index build --variant``) and
+  optional dependency group, a CUDA or Apple (MPS) GPU, the variant's image index (``bench index build --variant``) and
   ``prices.yaml -> gpu``; the model is loaded while the run is planned, before any paid call.
 - ``--smoke [--gallery full|small|small-mvr] [--variant ID]...``: the 20 MVR smoke queries, cache ``read_write``, no
   warm-up, no ``--confirm-cost``; it still needs prices. It is the source of estimates.
@@ -24,7 +24,7 @@ Modes:
 - ``--resume <run_id>``: continues an interrupted run (a variability run from its next (query, repeat) pair) from its
   ``progress.jsonl``; inherits the approval of the run (no ``--confirm-cost``), still checks prices and logs the estimate
   of what is left before its first call, or that no estimate is available when no matching smoke run is left. Open-weight
-  variants are loaded at the revision the run recorded in ``resolved_models``, never at the current ``main``.
+  variants are loaded at the revision the run recorded in ``resolved_models``, never at the current ``main``, on the device they ran on (a resume on the other device is refused).
 - ``--materialize <run_id>``: rebuilds the CSVs of a killed run from its ``progress.jsonl``; makes no call.
 
 Exit codes: 0 success (or the estimate, when ``--confirm-cost`` is missing), 1 when a main system is above

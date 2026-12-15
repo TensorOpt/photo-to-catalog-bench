@@ -54,7 +54,7 @@ CI (`.github/workflows/ci.yml`) runs the same three checks.
 - A Cohere API key (`COHERE_API_KEY`) and an API key for the pinned VLM (`VLM_API_KEY`).
 - Disk space for the data commands: about 15 GB under `data/raw/` (archives 3.2 GB, extracted small images 3.6 GB, the render archive's member index and walk progress 1.3 GB, the spin frames 6.5 GB, renders 0.3 GB), plus `data/prepared/`. The `original` resolution of the `full` gallery would add about 110 GB and needs `--allow-large-fetch`.
 - Time for the first fetch: dominated by the walk over the render archive's tar headers (about 3 GB of request traffic), which takes about half an hour at the default `http.fetch_workers: 512` on a connection that sustains it and many hours at 16 workers (4 to 5 from a cloud session close to the bucket, about 15 from the owner's network); `hatch run eval:fetch-probe` finds the best worker count for a network; later fetches resume and make no requests for what is already there.
-- For the open-weight variants only: a CUDA GPU and the optional `torch`/`transformers` dependency group.
+- For the open-weight variants only: a CUDA GPU or an Apple GPU (MPS) and the optional `torch`/`transformers` dependency group.
 
 ## Running the benchmark
 

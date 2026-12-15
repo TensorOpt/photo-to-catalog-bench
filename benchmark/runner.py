@@ -1036,7 +1036,7 @@ def _open_run(plan: RunPlan, started: datetime, environment: Callable[[], Mappin
 
 
 def _gpu_of(plan: RunPlan) -> dict[str, Any]:
-    """``{"gpu": ...}`` when an open-weight variant is active: its type, driver, CUDA, torch and dtype (DESIGN.md §4.6)."""
+    """``{"gpu": ...}`` when an open-weight variant is active: its device, type, driver, CUDA, torch and dtype (DESIGN.md §4.6)."""
     for variant in VARIANT_IDS:
         if variant in plan.variant_models:
             return {"gpu": dict(plan.variant_models[variant].gpu)}

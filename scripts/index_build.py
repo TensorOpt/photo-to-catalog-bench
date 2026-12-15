@@ -4,7 +4,7 @@ PAID: the cost probe embeds 100 items, and a build embeds every item not yet in 
 never do (CLAUDE.md, Guardrails).
 
 ``--variant b-dinov2|b-siglip2`` (with ``--index image``) builds the image index of an open-weight variant instead: the
-model runs on the local GPU (it needs the optional dependency group and a CUDA device), the usage is GPU seconds priced
+model runs on the local GPU (it needs the optional dependency group and a CUDA or Apple MPS device, detected once; the device is part of the index hash), the usage is GPU seconds priced
 from ``prices.yaml -> gpu``, and neither a Cohere key nor a Cohere price is needed. No API is called, but the probe and
 the build still need the owner's go-ahead like every other build (they occupy the GPU). The other variants need no index
 and ``--index text`` has no variant: both are refused at once (exit 2).

@@ -115,10 +115,10 @@ def test_the_run_config_records_resolved_models_gpu_and_the_variant_indexes(worl
     stored = run_config_of(world.only_run())
     assert stored["variants"] == ["b-dinov2", "b-siglip2"]
     assert stored["resolved_models"] == {
-        "b-dinov2": {"hf_model": "facebook/dinov2-large", "revision": SHA, "processor_class": "BitImageProcessorPil", "dimension": world.loader.dimension},
+        "b-dinov2": {"hf_model": "facebook/dinov2-large", "revision": SHA, "processor_class": "BitImageProcessorPil", "dimension": world.loader.dimension, "device": "cuda"},
         "b-siglip2": {
             "hf_model": "google/siglip2-so400m-patch14-384", "revision": SHA, "processor_class": "SiglipImageProcessorPil",
-            "dimension": world.loader.dimension,
+            "dimension": world.loader.dimension, "device": "cuda",
         },
     }  # fmt: skip
     assert stored["gpu"] == GPU_DESCRIPTION
@@ -240,8 +240,10 @@ def test_resume_of_a_variant_run_continues_where_it_stopped(world: RunWorld) -> 
 
 
 def test_a_smoke_resolved_variant_record_is_what_a_resolved_variant_reports() -> None:
-    resolved = ResolvedVariant("b-dinov2", "facebook/dinov2-large", SHA, "BitImageProcessorPil", 3, 8, 224)
-    assert resolved.record() == {"hf_model": "facebook/dinov2-large", "revision": SHA, "processor_class": "BitImageProcessorPil", "dimension": 8}
+    resolved = ResolvedVariant("b-dinov2", "facebook/dinov2-large", SHA, "BitImageProcessorPil", 3, 8, 224, "mps")
+    assert resolved.record() == {
+        "hf_model": "facebook/dinov2-large", "revision": SHA, "processor_class": "BitImageProcessorPil", "dimension": 8, "device": "mps",
+    }  # fmt: skip
 
 
 WIDE = 6  # the variants' vector width, unlike the embedding dimension (4): DINOv2 is 1024 and SigLIP2 1152 in production

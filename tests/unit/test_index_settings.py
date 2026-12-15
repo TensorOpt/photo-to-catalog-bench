@@ -22,6 +22,7 @@ from benchmark.index import (
     index_directory,
     plan_build,
     read_gallery_rows,
+    settings_from_meta,
 )
 from benchmark.providers.inference import CohereEmbedder
 from tests.unit.index_world import (
@@ -200,6 +201,32 @@ def test_the_image_data_hash_follows_the_image_bytes_and_ids(tmp_path: Path) -> 
         build_prepared(tmp_path / "b", n_products=3, salt="x"), index="image", gallery="full", resolution="small"
     )
     assert other.data_sha256 != first.data_sha256
+
+
+# The settings of the two Cohere indexes built on 2026-12-14, copied from their index_meta.json (the hash inputs need no
+# data/): the device key is absent for a Cohere index, so the built directories keep their names (DESIGN.md §4.8).
+BUILT_TEXT_FULL = {
+    "index": "text", "gallery": "full", "resolution": None, "model_id": "embed-v5.0-pro", "model_revision": None, "dimension": 2048,
+    "input_type": "search_document", "preprocess": None, "doc_char_cap": 2000, "doc_byte_cap": 4096,
+    "doc_template_sha256": "99f088896e83e3243fd7e3f0ba0e2dc3a8040927832b84dbb6132e9392f12a71",
+    "gallery_data_sha256": "3db605e0432ebcf9978d22d57ef8192e7fac1e14b5ffe6f95c2e6f2668fb67a3",
+}  # fmt: skip
+BUILT_IMAGE_FULL_SMALL = {
+    "index": "image", "gallery": "full", "resolution": "small", "model_id": "embed-v5.0-pro", "model_revision": None, "dimension": 2048,
+    "input_type": "search_document", "preprocess": {"mode": "none"}, "doc_char_cap": None, "doc_byte_cap": None,
+    "doc_template_sha256": None, "gallery_data_sha256": "452bac7a2fbd02e4e05a331f05c1d71e77552a0a81fb773660fcb50822b39756",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("fields", "index_id"),
+    [(BUILT_TEXT_FULL, "text-full-embed-v5.0-pro-f42dda98"), (BUILT_IMAGE_FULL_SMALL, "image-full-small-embed-v5.0-pro-bf1828c4")],
+)
+def test_a_cohere_index_keeps_the_hash_of_the_directories_built_before_the_device_key(fields: dict[str, Any], index_id: str) -> None:
+    settings = IndexSettings(**fields)
+    assert settings.index_id == index_id
+    assert "device" not in settings.as_meta_fields()
+    assert settings_from_meta({**fields, "index_id": index_id}, Path("x")).index_id == index_id
 
 
 # --- settings from config and prepared data ---------------------------------------------------------------------------

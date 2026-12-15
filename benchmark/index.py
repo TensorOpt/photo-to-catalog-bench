@@ -121,6 +121,9 @@ SETTINGS_KEYS = (
     "doc_template_sha256",
     "gallery_data_sha256",
 )
+#: The one hashed key outside :data:`SETTINGS_KEYS`: the device of an open-weight index; absent for a Cohere index, so the
+#: built Cohere directories keep their names (DESIGN.md §4.8).
+DEVICE_KEY = "device"
 
 
 class IndexBuildError(RuntimeError):
@@ -154,6 +157,7 @@ class IndexSettings:
     doc_byte_cap: int | None
     doc_template_sha256: str | None
     gallery_data_sha256: str
+    device: str | None = None
 
     def __post_init__(self) -> None:
         if self.index not in INDEX_KINDS:
@@ -163,8 +167,11 @@ class IndexSettings:
         object.__setattr__(self, "preprocess", None if self.preprocess is None else freeze(thaw(self.preprocess)))
 
     def as_meta_fields(self) -> dict[str, Any]:
-        """The settings as plain JSON data, keyed as in ``index_meta.json``."""
-        return {name: thaw(getattr(self, name)) for name in SETTINGS_KEYS}
+        """The settings as plain JSON data, keyed as in ``index_meta.json``; ``device`` only for an open-weight index."""
+        fields = {name: thaw(getattr(self, name)) for name in SETTINGS_KEYS}
+        if self.device is not None:
+            fields[DEVICE_KEY] = self.device
+        return fields
 
     @property
     def cfg8(self) -> str:
@@ -376,6 +383,7 @@ def open_weight_index_settings(gallery_rows: GalleryRows, resolved: ResolvedVari
         doc_byte_cap=None,
         doc_template_sha256=None,
         gallery_data_sha256=gallery_rows.data_sha256,
+        device=resolved.device,
     )
 
 
@@ -531,7 +539,7 @@ def settings_from_meta(meta: Mapping[str, Any], directory: Path) -> IndexSetting
     if missing:
         raise IndexIntegrityError(f"{directory / INDEX_META_NAME} has no {', '.join(missing)}: delete the directory and rebuild")
     try:
-        return IndexSettings(**{key: meta[key] for key in SETTINGS_KEYS})
+        return IndexSettings(**{key: meta[key] for key in SETTINGS_KEYS}, device=meta.get(DEVICE_KEY))
     except ValueError as exc:
         raise IndexIntegrityError(f"{directory / INDEX_META_NAME} holds unusable settings ({exc})") from exc
 

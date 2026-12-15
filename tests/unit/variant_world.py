@@ -39,10 +39,12 @@ GPU_PRICES_YAML = PRICES_YAML.replace(
     "gpu: {type: null, price_per_hour: null, source: null, looked_up: null}",
     f"gpu: {{type: nvidia-l4, price_per_hour: {GPU_PRICE_PER_HOUR}, source: x, looked_up: 2026-12-14}}",
 )
-GPU_DESCRIPTION = {"type": "NVIDIA L4", "driver": "550.1", "cuda": "12.4", "torch": "2.9", "transformers": "5.27.1", "dtype": "fp16"}
+GPU_DESCRIPTION = {"device": "cuda", "type": "NVIDIA L4", "driver": "550.1", "cuda": "12.4", "torch": "2.9", "transformers": "5.27.1", "dtype": "fp16"}
 
 
-def resolved_for(variant: str, config: OpenWeightVariant, *, revision: str = SHA, dimension: int = DIM) -> ResolvedVariant:
+def resolved_for(
+    variant: str, config: OpenWeightVariant, *, revision: str = SHA, dimension: int = DIM, device: str = "cuda"
+) -> ResolvedVariant:
     return ResolvedVariant(
         variant=variant,
         hf_model=config.hf_model,
@@ -51,6 +53,7 @@ def resolved_for(variant: str, config: OpenWeightVariant, *, revision: str = SHA
         resample=3 if variant == "b-dinov2" else 2,
         dimension=dimension,
         image_size=config.image_size,
+        device=device,
     )
 
 
@@ -168,6 +171,8 @@ class Loader:
 
     revision: str = SHA
     dimension: int = DIM
+    #: The device every model this loader resolves runs on (``cuda`` or ``mps``).
+    device: str = "cuda"
     calls: list[str] | None = None
     #: The ``variants.<id>`` config of every call: a SHA in ``revision`` is loaded as it is, like the real loader.
     configs: list[OpenWeightVariant] = field(default_factory=list)
@@ -186,10 +191,10 @@ class Loader:
         self.configs.append(config)
         revision = config.revision if config.revision is not None and _COMMIT_SHA.fullmatch(config.revision) else self.revision
         return StubLoadedVariant(
-            resolved_for(variant, config, revision=revision, dimension=self.dimension),
+            resolved_for(variant, config, revision=revision, dimension=self.dimension, device=self.device),
             config,
             _NoBackend(),
-            GPU_DESCRIPTION,
+            {**GPU_DESCRIPTION, "device": self.device},
             self.embedders,
             self.fail_on_call,
             self.failure,

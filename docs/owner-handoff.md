@@ -39,7 +39,7 @@ The code reads keys only from the process environment (`benchmark/config.py`, `S
 - Python 3.11 or later, `hatch` (`pipx install hatch`).
 - About 15 GB free for `data/raw/` plus 3.3 GB for `data/prepared/`, plus room for indexes, cache and runs.
 - `hatch run dev:test`, `hatch run dev:lint .`, `hatch run dev:typecheck` pass before anything paid.
-- Optional, for `b-dinov2` and `b-siglip2` only: a CUDA GPU; the `gpu` hatch environment installs `torch` and `transformers`.
+- Optional, for `b-dinov2` and `b-siglip2` only: a CUDA GPU or an Apple GPU (MPS; set no `PYTORCH_ENABLE_MPS_FALLBACK`); the `gpu` hatch environment installs `torch` and `transformers`.
 
 ## Step 0: data (free, long)
 

@@ -28,6 +28,7 @@ from benchmark.index import (
     open_weight_index_settings,
     plan_build,
     read_gallery_rows,
+    settings_from_meta,
 )
 from benchmark.io_csv import BUILD_LOG_NAME, PROBE_LOG_NAME
 from benchmark.providers.local_image import LocalEmbeddingError, preprocess_settings
@@ -83,7 +84,7 @@ def test_an_open_weight_index_hashes_the_resolved_revision_the_preprocess_object
     settings = open_weight_index_settings(rows, resolved, gallery="full")
     assert settings.as_meta_fields() == {
         "index": "image", "gallery": "full", "resolution": "small", "model_id": "facebook/dinov2-large", "model_revision": SHA,
-        "dimension": DIM, "input_type": None,
+        "dimension": DIM, "input_type": None, "device": "cuda",
         "preprocess": {"mode": "pad", "size": 224, "pad_rgb": [255, 255, 255], "resample": 3},
         "doc_char_cap": None, "doc_byte_cap": None, "doc_template_sha256": None, "gallery_data_sha256": rows.data_sha256,
     }  # fmt: skip
@@ -102,8 +103,21 @@ def test_every_hashed_ingredient_changes_the_directory(tmp_path: Path) -> None:
     ):
         ids.add(open_weight_index_settings(rows, changed, gallery="full").cfg8)
     assert len(ids) == 5
+    assert open_weight_index_settings(rows, replace(base, device="mps"), gallery="full").cfg8 not in ids
     other = open_weight_index_settings(rows, resolved_for("b-siglip2", config.variants.b_siglip2), gallery="full")
     assert other.index_id.startswith("image-full-small-google--siglip2-so400m-patch14-384-") and other.cfg8 not in ids
+
+
+def test_the_device_is_in_the_hash_the_directory_and_the_meta_and_an_index_of_one_device_is_not_loadable_on_the_other(tmp_path: Path) -> None:
+    config, _ = world(tmp_path)
+    rows = read_gallery_rows(tmp_path / "prepared", index="image", gallery="full", resolution="small")
+    base = resolved_for("b-dinov2", config.variants.b_dinov2)
+    on_cuda = open_weight_index_settings(rows, base, gallery="full")
+    on_mps = open_weight_index_settings(rows, replace(base, device="mps"), gallery="full")
+    assert on_cuda.as_meta_fields()["device"] == "cuda" and on_mps.as_meta_fields()["device"] == "mps"
+    assert on_cuda.index_id != on_mps.index_id and on_cuda.cfg8 != on_mps.cfg8
+    # a recorded index reads its device back, so its own settings reproduce its directory name
+    assert settings_from_meta(on_mps.as_meta_fields(), tmp_path).index_id == on_mps.index_id
 
 
 def test_the_hash_does_not_depend_on_the_cohere_embedding_settings(tmp_path: Path) -> None:
