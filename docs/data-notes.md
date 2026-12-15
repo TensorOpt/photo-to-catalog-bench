@@ -467,3 +467,25 @@ The confirmatory run: MVR queries, `full` gallery, `small` catalog images, Claud
 - **Independent recomputation** (the reviewer, without the pipeline's metric or statistics code): every metric, discordant count, latency median, cost and Holm decision matches; exact McNemar on Hit@1 gives p = 2.6e-30 (B versus A) and 1.9e-5 (C versus A).
 - **Why reranking does not help A:** it does reorder (median Kendall tau 0.37 against A's order) and its scores belong to the right documents (4,000 pairs checked), but of the 829 queries whose relevant product is in A's top 100 it moved it up in 305, down in 344 and not at all in 180. A likely reason: the reranker sees only the caption, the same information A searched with.
 - **B and C were not faster than A in every query:** in 2 of 1,161 the query image embedding took about 3.9 s.
+
+## Spin run `20261215T164356Z` (2026-12-15)
+
+Exploratory: 1,000 spin queries (real studio photos from a turntable), `full` gallery, with `a+r-fast`; other settings as in the measured run. Exit 0; spend $5.07 (estimate $4.71; the spin photos are up to 768 px on the long side and use 659 VLM input tokens on average, against 466 for the 512 x 512 smoke queries).
+
+| | A | A+R | `a+r-fast` | B | C |
+|---|---:|---:|---:|---:|---:|
+| Hit@1 | 22.8% | 24.4% | 23.6% | 46.7% | 20.2% |
+| Hit@5 | 47.8% | 49.3% | 46.2% | 75.7% | 43.9% |
+| Median response time | 2.54 s | 3.01 s | 2.95 s | 0.43 s | 0.34 s |
+| Cost per 1,000 searches | $3.04 | $4.27 | $3.59 | $0.16 | $0.16 |
+
+- B minus A on Hit@1: +23.9 points (95% CI 20.4 to 27.4), so B's lead in the measured run does not depend on its queries being renders. Spin photos are still close in style to the catalog; customer photos remain untested.
+- **Network outage** on the owner's side from 18:29 to 18:55 CET (timeouts on both hosts and one failed name lookup): 2 queries failed for A, B and C, 3 for A+R and 3 for `a+r-fast`. Without the 25 queries completed in that window the medians change by at most 1 ms.
+
+## Caption variability run `20261215T182206Z` (2026-12-15)
+
+100 queries of the measured run, each captioned 3 more times; $0.78. Temperature cannot be set for Claude Sonnet 5.5, so repeats differ.
+
+- **Caption text** differs between repeats in 100% of the queries.
+- **A's first product** differs between repeats in 60% (95% CI 51 to 70).
+- **A's Hit@1** is not the same in every repeat in 7% (95% CI 2 to 12). Over these 100 queries A found the product first in 14, 16 and 19 cases in the three repeats, and in 18 in the measured run.
