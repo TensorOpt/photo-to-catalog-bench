@@ -554,3 +554,47 @@ Sources: `platform.claude.com/docs/en/about-claude/model-deprecations`, `platfor
 - **Decision of the owner (2026-12-15):** the photos may be used as benchmark queries, which includes sending them to the Cohere and Anthropic APIs. The report may show a few of them as examples (decided later the same day, replacing "only numbers are published"); the photo set itself is not redistributed and no photo is committed. The owner judges the use to fit the maintainers' "primarily for research purposes"; there is still no licence that says so.
 
 Sources: `github.com/hyp1231/AmazonReviews2023`, `huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023` (card and discussion 1), `amazon-reviews-2023.github.io`, `cseweb.ucsd.edu/~jmcauley/datasets.html`.
+
+## Real customer photos: are there 1,000? (counted 2026-12-15)
+
+**Yes.** Amazon Reviews 2023 has customer photos for 7,890 of our 121,848 product IDs, in 5,266 relevance groups. In a random sample about 45% of the photos were clearly usable, so about 2,370 groups would have a usable one even if only one random photo per group were looked at (95% CI 1,920 to 2,840).
+
+**How it was counted.** The six matching review files (24.7 GB compressed, 208,402,723 reviews) were read as a stream to the end; only the product IDs and photo links of matching reviews were kept, no review text and no user ID. A product matches when its ABO item ID equals the review's ID.
+
+| Matched on | Reviews with photos | Products | Relevance groups | Distinct photos |
+|---|---:|---:|---:|---:|
+| `asin` (the variant that was reviewed) | 38,858 | 7,890 | 5,266 | 64,041 |
+| `parent_asin` (covers other colours and sizes) | 19,553 | 4,384 | 3,262 | 32,335 |
+
+Only 222 products match on `parent_asin` alone. Use `asin`: it names the exact variant.
+
+| Review file | Reviews | Our products with a review (`asin`) | Reviews with photos (either ID) |
+|---|---:|---:|---:|
+| Home_and_Kitchen | 67,409,944 | 4,846 | 24,754 |
+| Clothing_Shoes_and_Jewelry | 66,033,346 | 3,728 | 4,458 |
+| Tools_and_Home_Improvement | 26,982,256 | 2,037 | 4,641 |
+| Cell_Phones_and_Accessories | 20,812,945 | 121 | 261 |
+| Grocery_and_Gourmet_Food | 14,318,520 | 4,779 | 5,246 |
+| Office_Products | 12,845,712 | 749 | 3,748 |
+
+- **Product types:** 247 among the 5,266 groups. Largest: GROCERY 1,060, FINERING 180, HARDWARE_HANDLE 169, FINENECKLACEBRACELETANKLET 168, SHOES 156, FINEEARRING 152, HOME_BED_AND_BATH 150, CHAIR 144, HOME 139, OFFICE_PRODUCTS 110.
+- **Overlap with the render queries:** 505 of the 1,204 MVR groups (measured, warm-up and smoke) have a customer photo, so renders and customer photos could be compared on the same products.
+
+**Sample.** 120 groups drawn with seed 20261212, one random photo each, looked at next to the catalog image by `fable` (one reader, one pass). All 120 links worked; the shorter side is 375 to 1,594 px.
+
+| Verdict | Photos | Share (95% CI) |
+|---|---:|---:|
+| Clearly usable: the product is visible and recognisable | 54 | 45% (36 to 54%) |
+| Borderline: very small, partly visible, back of the package, one item of a set | 30 | 25% |
+| Not usable: cooked food, close-up of damage, manual, shipping box, another product, a recognisable person | 36 | 30% |
+
+- **The IDs mean the same products.** In most photos the catalog product is plainly the same one. About four photos show something else (8, 23, 38 and 42 in the sample), so a query set needs a check against the catalog image.
+- **Two photos show a person** who could be recognised; they were counted as not usable.
+
+**What a query set would need (not decided, not built):**
+- A written rule for "usable", applied before any search is run. Keeping only clear photos makes the set easier than what customers really send, so the report must say how many were rejected and why.
+- Screening by a person, or by a model that is not one of the compared systems. About 2,200 photos would have to be looked at for 1,000 clearly usable ones, fewer if a second photo of the same product is tried.
+- Photo orientation: one sampled photo lies on its side, so the orientation tag must be applied.
+- A limit on groceries (20% of the groups), or a result per product type.
+
+The working files (links, sample, labels, the 120 photos) are in the gitignored `scratch/to261/` on the owner's machine; nothing of them is committed.
