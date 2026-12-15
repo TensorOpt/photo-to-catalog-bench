@@ -744,6 +744,13 @@ def test_manifest_models_name_the_api_variants_and_the_vlm_extra_params(tmp_path
     assert "VLM_API_KEY" not in json.dumps(models)
 
 
+def test_the_manifest_has_the_gpu_price_only_on_a_run_with_an_open_weight_variant(tmp_path: Path) -> None:
+    with_variant = analyze(_variant_run(("b-dinov2",)), tmp_path).summary["manifest"]["prices"]
+    assert with_variant["gpu"] == {"type": "l4", "price_per_hour": 3.6}
+    assert "gpu" not in analyze(_variant_run(("a-large",)), tmp_path).summary["manifest"]["prices"]
+    assert "gpu" not in analyze(_variant_run(()), tmp_path).summary["manifest"]["prices"]
+
+
 def test_manifest_models_have_only_the_variants_of_the_run_and_old_configs_work(tmp_path: Path) -> None:
     assert set(analyze(_variant_run(()), tmp_path).summary["manifest"]["models"]) == {"embed", "rerank", "vlm"}
     old = build_run(N)  # a snapshot without extra_params

@@ -498,6 +498,17 @@ def _manifest(run: RunInputs, prices: Prices) -> dict[str, Any]:
             "provider": snapshot["models"]["rerank"]["provider"],
             "model_id": snapshot["variants"]["a+r-fast"]["rerank_model_id"],
         }
+    price_summary: dict[str, Any] = {
+        "currency": prices.currency,
+        "looked_up": {
+            model_id: price.looked_up
+            for model_id, price in sorted(prices.models.items())
+            if price.looked_up is not None
+        },
+    }
+    if any(variant in OPEN_WEIGHT_VARIANTS for variant in config["variants"]):
+        # The machine the GPU seconds are priced as (DESIGN.md §7.2, §9.6); the machine they were measured on is ``gpu``.
+        price_summary["gpu"] = {"type": prices.gpu.type, "price_per_hour": prices.gpu.price_per_hour}
     return {
         "run_mode": config["run_mode"],
         "variants": list(config["variants"]),
@@ -514,14 +525,7 @@ def _manifest(run: RunInputs, prices: Prices) -> dict[str, Any]:
         "faiss_threads": config.get("faiss_threads"),
         "indexes": [i["index_id"] for i in config.get("indexes", [])],
         "sessions": (config.get("diagnostics") or {}).get("sessions"),
-        "prices": {
-            "currency": prices.currency,
-            "looked_up": {
-                model_id: price.looked_up
-                for model_id, price in sorted(prices.models.items())
-                if price.looked_up is not None
-            },
-        },
+        "prices": price_summary,
     }
 
 

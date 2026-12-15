@@ -972,7 +972,7 @@ def plan_resume(config: Config, run_id: str, *, load: VariantLoader = load_varia
 
     Aborts with a ``ConfigError`` unless the resolved config (and the prompt), the ``index_meta.json`` hashes and the
     query-set file hash equal those in the run's ``run_config_{ts}.json``; query set, gallery and variants come from
-    that file, and, once the open-weight models are loaded, their resolved revisions equal ``resolved_models``. The plan skips the queries already in ``progress.jsonl`` (a partial final line is dropped with a warning
+    that file, and, once the open-weight models are loaded, their resolved revisions and device equal ``resolved_models``. The plan skips the queries already in ``progress.jsonl`` (a partial final line is dropped with a warning
     and its query runs again), keeps the seeded order, opens the next session and warms up again (measured runs only).
     Nothing is written until :func:`execute`.
     """

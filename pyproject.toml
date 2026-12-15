@@ -21,12 +21,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Open-weight variants b-dinov2 and b-siglip2 only (DESIGN.md §3.6, §4.6). transformers is
+# Open-weight variants b-dinov2 and b-siglip2 only (DESIGN.md §3.6, §4.6, §9.1). torch is pinned to the version that
+# was checked on CUDA-less Apple hardware (MPS, 2026-12-16). transformers is
 # pinned: the processor classes and feature outputs were checked on 5.27.1. huggingface_hub is
 # imported directly by benchmark.providers.local_image (HfApi.resolve_revision, DESIGN.md §4.8); it is
 # pinned to the version the connector was checked against, inside transformers 5.27.1's range (>=2.4,<3).
 open-weight = [
-  "torch",
+  "torch==2.15.0",
   "transformers==5.27.1",
   "huggingface_hub==2.7.0",
 ]

@@ -235,6 +235,31 @@ def test_an_open_weight_variant_shows_its_gpu_range(tmp_path: Path) -> None:
     assert "GPU range: lower bound $0.200" in text and "1000 queries/day $5.00" in text
 
 
+def _gpu_sentence_text(tmp_path: Path, *, gpu: dict[str, Any] | None, priced: bool) -> str:
+    images = write_images(tmp_path)
+    summary = make_summary(images)
+    summary["manifest"]["variants"] = ["a-large", "b-dinov2"]
+    summary["manifest"]["gpu"] = gpu
+    if priced:
+        summary["manifest"]["prices"] = {"currency": "USD", "looked_up": {}, "gpu": {"type": "nvidia-l4", "price_per_hour": 0.8}}
+    return _build(tmp_path, summary)[1]
+
+
+def test_the_cost_section_names_the_machine_measured_and_the_machine_priced(tmp_path: Path) -> None:
+    text = _gpu_sentence_text(tmp_path, gpu={"device": "mps", "type": "Apple M1 Pro"}, priced=True)
+    assert "measured on Apple M1 Pro (mps)" in text and "priced as nvidia-l4 at $0.80 per hour" in text
+
+
+def test_a_replay_without_a_recorded_gpu_still_names_the_machine_priced(tmp_path: Path) -> None:
+    text = _gpu_sentence_text(tmp_path, gpu=None, priced=True)
+    assert "priced as nvidia-l4" in text and "source run" in text
+
+
+def test_a_run_without_an_open_weight_variant_has_no_gpu_sentence(tmp_path: Path) -> None:
+    images = write_images(tmp_path)
+    assert "priced as" not in _build(tmp_path, make_summary(images))[1]
+
+
 def _with_mde(tmp_path: Path, mde: float | None, *, reachable: bool = True, warn: float | None = None) -> str:
     images = write_images(tmp_path)
     summary = make_summary(images)

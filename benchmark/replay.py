@@ -306,6 +306,7 @@ def _variant_of(source: Source, index: LoadedIndex) -> str:
     variant = owners[0]
     for key, wanted in (
         ("model_revision", stored["resolved_models"][variant]["revision"]),
+        ("device", stored["resolved_models"][variant]["device"]),
         ("dimension", stored["resolved_models"][variant]["dimension"]),
         ("gallery", stored["gallery"]),
     ):

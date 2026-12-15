@@ -188,6 +188,21 @@ def _cost_cell(block: Mapping[str, Any]) -> list[str]:
     return [usd_interval(cost), parts, str(cost["n_completed"])]
 
 
+def _gpu_sentence(manifest: Mapping[str, Any]) -> list[str]:
+    """Which machine the GPU seconds were measured on and which one they are priced as (DESIGN.md §7.2); empty without ``prices.gpu``."""
+    priced = manifest["prices"].get("gpu")
+    if priced is None:
+        return []
+    gpu = manifest.get("gpu")
+    measured = "the machine of the source run (a replay records none)" if gpu is None else f"{gpu['type']} ({gpu['device']})"
+    return [
+        (f"**GPU price:** the GPU seconds of the open-weight variants were measured on {measured} and are priced as "
+        f"{priced['type']} at {usd(priced['price_per_hour'], 2)} per hour; latency and GPU seconds describe the measured machine "
+        "and are not comparable across devices."),
+        "",
+    ]
+
+
 def _token_table(summary: Mapping[str, Any]) -> list[str]:
     """Mean tokens and billed units per completed query of A and A+R (DESIGN.md §7.2, §10.4)."""
     rows = [
@@ -242,6 +257,7 @@ def _costs(summary: Mapping[str, Any]) -> list[str]:
             "",
         ]
     parts += [
+        *_gpu_sentence(summary["manifest"]),
         (f"**Actual spend of this run:** {usd(spend['total'])} in total ({by_phase}); local GPU seconds "
         f"{decimal(spend['gpu_seconds_total'], 1)}."),
         "",

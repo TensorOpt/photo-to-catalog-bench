@@ -30,6 +30,7 @@ from benchmark.index import (
     read_gallery_rows,
     settings_from_meta,
 )
+from benchmark.index import _read_meta as read_meta
 from benchmark.io_csv import BUILD_LOG_NAME, PROBE_LOG_NAME
 from benchmark.providers.local_image import LocalEmbeddingError, preprocess_settings
 from tests.unit.index_world import (
@@ -118,6 +119,39 @@ def test_the_device_is_in_the_hash_the_directory_and_the_meta_and_an_index_of_on
     assert on_cuda.index_id != on_mps.index_id and on_cuda.cfg8 != on_mps.cfg8
     # a recorded index reads its device back, so its own settings reproduce its directory name
     assert settings_from_meta(on_mps.as_meta_fields(), tmp_path).index_id == on_mps.index_id
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"device": None}, "device"),
+        ({"device": "cpu"}, "device"),
+        ({"device": ""}, "device"),
+        ({"device": 3}, "device"),
+        ({"model_revision": None}, "model_revision"),
+    ],
+)
+def test_a_meta_with_a_revision_and_no_valid_device_or_the_reverse_is_refused_when_read(
+    tmp_path: Path, changes: dict[str, Any], message: str
+) -> None:
+    config, _ = world(tmp_path)
+    rows = read_gallery_rows(tmp_path / "prepared", index="image", gallery="full", resolution="small")
+    settings = open_weight_index_settings(rows, resolved_for("b-dinov2", config.variants.b_dinov2), gallery="full")
+    meta = {**settings.as_meta_fields(), "index_id": settings.index_id, **changes}
+    directory = tmp_path / "idx"
+    directory.mkdir()
+    meta = {key: value for key, value in meta.items() if not (key == "device" and value is None)}
+    (directory / "index_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(IndexIntegrityError, match=message):
+        settings_from_meta(read_meta(directory), directory)
+
+
+def test_a_cohere_meta_with_a_device_is_refused_when_read(tmp_path: Path) -> None:
+    directory = tmp_path / "idx"
+    directory.mkdir()
+    (directory / "index_meta.json").write_text(json.dumps({"model_revision": None, "device": "cuda"}), encoding="utf-8")
+    with pytest.raises(IndexIntegrityError, match="device"):
+        read_meta(directory)
 
 
 def test_the_hash_does_not_depend_on_the_cohere_embedding_settings(tmp_path: Path) -> None:

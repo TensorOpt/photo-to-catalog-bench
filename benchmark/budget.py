@@ -14,6 +14,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from benchmark.chains import chain_of
@@ -96,11 +97,14 @@ def require_run_prices(config: Config, prices: Prices, variants: Sequence[str]) 
 # --- the smoke run to estimate from --------------------------------------------------------------
 
 
-def _differences(config: Config, variants: Sequence[str], stored: Mapping[str, Any], prompt_sha256: str) -> list[str]:
+def _differences(
+    config: Config, variants: Sequence[str], stored: Mapping[str, Any], prompt_sha256: str, devices: Mapping[str, str]
+) -> list[str]:
     """What differs between the current config and a smoke run's ``run_config_{ts}.json``, for the usage per query.
 
     The whole ``models`` block and the blocks of the active variants (an inactive variant may change freely), the
-    active variants themselves, the prompt hash, the query-image preprocessing and the document caps. Query set and
+    active variants themselves, the device each open-weight variant ran on (``resolved_models.<id>.device``: GPU seconds
+    differ between devices), the prompt hash, the query-image preprocessing and the document caps. Query set and
     gallery are not compared: neither changes the cost of a query (DESIGN.md §9.6).
     """
     current = json.loads(json.dumps(config.snapshot()))
@@ -111,6 +115,11 @@ def _differences(config: Config, variants: Sequence[str], stored: Mapping[str, A
     found.extend(f"variants.{v}" for v in variants if current["variants"][v] != saved["variants"][v])
     if list(stored["variants"]) != list(variants):
         found.append("active variants")
+    for variant in (v for v in variants if v in OPEN_WEIGHT_VARIANTS):
+        if variant not in devices:
+            raise ValueError(f"the device of {variant} is needed to match a smoke run (DESIGN.md §9.6)")
+        if stored.get("resolved_models", {}).get(variant, {}).get("device") != devices[variant]:
+            found.append(f"resolved_models.{variant}.device")
     if stored["prompt"]["sha256"] != prompt_sha256:
         found.append("prompt")
     found.extend(f"dataset.{k}" for k in _USAGE_DATASET_KEYS if current["dataset"][k] != saved["dataset"][k])
@@ -144,12 +153,18 @@ def _not_usable(stored: Mapping[str, Any]) -> str | None:
 
 
 def find_smoke_run(
-    config: Config, variants: Sequence[str], prompt_sha256: str, *, estimate_from: str | None = None
+    config: Config,
+    variants: Sequence[str],
+    prompt_sha256: str,
+    *,
+    devices: Mapping[str, str] = MappingProxyType({}),
+    estimate_from: str | None = None,
 ) -> Path:
     """The run directory of the smoke run the estimate is read from (DESIGN.md §9.6).
 
     ``estimate_from`` names it; it must still be materialised, estimate-eligible and match the current config (a
-    smoke run of other models or prompts would misprice the run). Without it, the most recent smoke run that is
+    smoke run of other models or prompts would misprice the run). ``devices`` maps each active open-weight variant to
+    the device its model was loaded on; a smoke run matches only if its variants ran on the same ones. Without it, the most recent smoke run that is
     materialised, ``estimate_eligible: true`` and matching. ``ConfigError`` when none is usable, asking for
     ``bench run --smoke`` first.
     """
@@ -161,7 +176,7 @@ def find_smoke_run(
             raise ConfigError(f"--estimate-from {estimate_from}: there is no run with that ID in {runs_dir}")
         if (reason := _not_usable(stored)) is not None:
             raise ConfigError(f"--estimate-from {estimate_from} cannot feed an estimate: {reason}")
-        if differing := _differences(config, variants, stored, prompt_sha256):
+        if differing := _differences(config, variants, stored, prompt_sha256, devices):
             raise ConfigError(
                 f"--estimate-from {estimate_from} does not match the current config in: {', '.join(differing)}; "
                 "run `bench run --smoke` again"
@@ -171,7 +186,7 @@ def find_smoke_run(
         stored = _read_run_config(run_dir)
         if stored is None or _not_usable(stored) is not None:
             continue
-        if not _differences(config, variants, stored, prompt_sha256):
+        if not _differences(config, variants, stored, prompt_sha256, devices):
             return run_dir
     raise ConfigError(
         f"no materialised smoke run in {runs_dir} matches the current config and the active variants "

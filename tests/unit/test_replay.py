@@ -789,6 +789,15 @@ def test_a_replay_recomputes_a_variants_ranking_from_its_recorded_vector_and_cop
             assert np.array_equal(new[name], old[name])
 
 
+def test_a_replay_refuses_an_index_of_another_device_than_the_run_recorded(gpu_world: RunWorld, gpu_source: Path) -> None:
+    (path,) = gpu_source.glob("run_config_*.json")
+    stored = run_config_of(gpu_source)["resolved_models"]
+    stored["b-dinov2"]["device"] = "mps"
+    update_run_config(gpu_source, path.stem.removeprefix("run_config_"), {"resolved_models": stored})
+    with pytest.raises(IndexIntegrityError, match="device"):
+        plan_replay(gpu_world.config, gpu_source.name, fill_missing_rerank=False, make_clients=gpu_world.stubs.factory)
+
+
 def test_a_replay_makes_no_gpu_call_and_loads_no_model(gpu_world: RunWorld, gpu_source: Path) -> None:
     calls_before = list(gpu_world.loader.calls or [])
     plan, result = replay(gpu_world, gpu_source.name)

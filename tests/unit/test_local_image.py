@@ -694,7 +694,7 @@ def test_the_device_is_in_the_record_of_a_resolved_model() -> None:
     }  # fmt: skip
 
 
-@pytest.mark.parametrize("value", ["1"])
+@pytest.mark.parametrize("value", ["", "1", "2", "true", "False", "00"])
 def test_mps_refuses_the_cpu_fallback_switch(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     set_devices(monkeypatch, cuda=False, mps=True)
     monkeypatch.setenv("PYTORCH_ENABLE_MPS_FALLBACK", value)
@@ -703,7 +703,7 @@ def test_mps_refuses_the_cpu_fallback_switch(fake_libraries: list[Any], monkeypa
     assert not any(isinstance(entry, tuple) and entry[0] == "AutoModel" for entry in fake_libraries)
 
 
-@pytest.mark.parametrize("value", [None, "0", ""])
+@pytest.mark.parametrize("value", [None, "0"])
 def test_mps_runs_without_the_cpu_fallback_switch(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
     set_devices(monkeypatch, cuda=False, mps=True)
     if value is not None:
@@ -711,9 +711,10 @@ def test_mps_runs_without_the_cpu_fallback_switch(fake_libraries: list[Any], mon
     assert load_variant("b-dinov2", variant_config()).resolved.device == "mps"
 
 
-def test_cuda_ignores_the_mps_fallback_switch(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("value", ["", "1"])
+def test_cuda_ignores_the_mps_fallback_switch(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     set_devices(monkeypatch, cuda=True, mps=False)
-    monkeypatch.setenv("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+    monkeypatch.setenv("PYTORCH_ENABLE_MPS_FALLBACK", value)
     assert load_variant("b-dinov2", variant_config()).resolved.device == "cuda"
 
 
@@ -792,14 +793,16 @@ def test_the_real_vision_towers_return_the_features_extract_features_expects() -
 
 @pytest.mark.skipif(
     not os.environ.get("PTC_OPEN_WEIGHT_TESTS"),
-    reason="set PTC_OPEN_WEIGHT_TESTS=1 on a CUDA machine with Hugging Face access to load the real checkpoints",
+    reason="set PTC_OPEN_WEIGHT_TESTS=1 on a CUDA or Apple (MPS) machine with Hugging Face access (or a cache) to load the real checkpoints",
 )
 def test_the_real_checkpoints_embed_on_a_gpu() -> None:
     torch = pytest.importorskip("torch", reason="the optional open-weight dependency group is not installed")
-    if not torch.cuda.is_available():
-        pytest.skip("no CUDA device")
-    config = OpenWeightVariant("facebook/dinov2-large", None, "fp16", "pad", 224, 4)
+    if not (torch.cuda.is_available() or torch.backends.mps.is_available()):
+        pytest.skip("no CUDA or MPS device")
+    config = OpenWeightVariant("facebook/dinov2-large", os.environ.get("PTC_DINOV2_REVISION"), "fp16", "pad", 224, 4)
     loaded = load_variant("b-dinov2", config)
+    assert loaded.resolved.device == ("cuda" if torch.cuda.is_available() else "mps")
+    assert loaded.gpu["device"] == loaded.resolved.device
     assert len(loaded.resolved.revision) == 40 and loaded.resolved.dimension == 1024 and loaded.resolved.resample == 3
     embedder = loaded.embedder(batch_size=4)
     vectors = embedder.embed_image_queries([png(wide_object()), image_bytes(10)])

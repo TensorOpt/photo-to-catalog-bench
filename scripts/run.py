@@ -238,7 +238,13 @@ def _prepare(config: Config, request: Request, args: argparse.Namespace) -> RunP
     if plan.run_mode != RUN_MODE_MEASURED or not plan.queries:
         return plan  # a smoke run is the source of estimates and needs none; a finished run has nothing left to price
     try:
-        smoke_run = find_smoke_run(config, plan.variants, plan.prompt_sha256, estimate_from=args.estimate_from)
+        smoke_run = find_smoke_run(
+            config,
+            plan.variants,
+            plan.prompt_sha256,
+            devices={variant: loaded.resolved.device for variant, loaded in plan.variant_models.items()},
+            estimate_from=args.estimate_from,
+        )
     except ConfigError:
         if plan.resume is None or args.estimate_from is not None:
             raise

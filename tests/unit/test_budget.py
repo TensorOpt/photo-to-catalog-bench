@@ -247,7 +247,20 @@ def test_a_smoke_run_without_the_variant_does_not_match_a_run_with_it(tmp_path: 
     plain, with_gpu = smoke(world), smoke(world, variants=("b-dinov2",))
     prompt = prompt_of(world, plain)
     assert find_smoke_run(world.config, (), prompt) == plain
-    assert find_smoke_run(world.config, ("b-dinov2",), prompt) == with_gpu
+    assert find_smoke_run(world.config, ("b-dinov2",), prompt, devices={"b-dinov2": "cuda"}) == with_gpu
+
+
+def test_a_smoke_run_matches_only_on_the_same_device_of_its_open_weight_variants(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, n_smoke=2, variant_indexes=("b-dinov2",))
+    on_cuda = smoke(world, variants=("b-dinov2",))
+    prompt = prompt_of(world, on_cuda)
+    assert find_smoke_run(world.config, ("b-dinov2",), prompt, devices={"b-dinov2": "cuda"}) == on_cuda
+    with pytest.raises(ConfigError, match="no materialised smoke run"):
+        find_smoke_run(world.config, ("b-dinov2",), prompt, devices={"b-dinov2": "mps"})
+    with pytest.raises(ConfigError, match=r"resolved_models\.b-dinov2\.device"):
+        find_smoke_run(world.config, ("b-dinov2",), prompt, devices={"b-dinov2": "mps"}, estimate_from=on_cuda.name)
+    with pytest.raises(ValueError, match="b-dinov2"):
+        find_smoke_run(world.config, ("b-dinov2",), prompt)  # a device is needed for every open-weight variant
 
 
 def test_a_refused_query_is_left_out_of_the_usage_averages(tmp_path: Path) -> None:

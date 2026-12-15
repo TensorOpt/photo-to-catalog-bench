@@ -61,7 +61,9 @@ _FP16 = "fp16"
 DEVICE_CUDA = "cuda"
 DEVICE_MPS = "mps"
 DEVICES = (DEVICE_CUDA, DEVICE_MPS)
-#: With this set to ``1`` PyTorch runs operations MPS lacks on the CPU without saying so (DESIGN.md §4.6).
+#: With this set to anything but ``0`` PyTorch runs operations MPS lacks on the CPU without saying so (DESIGN.md §4.6).
+#: Probed 2026-12-16 with torch 2.15.0: it is read once at ``import torch`` and every value but ``0`` (the empty string
+#: included) turns the fallback on.
 MPS_FALLBACK_ENV = "PYTORCH_ENABLE_MPS_FALLBACK"
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -263,7 +265,7 @@ class LocalImageEmbedder(ImageEmbedder):
             embed_finished = clock()
         except LocalEmbeddingError:
             raise
-        except Exception as exc:  # CUDA out-of-memory, shape errors, a bad image: all abort the run (DESIGN.md §4.8, §5.6)
+        except Exception as exc:  # GPU out-of-memory (CUDA or MPS), shape errors, a bad image: all abort the run (DESIGN.md §4.8, §5.6)
             raise LocalEmbeddingError(f"{resolved.variant} failed on a batch of {len(images)} images: {type(exc).__name__}: {exc}") from exc
         vectors = np.asarray(features, dtype=np.float32)
         if vectors.shape != (len(images), resolved.dimension):
@@ -346,7 +348,7 @@ def load_variant(variant: str, config: OpenWeightVariant) -> LoadedVariant:
 
     The device is detected once: ``cuda`` if ``torch.cuda.is_available()``, otherwise ``mps`` if
     ``torch.backends.mps.is_available()``, otherwise ``ConfigError``. On ``mps`` the load is refused while
-    ``PYTORCH_ENABLE_MPS_FALLBACK`` is ``1`` (unsupported operations would silently run on the CPU).
+    ``PYTORCH_ENABLE_MPS_FALLBACK`` is set to anything but exactly ``0`` (unsupported operations would silently run on the CPU).
 
     ``ConfigError`` without a CUDA or MPS GPU, without the optional dependency group (``torch``, ``transformers``), or
     when the revision does not resolve to a commit SHA.
@@ -410,9 +412,13 @@ def _detect_device(torch: Any, variant: str) -> str:
     if torch.cuda.is_available():
         return DEVICE_CUDA
     if torch.backends.mps.is_available():
-        if os.environ.get(MPS_FALLBACK_ENV) == "1":
+        # Probed 2026-12-16 with torch 2.15.0: the variable is read once at ``import torch`` and every value but "0" turns
+        # the CPU fallback on, so only unset and exactly "0" are safe.
+        fallback = os.environ.get(MPS_FALLBACK_ENV)
+        if fallback is not None and fallback != "0":
             raise ConfigError(
-                f"variant {variant}: {MPS_FALLBACK_ENV}=1 would run unsupported operations on the CPU without saying so, and the GPU seconds would be wrong: unset it"
+                f"variant {variant}: {MPS_FALLBACK_ENV}={fallback!r} turns on the CPU fallback (torch 2.15.0 takes every value but '0' as on), "
+                "which would run unsupported operations on the CPU without saying so and make the GPU seconds wrong: unset it or set it to 0"
             )
         return DEVICE_MPS
     raise ConfigError(

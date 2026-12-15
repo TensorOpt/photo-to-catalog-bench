@@ -80,6 +80,7 @@ from benchmark.providers.inference import (
     RateLimiter,
 )
 from benchmark.providers.local_image import (
+    DEVICES,
     LoadedVariant,
     LocalEmbeddingError,
     ResolvedVariant,
@@ -458,7 +459,20 @@ def _read_meta(directory: Path) -> dict[str, Any]:
         raise IndexIntegrityError(f"{path} is not valid JSON ({exc}): delete the directory and rebuild") from exc
     if not isinstance(meta, dict):
         raise IndexIntegrityError(f"{path} is not a JSON object: delete the directory and rebuild")
+    _check_device(meta, path)
     return meta
+
+
+def _check_device(meta: Mapping[str, Any], path: Path) -> None:
+    """``device`` is ``cuda`` or ``mps`` exactly when the index has a ``model_revision``, i.e. is an open-weight index (DESIGN.md §4.8)."""
+    has_revision = meta.get("model_revision") is not None
+    if has_revision != (DEVICE_KEY in meta):
+        raise IndexIntegrityError(
+            f"{path}: model_revision is {meta.get('model_revision')!r} and device is {meta.get(DEVICE_KEY, 'absent')!r}: an open-weight "
+            "index has both and a Cohere index neither (device and model_revision): delete the directory and rebuild"
+        )
+    if has_revision and meta[DEVICE_KEY] not in DEVICES:
+        raise IndexIntegrityError(f"{path}: device is {meta[DEVICE_KEY]!r}, expected one of {DEVICES}: delete the directory and rebuild")
 
 
 def _differences(meta: Mapping[str, Any], expected: IndexSettings) -> list[str]:
