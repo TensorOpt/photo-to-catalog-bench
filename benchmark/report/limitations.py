@@ -21,6 +21,13 @@ QUERY_PHOTOS = {
     ),
 }
 
+#: DESIGN.md §8, "Captions are not repeatable".
+CAPTIONS_NOT_REPEATABLE = (
+    "Current vision-language models of the major providers no longer offer a temperature setting, so the same photo gets "
+    "a differently worded caption on each call, and A and A+R can return a different first product. The caption "
+    "variability section shows how much, when it was measured."
+)
+
 #: DESIGN.md §8, "Re-listed copies count as wrong".
 RELISTED_COPIES = (
     "Another listing of the same product that is not in its relevance group (for example a \"(Renewed)\" listing) is "

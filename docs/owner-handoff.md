@@ -2,6 +2,8 @@
 
 This guide is for Claude Code running on the owner's machine. It lists the steps that are left after the code is done (Jira TO-232 and TO-245 to TO-249), in order, with the exact commands, what to record and where. `CLAUDE.md` (Guardrails, Commands) and `DESIGN.md` stay the source of truth; this file only orders the steps.
 
+Where things stand (2026-12-16, from `docs/data-notes.md`): steps 0 to 5 have run (data, API checks, VLM pin, the four Cohere indexes, smoke runs, the confirmatory measured run), and from step 6 the spin run, the `small` gallery run, the `a-large` run and the caption variability run. Not run: the open-weight variants (no index build and no run; they await the owner's go-ahead, revisions and GPU price) and `replay` on a real run. The steps below stay as the reference for a rerun.
+
 ## Rules for Claude in this phase
 
 - **Every paid command needs the owner's explicit go-ahead in the current session**, per command. Paid: `verify-cross-modal`, `verify-rerank-pointwise`, `index-build` (also without `--confirm-cost`: its probe embeds 100 items), `run --smoke`, `run --resume`, `run` with `--confirm-cost`, `run --variability`, `replay --fill-missing-rerank`. Never add `--confirm-cost` or `--fill-missing-rerank` on your own.

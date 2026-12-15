@@ -9,7 +9,7 @@ import pytest
 
 from benchmark.report.build import build_report
 from benchmark.report.formatting import ReportError, faster_share
-from benchmark.report.limitations import query_photo_limitation
+from benchmark.report.limitations import CAPTIONS_NOT_REPEATABLE, query_photo_limitation
 from tests.unit.report_world import make_summary, write_images, write_summary
 
 
@@ -80,6 +80,15 @@ def test_both_sections_carry_the_same_query_photo_text(tmp_path: Path, query_set
     if query_set == "spin":
         assert "renders" not in main
     assert "Re-listed copies count as wrong" in appendix
+
+
+def test_the_caption_limitation_is_in_the_appendix_between_query_photos_and_relisted_copies(tmp_path: Path) -> None:
+    _, text = _build(tmp_path)
+    appendix = text.split("# Technical appendix")[1]
+    marker = "**Captions are not repeatable.** "
+    assert marker + CAPTIONS_NOT_REPEATABLE in appendix
+    assert "no longer offer a temperature setting" in CAPTIONS_NOT_REPEATABLE
+    assert appendix.index("**Query photos:**") < appendix.index(marker) < appendix.index("**Re-listed copies count as wrong.**")
 
 
 def test_an_unknown_query_set_is_a_report_error(tmp_path: Path) -> None:

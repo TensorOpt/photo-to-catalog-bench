@@ -30,7 +30,11 @@ from benchmark.report.formatting import (
     usd,
     usd_interval,
 )
-from benchmark.report.limitations import RELISTED_COPIES, query_photo_limitation
+from benchmark.report.limitations import (
+    CAPTIONS_NOT_REPEATABLE,
+    RELISTED_COPIES,
+    query_photo_limitation,
+)
 from benchmark.report.settings import (
     ci_text,
     ordered_stages,
@@ -460,6 +464,7 @@ def limitations(summary: Mapping[str, Any]) -> list[str]:
     return [
         *LIMITATIONS_BEFORE_QUERY_PHOTOS,
         f"**Query photos:** {query_photo_limitation(summary['query_set'])}",
+        f"**Captions are not repeatable.** {CAPTIONS_NOT_REPEATABLE}",
         f"**Re-listed copies count as wrong.** {RELISTED_COPIES}",
         *LIMITATIONS_AFTER_QUERY_PHOTOS,
     ]
