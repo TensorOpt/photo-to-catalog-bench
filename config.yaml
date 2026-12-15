@@ -63,7 +63,11 @@ models:
     prompt_file: prompts/caption_v1.txt
 
 variants:
-  a-large:   {model_id: null}       # set to use; every other field inherits from models.vlm, and
+  a-large:                            # approved by the owner on 2026-12-15; thinking cannot be turned off on this model
+    model_id: claude-opus-5-5         # and counts towards max_tokens, hence low effort and a higher limit than models.vlm
+    max_tokens: 2000
+    extra_params: {output_config: {effort: low}}   # replaces models.vlm.extra_params whole
+                                    # null model_id = off; every other field inherits from models.vlm, and
                                     # provider, base_url, api_key, temperature, max_tokens, max_tokens_field,
                                     # extra_params may be overridden
   a+r-fast:  {rerank_model_id: rerank-v5.0-fast}  # ID confirmed in section 2 item 8

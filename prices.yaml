@@ -22,6 +22,12 @@ models:
     output: 10.00
     source: https://platform.claude.com/docs/en/about-claude/pricing
     looked_up: 2026-12-14
+  claude-opus-5-5:                    # variants.a-large
+    unit: per_1m_tokens
+    input: 4.00
+    output: 20.00
+    source: https://platform.claude.com/docs/en/about-claude/pricing
+    looked_up: 2026-12-15
 gpu:                                  # open-weight variants only (5.4)
   type: null                          # for example nvidia-l4
   price_per_hour: null
