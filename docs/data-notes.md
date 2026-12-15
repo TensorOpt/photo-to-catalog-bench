@@ -534,6 +534,6 @@ Sources: `platform.claude.com/docs/en/about-claude/model-deprecations`, `platfor
 - **No licence for the data.** The Hugging Face card has no licence field, and the dataset site, the GitHub README and the lab's dataset page state no terms. The MIT licence in the GitHub repository covers the code.
 - **The only statement** is the maintainer's on Hugging Face (discussion 1, 2024-03-08): "we are not in a position to assign a license to this dataset or dictate the terms of its usage. We have made the dataset available primarily for research purposes."
 - **Photos are not mentioned** in any of these places. They were posted by customers on Amazon.
-- **Consequence:** counting matches uses only the review records. Whether the photos may be used as queries or sent to the Cohere and Anthropic APIs is unresolved, and so is showing them in a report; none of that happens before the owner decides.
+- **Decision of the owner (2026-12-15):** the photos may be used as benchmark queries, which includes sending them to the Cohere and Anthropic APIs. Only numbers are published: no photo, and nothing made from one, is redistributed, committed or shown in a report that leaves the owner's machine. The owner judges this to fit the maintainers' "primarily for research purposes"; there is still no licence that says so.
 
 Sources: `github.com/hyp1231/AmazonReviews2023`, `huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023` (card and discussion 1), `amazon-reviews-2023.github.io`, `cseweb.ucsd.edu/~jmcauley/datasets.html`.
