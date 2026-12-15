@@ -16,6 +16,7 @@ from benchmark.report.formatting import (
     table,
     usd_interval,
 )
+from benchmark.report.limitations import query_photo_limitation
 from benchmark.report.settings import FAMILY_NAMES, ci_text, preregistration_note
 
 SYSTEM_TITLES = {
@@ -93,6 +94,25 @@ def difference_rows(summary: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return chosen
 
 
+_PHOTOS_IN_WORDS = {"mvr": "computer renders of the catalog products", "spin": "studio photos of the catalog products"}
+_GALLERY_IN_WORDS = {
+    "full": "searched against the whole catalog",
+    "small": "searched against a smaller part of the catalog",
+    "small-mvr": "searched against a smaller part of the catalog",
+    "small-spin": "searched against a smaller part of the catalog",
+}
+
+
+def _test_set_words(summary: Mapping[str, Any]) -> str:
+    """Which photos and which part of the catalog, in plain words; an unknown value is an error."""
+    query_set, gallery = summary["query_set"], summary["gallery"]
+    if query_set not in _PHOTOS_IN_WORDS:
+        raise ReportError(f"summary.json: unknown query set {query_set!r}")
+    if gallery not in _GALLERY_IN_WORDS:
+        raise ReportError(f"summary.json: unknown gallery {gallery!r}")
+    return f"{_PHOTOS_IN_WORDS[query_set]}, {_GALLERY_IN_WORDS[gallery]}"
+
+
 def main_section(summary: Mapping[str, Any], images: Mapping[str, Image]) -> str:
     """The items of DESIGN.md §7.1; related runs are listed in the appendix only (DESIGN.md §7.2)."""
     flags = summary["flags"]
@@ -102,7 +122,7 @@ def main_section(summary: Mapping[str, Any], images: Mapping[str, Image]) -> str
         "## What was compared",
         "",
         (f"A customer sends a photo of a product and the shop must find that product in its catalog. This report compares "
-        f"four ways of doing it on {n} test photos ({summary['query_set']} query set, {summary['gallery']} gallery): "
+        f"four ways of doing it on {n} test photos, {_test_set_words(summary)}: "
         f"{', '.join(SYSTEM_TITLES[s] for s in SYSTEM_IDS if s in summary['systems'])}. "
         "It measures how often each finds the right product, how fast it answers and what it costs."),
         "",
@@ -138,10 +158,11 @@ def main_section(summary: Mapping[str, Any], images: Mapping[str, Image]) -> str
     parts += [
         "## What this does not show",
         "",
-        ("The photos are renders of 3D models of household products from one public catalog, not customer photos taken "
-        "in a workshop; the catalog text is richer than many real parts catalogs; one embedding model serves all "
-        "systems; and response times depend on the host, the region and the provider's load on the day. Small "
-        "differences may be undetectable with this many queries. The full list is in the appendix."),
+        query_photo_limitation(summary["query_set"]),
+        "",
+        ("The catalog is one public catalog of household products; its text is richer than many real parts catalogs; "
+        "one embedding model serves all systems; and response times depend on the host, the region and the provider's "
+        "load on the day. Small differences may be undetectable with this many queries. The full list is in the appendix."),
         "",
     ]
     return "\n".join(parts)

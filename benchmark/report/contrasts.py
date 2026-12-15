@@ -17,6 +17,7 @@ from benchmark.report.formatting import (
     NOT_AVAILABLE,
     ReportError,
     decimal,
+    faster_share,
     milliseconds,
     p_value,
     percent,
@@ -115,7 +116,7 @@ def sentence(row: Row, *, confirmatory: bool, ci: str) -> str:
     else:
         # DESIGN.md §6.4: never "the medians differ significantly".
         text = (
-            f"{label}: per query, {a} was faster than {b} in {percent(row['share_first_faster'])} of queries; "
+            f"{label}: per query, {a} was faster than {b} in {faster_share(row['share_first_faster'])} of queries; "
             f"the median per-query difference ({a} minus {b}) was {difference_text(row, ci)}, over {plural_queries(n)}."
         )
     return f"{text} {tail}".strip()
@@ -128,7 +129,7 @@ def effect_row(row: Row, ci: str) -> list[str]:
         extra = NOT_AVAILABLE if row.get("n_10") is None else f"{row['n_10']} / {row['n_01']}"
         key_a, key_b = "value_a", "value_b"
     else:
-        extra = f"{percent(row['share_first_faster'])} {row['system_a']} faster"
+        extra = f"{faster_share(row['share_first_faster'])} {row['system_a']} faster"
         key_a, key_b = "median_a", "median_b"
     return [
         f"{row['system_a']} vs {row['system_b']}",

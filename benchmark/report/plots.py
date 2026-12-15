@@ -66,7 +66,7 @@ def _bar_with_ci(summary: Mapping[str, Any]) -> Figure:
         positions = [j + (i - (len(systems) - 1) / 2) * width for j in range(len(metrics))]
         axes.bar(positions, means, width, yerr=[lower, upper], capsize=3, label=system, color=_COLOURS[system])
     axes.set_xticks(range(len(metrics)), ["Hit@1", "Hit@5"])
-    axes.set_ylabel(f"Queries answered (%), {ci_text(summary)} bootstrap CI")
+    axes.set_ylabel(f"Queries where the right product was found (%), {ci_text(summary)} bootstrap CI")
     axes.set_ylim(0, 100)
     axes.legend(title="System")
     axes.set_title("Found the right product")

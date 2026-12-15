@@ -31,6 +31,27 @@ def percent(value: float | None, digits: int = 0) -> str:
     return NOT_AVAILABLE if value is None else f"{value * 100:.{digits}f}%"
 
 
+#: A share within this distance of 0 or 1 counts as exactly 0 or 1 (DESIGN.md §6.4); far below 1/n for any query count.
+_EXACT_SHARE_TOLERANCE = 1e-9
+
+
+def faster_share(value: float | None) -> str:
+    """A share of queries (in [0, 1]) with one decimal; 100% or 0% only when exactly 1 or 0, otherwise
+    ``more than 99.9%`` or ``less than 0.1%`` where one decimal would round to them (DESIGN.md §6.4)."""
+    if value is None:
+        return NOT_AVAILABLE
+    if value >= 1 - _EXACT_SHARE_TOLERANCE:
+        return "100%"
+    if value <= _EXACT_SHARE_TOLERANCE:
+        return "0%"
+    text = percent(value, 1)
+    if text == "100.0%":
+        return "more than 99.9%"
+    if text == "0.0%":
+        return "less than 0.1%"
+    return text
+
+
 def percent_interval(block: Mapping[str, Any], digits: int = 0) -> str:
     """``41% (38-44%)`` from a ``{mean, ci_lo, ci_high}`` block."""
     if block["mean"] is None:

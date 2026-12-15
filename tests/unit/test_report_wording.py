@@ -1,0 +1,103 @@
+"""Wording of the report after the first measured run (DESIGN.md §6.4, §7.1, §8)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from benchmark.report.build import build_report
+from benchmark.report.formatting import ReportError, faster_share
+from benchmark.report.limitations import query_photo_limitation
+from tests.unit.report_world import make_summary, write_images, write_summary
+
+
+def _build(root: Path, mutate: Any = None) -> tuple[Path, str]:
+    summary = make_summary(write_images(root))
+    if mutate is not None:
+        mutate(summary)
+    path = write_summary(root, summary)
+    report_dir = path.parent / "report"
+    build_report(path, report_dir, related_runs=(), base_dir=root)
+    return report_dir, (report_dir / "report.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (1.0, "100%"),
+        (0.0, "0%"),
+        (1159 / 1161, "99.8%"),
+        (1163 / 1164, "99.9%"),
+        (1 - 1 / 1_000_000, "more than 99.9%"),
+        (2 / 1161, "0.2%"),
+        (1 / 1_000_000, "less than 0.1%"),
+        (0.62, "62.0%"),
+        (0.5, "50.0%"),
+        (None, "n/a"),
+    ],
+)
+def test_a_share_of_faster_queries_is_never_rounded_to_all_or_none(value: float | None, text: str) -> None:
+    assert faster_share(value) == text
+
+
+def test_a_share_just_below_one_is_not_shown_as_100_percent() -> None:
+    assert faster_share(1 - 1e-4) == "more than 99.9%"
+    assert faster_share(1e-4) == "less than 0.1%"
+
+
+def test_the_sentences_and_tables_use_the_share_rule(tmp_path: Path) -> None:
+    def mutate(summary: dict[str, Any]) -> None:
+        rows = [r for group in summary["contrasts"].values() for r in group]
+        rows += summary["sensitivity"]["latency_including_retries"]["contrasts"]
+        for row in rows:
+            if row["metric"] == "total_ms":
+                row["share_first_faster"] = 1 - 1e-5
+
+    _, text = _build(tmp_path, mutate)
+    assert "in more than 99.9% of queries" in text
+    assert "more than 99.9% " in text.split("# Technical appendix")[1]
+    assert "100%" not in text.replace("(0-100%)", "")
+
+
+def test_the_query_photo_limitation_follows_the_query_set() -> None:
+    mvr, spin = query_photo_limitation("mvr"), query_photo_limitation("spin")
+    assert "computer renders" in mvr and "render" not in spin and "turntable" in spin
+    with pytest.raises(ReportError, match="query set"):
+        query_photo_limitation("other")
+
+
+@pytest.mark.parametrize("query_set", ["mvr", "spin"])
+def test_both_sections_carry_the_same_query_photo_text(tmp_path: Path, query_set: str) -> None:
+    def mutate(summary: dict[str, Any]) -> None:
+        summary["query_set"] = query_set
+
+    _, text = _build(tmp_path, mutate)
+    main, appendix = text.split("# Technical appendix")
+    for section in (main, appendix):
+        assert query_photo_limitation(query_set) in section
+    if query_set == "spin":
+        assert "renders" not in main
+    assert "Re-listed copies count as wrong" in appendix
+
+
+def test_an_unknown_query_set_is_a_report_error(tmp_path: Path) -> None:
+    def mutate(summary: dict[str, Any]) -> None:
+        summary["query_set"] = "other"
+
+    with pytest.raises(ReportError, match="query set"):
+        _build(tmp_path, mutate)
+
+
+def test_the_main_section_describes_the_test_set_in_plain_words(tmp_path: Path) -> None:
+    _, text = _build(tmp_path)
+    first = text.split("## Results")[0]
+    assert "query set" not in first and "gallery" not in first and "mvr" not in first
+    assert "Query set: mvr" in text.split("# Technical appendix")[1]
+
+
+def test_the_hit_plot_axis_says_what_was_found(tmp_path: Path) -> None:
+    report_dir, _ = _build(tmp_path)
+    svg = (report_dir / "plots" / "hit_at_k.svg").read_text(encoding="utf-8")
+    assert "Queries where the right product was found (%)" in svg and "Queries answered" not in svg

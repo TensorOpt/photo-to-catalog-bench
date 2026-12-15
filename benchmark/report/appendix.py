@@ -30,6 +30,7 @@ from benchmark.report.formatting import (
     usd,
     usd_interval,
 )
+from benchmark.report.limitations import RELISTED_COPIES, query_photo_limitation
 from benchmark.report.settings import (
     ci_text,
     ordered_stages,
@@ -42,11 +43,13 @@ from benchmark.report.settings import (
 #: (DESIGN.md §6.7): a value equal to the threshold gives no warning.
 _MDE_TOLERANCE = 1e-9
 
-LIMITATIONS = (
+LIMITATIONS_BEFORE_QUERY_PHOTOS = (
     ("**Domain:** ABO is household products, not industrial parts. Real parts catalogs have more near-duplicates (sizes, "
     "thread pitches) that a caption cannot tell apart, so A's accuracy here is likely optimistic for parts."),
     "**Contamination:** Amazon listings are probably in VLM training data, which may favour A. Treat A's results as an upper bound.",
-    "**Queries are renders,** not customer photos. The spin set (real studio photos) is a partial check.",
+)
+
+LIMITATIONS_AFTER_QUERY_PHOTOS = (
     ("**Catalog text is rich** (brand, model, bullet points). Many real catalogs have only part numbers and terse specs, "
     "which would hurt A, A+R and C."),
     ("**One embedding model** for all main systems. Other models will give other numbers; the point of the benchmark is the "
@@ -437,6 +440,16 @@ def _variants(summary: Mapping[str, Any], related_runs: Sequence[str], run_links
     return parts
 
 
+def limitations(summary: Mapping[str, Any]) -> list[str]:
+    """The limitations of DESIGN.md §8, with the query-photo text of the run's query set."""
+    return [
+        *LIMITATIONS_BEFORE_QUERY_PHOTOS,
+        f"**Query photos:** {query_photo_limitation(summary['query_set'])}",
+        f"**Re-listed copies count as wrong.** {RELISTED_COPIES}",
+        *LIMITATIONS_AFTER_QUERY_PHOTOS,
+    ]
+
+
 def appendix(summary: Mapping[str, Any], related_runs: Sequence[str], run_links: Mapping[str, str]) -> str:
     """The appendix of DESIGN.md §7.2 followed by the limitations of §8; ``run_links`` maps a run ID to its relative report link."""
     sections: list[tuple[str, list[str]]] = [
@@ -452,11 +465,11 @@ def appendix(summary: Mapping[str, Any], related_runs: Sequence[str], run_links:
         ("Caption variability", _variability(summary)),
         ("Manifest", _manifest(summary)),
     ]
-    parts = ["# Technical appendix", ""]
+    parts = ["# Technical appendix", "", f"Query set: {summary['query_set']}; gallery: {summary['gallery']}; {summary['n_queries']} queries.", ""]
     note = preregistration_note(summary)
     if note:
         parts += [note, ""]
     for index, (title, body) in enumerate(sections, start=1):
         parts += [f"## A{index}. {title}", "", *body]
-    parts += [f"## A{len(sections) + 1}. Limitations", "", *(f"- {item}" for item in LIMITATIONS), "", LICENCE, ""]
+    parts += [f"## A{len(sections) + 1}. Limitations", "", *(f"- {item}" for item in limitations(summary)), "", LICENCE, ""]
     return "\n".join(parts)

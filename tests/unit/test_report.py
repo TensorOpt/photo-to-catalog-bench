@@ -122,7 +122,7 @@ def test_confirmatory_run_states_holm_verdicts_in_words(tmp_path: Path) -> None:
 
 def test_latency_is_worded_per_query_and_never_as_medians_differing(tmp_path: Path) -> None:
     _, text = _build(tmp_path)
-    assert "per query, B was faster than A in 62% of queries; the median per-query difference (B minus A) was -1100 ms (90% CI -1150 to -1050 ms)" in text
+    assert "per query, B was faster than A in 62.0% of queries; the median per-query difference (B minus A) was -1100 ms (90% CI -1150 to -1050 ms)" in text
     assert "medians differ significantly" not in text
     assert "it does not test whether the two systems' medians are equal" in text
     assert "Wilcoxon signed-rank" in text and "compares local index scan time only" in text
