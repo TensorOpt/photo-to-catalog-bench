@@ -393,7 +393,7 @@ Built on the owner's machine with `embed-v5.0-pro`, `output_dimension: 2048`, un
 | Tokens paid = from scratch | 1,025,002 | 2,190,484 |
 | Cost at `prices.yaml` | $0.123 | $0.876 |
 | Probe estimate | 1,009,740 tokens, $0.121 | 2,203,670 tokens, $0.881 |
-| Wall time of the build | 238 s | 6,148 s |
+| Wall time, probe and build | 238 s | 6,148 s |
 
 - **Tokens per catalog image:** 59.5 on average (2,190,484 image tokens / 36,826 images of the `small` resolution, long side 256 px), reported in `meta.billed_units.image_tokens`. The Embed v4 assumption of about 334 tokens per image does not hold for Embed 5 Pro. For the about 330,000 distinct images of the `full` gallery this gives about 20M tokens, about $8; the `full` probe replaces this figure.
 - **Tokens per document:** 145.6 on average (1,025,002 / 7,038).
@@ -412,8 +412,8 @@ The `full` image probe (100 items) estimated 330,168 distinct images at about 18
 
 `image-full-small-embed-v5.0-pro-bf1828c4`, same settings and rate limit: exit 0, 583,194 rows, 330,168 distinct images, 3,442 paid calls (probe included), wall time 55,635 s (15.5 h, started 2026-12-14 23:56 CET). Paid 15,832,073 image tokens ($6.33); the 36,826 images of the `small-mvr` index came from the cache, so the from-scratch usage is 18,022,557 tokens ($7.21; probe estimate 18,008,500 tokens, $7.20), 54.6 tokens per image on average. A rerun reported the index complete and matching the settings.
 
-- **Timeouts:** 25 of 3,465 logged requests ended in the 30 s `timeout` and each succeeded on its second attempt; no other error, no 429, no rejected image. A timed-out request reports no usage, so `paid_usage` does not count it; whether Cohere billed any of them is not visible from the client (at most 25 batches, about 130,000 tokens, $0.05).
-- **Effective pace:** about 320 images per minute against the limit of 360: the limiter spaces requests as if each held a full batch, the batches that shared images with the `small-mvr` cache were smaller, and each timeout cost 30 s.
+- **Timeouts:** 25 of 3,465 logged requests ended with error code `timeout` and each succeeded on its second attempt. Only 3 were the client's 30 s read timeout (30.0, 31.1 and 33.3 s, "The read operation timed out"); the other 22 ended after about 18 s with `[Errno 60] Operation timed out`, the operating system's timeout on a connection, at intervals of about 10 to 20 minutes, which points to a connection dropped silently on the owner's network that the stale-connection check does not see. The same can happen in a smoke or measured run: each costs a retry. One successful call took 40.4 s: the client's timeout bounds each socket read, not the whole call. Beyond these: no other error, no 429, no rejected image. A timed-out request reports no usage, so `paid_usage` does not count it; whether Cohere billed any of them is not visible from the client (at most 25 batches, about 130,000 tokens, $0.05).
+- **Effective pace:** about 320 images per minute against the limit of 360: the limiter spaces requests as if each held a full batch, the batches that shared images with the `small-mvr` cache were smaller, and each timeout cost its 18 to 33 s plus the retry.
 
 ### Indexing cost, all four indexes
 
@@ -423,6 +423,8 @@ The `full` image probe (100 items) estimated 330,168 distinct images at about 18
 | image `small-mvr` | 36,826 | 2,190,484 | $0.88 | 2,190,484 | $0.88 |
 | text `full` | 121,334 | 14,366,660 | $1.72 | 15,391,662 | $1.85 |
 | image `full` | 330,168 | 15,832,073 | $6.33 | 18,022,557 | $7.21 |
-| total | | | $9.05 | | |
+| total | | | $9.06 | | |
 
-Text at $0.12 and image at $0.40 per 1M tokens (`prices.yaml`). The paid and from-scratch usage of each index is in its `index_meta.json`. The cache holds 330,168 image and 121,334 text embeddings (3.3 GB).
+Text at $0.12 and image at $0.40 per 1M tokens (`prices.yaml`). The paid and from-scratch usage of each index is in its `index_meta.json`. The cache holds 330,168 image and 121,334 text embeddings (3.3 GB of stored values; `cache/cache.sqlite` is 3.97 GB).
+
+- **Letter case:** Embed 5 Pro returned bit-identical vectors for documents that differ only in letter case (2 pairs in `small-mvr`, 61 in `full`), found while reviewing the indexes; pixel-identical JPEGs with different bytes also share a vector (1 and 2 pairs).
