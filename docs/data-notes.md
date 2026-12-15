@@ -443,3 +443,24 @@ Two smoke runs on the 20 reserved smoke queries, `--gallery small` (`small-mvr`)
 - **Token reporting:** `usage.input_tokens` was 466 for every query (512 x 512 JPEG plus the prompt), so it includes the image tokens (361 for the image plus about 105 for the prompt); `output_tokens_details.thinking_tokens` was 0 in all 40 calls, so `between_tools` turned thinking off; Anthropic reports no separate image token count (`a_vlm_image_tokens` is empty).
 - **End to end:** `analyze` and `report` ran on both runs; the reports are headed "Smoke run: 20 queries, no conclusions". In the second run B and C have no latency figure because their query image embeddings came from the cache of the first run (cache hits are excluded from latency, `DESIGN.md` §5.2 and §5.6); the first run has them (B 0.29 s, C 0.26 s at the median).
 - **Estimate for the measured run** from `20261215T145328Z`: $0.004033 per query x (1,164 queries + 20 warm-up) = $4.77.
+
+## Measured run `20261215T150512Z` (2026-12-15)
+
+The confirmatory run: MVR queries, `full` gallery, `small` catalog images, Claude Sonnet 5.5 (`max_tokens: 300`), `embed-v5.0-pro` at 2048 dimensions, `rerank-v5.0-pro`; started from the clean tree `69a8aa3`, cache `write_only`, 20 warm-up and 1,164 measured queries in one session of 72 minutes. `confirmatory: true`, pre-registration unchanged.
+
+- **Failures:** 0 of 1,164 for every system; no refusal. Five retries over all calls (two `http_502` and three `timeout`, of which two on `api.cohere.com` and one on `api.anthropic.com`), so 1,161 queries are in the paired latency comparisons.
+- **Connections:** 2 fresh of 1,184 to `api.anthropic.com`, 3 fresh of 3,552 to `api.cohere.com`.
+- **Spend:** $4.66 by reported usage (measured $4.58, warm-up $0.08; estimate $4.77).
+- **Main result** (95% bootstrap CI; the report is `runs/20261215T150512Z/report/report.md`):
+
+| | A | A+R | B | C |
+|---|---:|---:|---:|---:|
+| Hit@1 | 18.0% | 17.7% | 36.8% | 13.2% |
+| Hit@5 | 37.1% | 36.9% | 57.2% | 30.8% |
+| MRR@100 | 0.271 | see report | 0.458 | 0.218 |
+| Median response time | 2.50 s | 2.97 s | 0.38 s | 0.29 s |
+| Cost per 1,000 searches | $2.61 | $3.83 | $0.10 | $0.10 |
+
+  Every comparison of both Holm families (B versus A and C versus A) is significant after adjustment: B finds the product first 18.7 points more often than A, C 4.8 points less often. Reranking (exploratory) does not change A's Hit@1 (difference -0.3 points, CI -2.4 to +1.8).
+
+- **Effect of tied scores** (checked outside the pipeline, from `result_*.csv` and `groups.csv`): only B has ties that reach a cut-off, because products share catalog images (the first two ranks tie in 144 of 1,164 queries). Nearly always every tied product, or none, is in the query's relevance group: B's Hit@1 is 36.8% with the ID tie-break, 36.7% expected under a random order of ties, 36.4% at worst and 37.0% at best; Hit@5 57.2% in every case to 0.1 points. The tie-break has no bearing on the result.
