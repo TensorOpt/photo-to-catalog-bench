@@ -618,7 +618,7 @@ Apple M1 Pro (32 GB), macOS 15.4.1, torch 2.15.0, transformers 5.27.1, fp16 on M
 
 So MPS gives correct vectors; the small differences are why vectors of different devices are never mixed (`DESIGN.md` §4.8).
 
-**Speed**, 1,280 catalog images in batches of 64 after a warm-up batch, and the 20 smoke queries one at a time; the first and the last batch took equally long, so there was no slowdown from heat within this minute to four minutes:
+**Speed**, 1,280 catalog images in batches of 64 after a warm-up batch, and the 20 smoke queries one at a time; the first and the last batch took equally long, so heat caused no slowdown within the one to four minutes measured:
 
 | | `b-dinov2` | `b-siglip2` |
 |---|---:|---:|
