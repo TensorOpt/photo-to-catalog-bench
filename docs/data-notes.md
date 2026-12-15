@@ -480,7 +480,7 @@ Exploratory: 1,000 spin queries (real studio photos from a turntable), `full` ga
 | Cost per 1,000 searches | $3.04 | $4.27 | $3.59 | $0.16 | $0.16 |
 
 - B minus A on Hit@1: +23.9 points (95% CI 20.4 to 27.4), so B's lead in the measured run does not depend on its queries being renders. Spin photos are still close in style to the catalog; customer photos remain untested.
-- **Network outage** on the owner's side from 18:29 to 18:55 CET (timeouts on both hosts and one failed name lookup): 2 queries failed for A, B and C, 3 for A+R and 3 for `a+r-fast`. Without the 25 queries completed in that window the medians change by at most 1 ms.
+- **Network outage** on the owner's side from 18:29 to 18:55 CET (timeouts on both hosts and one call with two failed name lookups): 2 queries failed for A, B and C, 3 for A+R and 3 for `a+r-fast`. Only 4 queries finished in that window. Without them, or without the whole block of 25 queries around it (601 to 625), the medians of A, A+R, B and C change by at most 1.2 ms and that of `a+r-fast` by at most 6.1 ms.
 
 ## Caption variability run `20261215T182206Z` (2026-12-15)
 
