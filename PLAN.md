@@ -54,7 +54,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M7.T6 | TO-250 | Search-engine deployment path for the report (section 2 item 11) | M0.T1 | signed off |
 | M7.T7 | TO-259 | Larger caption model (`a-large`) with Claude Opus 5.5 (paid) | M7.T4 | in progress |
 | M7.T8 | TO-260 | Open-weight variants on Apple GPUs (detect CUDA or MPS) | M4.T3 | todo |
-| M7.T9 | TO-261 | Check whether at least 1,000 real customer photos exist for our products | M2.T3 | todo |
+| M7.T9 | TO-261 | Check whether at least 1,000 real customer photos exist for our products | M2.T3 | in progress |
 
 Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HTTP responses. M3.T2 and M7 spend money and need the owner's go-ahead (`CLAUDE.md`, Guardrails).
 
@@ -690,7 +690,7 @@ These tasks spend money or need owner decisions; each starts only with the owner
 
 **Dependencies.** M7.T4.
 
-**Tasks.** Set `variants.a-large` and its price as confirmed by the owner; smoke run with `--variant a-large` and check for truncated, empty and refused captions; measured MVR run on the `full` gallery after the estimate; `analyze`, `report`, `docs/data-notes.md`; link it from the main report.
+**Tasks.** Set `variants.a-large` and its price as confirmed by the owner; smoke run with `--variant a-large` and check for truncated, empty and refused captions; measured MVR run on the `full` gallery after the estimate; add `stats.confirmatory_run` (§6.5, v2.8.67), so this second run of the pre-registered setting is exploratory; `analyze`, `report`, `docs/data-notes.md`; link it from the main report.
 
 **Acceptance criteria.** Settings and price are confirmed by the owner with their source; the run has its own report, marked exploratory, with `a-large` against A and B; the main report links it.
 

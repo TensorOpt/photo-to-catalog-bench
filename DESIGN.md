@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.66, ready for implementation after the section 2 checks
+Status: design v2.8.67, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.67
+
+- **One confirmatory run (6.5):** the `a-large` run of 2026-12-15 is a second measured MVR run on the `full` gallery, and by the old rule (the setting alone) it got the Holm verdicts too. The pre-registered tests belong to one run, so `stats.confirmatory_run` now names it, and any other run of the same setting is exploratory. Decided after both runs, and it changes no result: the named run is the first one, whose verdicts were already reported, and both runs agree on all primary verdicts.
 
 ### Changes in v2.8.66
 
@@ -1090,7 +1094,7 @@ The signed-rank test checks whether the per-query differences are symmetric arou
 
 ### 6.5 Comparisons and multiple testing
 
-All hypotheses are fixed before the run, on the primary query set with the `full` gallery. **Only that setting is confirmatory:** a measured run, or a replay of one, with `query_set = mvr`, `gallery = full` and the default `small` catalog resolution. On every other run (`small` gallery, spin set, `original` resolution, smoke runs) `analyze` builds no families: every contrast is exploratory (`in_family = false`, `p_value_adjusted` and `significant` empty), `--allow-degenerate` has nothing to act on, and the report shows effects and CIs only. `analysis_{ts}.json -> confirmatory` records which case applies.
+All hypotheses are fixed before the run, on the primary query set with the `full` gallery. **Only that setting is confirmatory:** a measured run, or a replay of one, with `query_set = mvr`, `gallery = full` and the default `small` catalog resolution. **And only one run of it:** repeating the tests on a second run would be another chance to find a difference. `stats.confirmatory_run` holds the run ID of the first completed measured run of that setting; it is `null` until that run exists, and then any run of the setting qualifies. Once set, only that run and its replays (`replay_of`) are confirmatory. On every other run (`small` gallery, spin set, `original` resolution, smoke runs, a later run of the same setting, for example one with a variant) `analyze` builds no families: every contrast is exploratory (`in_family = false`, `p_value_adjusted` and `significant` empty), `--allow-degenerate` has nothing to act on, and the report shows effects and CIs only. `analysis_{ts}.json -> confirmatory` records which case applies.
 
 The two families are controlled **independently**, each at family-wise alpha 0.05, not gated one after the other, so the chance of at least one false positive across both families together is at most 0.10; the report says so.
 
@@ -1530,6 +1534,7 @@ stats:
   families:
     primary:   {correction: holm, metrics: [hit@1], contrasts: [[B, A], [C, A]]}
     secondary: {correction: holm, metrics: [hit@5, mrr@100, total_ms], contrasts: [[B, A], [C, A]]}
+  confirmatory_run: "20261215T150512Z"   # the one run the families are tested on; null until it exists (6.5)
   exploratory_contrasts: [[C, B], [A+R, A], [A+R, B], [A+R, C]]
   power: {alpha: 0.025, power: 0.80, discordance_rates: [0.10, 0.20, 0.30], grid_step_pp: 0.5, mde_warn_pp: 8}   # grid_step_pp × 100 must be a whole number (6.7)
 
