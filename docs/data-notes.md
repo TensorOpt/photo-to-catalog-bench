@@ -428,3 +428,18 @@ The `full` image probe (100 items) estimated 330,168 distinct images at about 18
 Text at $0.12 and image at $0.40 per 1M tokens (`prices.yaml`). The paid and from-scratch usage of each index is in its `index_meta.json`. The cache holds 330,168 image and 121,334 text embeddings (3.3 GB of stored values; `cache/cache.sqlite` is 3.97 GB).
 
 - **Letter case:** Embed 5 Pro returned bit-identical vectors for documents that differ only in letter case (2 pairs in `small-mvr`, 61 in `full`), found while reviewing the indexes; pixel-identical JPEGs with different bytes also share a vector (1 and 2 pairs).
+
+## Section 2 item 9: the 20 smoke captions (2026-12-15)
+
+Two smoke runs on the 20 reserved smoke queries, `--gallery small` (`small-mvr`), Claude Sonnet 5.5 as pinned; both exit 0, 20 of 20 queries through A, A+R, B and C, no failure, refusal or retry, `estimate_eligible: true`, one fresh connection per host (`api.anthropic.com` 1 fresh and 19 reused).
+
+| Run | `max_tokens` | Captions stopped at `max_tokens` | Output tokens | Words | Caption latency, median |
+|---|---:|---:|---|---|---:|
+| `20261215T143646Z` | 150 | 18 of 20 | 141 to 150 | cut off mid-sentence | 2.14 s |
+| `20261215T145328Z` | 300 | 0 of 20 | 145 to 195 | 64 to 77 | 2.45 s |
+
+- **`max_tokens` is 300** (owner's decision of 2026-12-15, `DESIGN.md` §4.2 allows the change): at 150, Sonnet 5.5 was cut off in 18 of 20 captions although the prompt asks for at most 80 words; its 64 to 77 words take up to 195 tokens. The prompt is unchanged. No caption was empty in either run.
+- **Request accepted as configured:** `anthropic-version: 2023-06-01`, no `temperature` field, `thinking: {type: between_tools}`; every call `ok` on the first attempt.
+- **Token reporting:** `usage.input_tokens` was 466 for every query (512 x 512 JPEG plus the prompt), so it includes the image tokens; Anthropic reports no separate image token count (`a_vlm_image_tokens` is empty).
+- **End to end:** `analyze` and `report` ran on both runs; the reports are headed "Smoke run: 20 queries, no conclusions". In the second run B and C have no latency figure because their query image embeddings came from the cache of the first run (cache hits are excluded from latency, `DESIGN.md` §5.3); the first run has them (B 0.29 s, C 0.26 s at the median).
+- **Estimate for the measured run** from `20261215T145328Z`: $0.004033 per query x (1,164 queries + 20 warm-up) = $4.77.

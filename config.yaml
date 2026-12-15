@@ -56,9 +56,9 @@ models:
     base_url: https://api.anthropic.com
     api_key: ${VLM_API_KEY}
     temperature: null                 # null = omit: Claude Sonnet 5.5 rejects a non-default temperature (section 2 item 9)
-    max_tokens: 150
+    max_tokens: 300                   # 150 cut off 18 of 20 smoke captions (docs/data-notes.md, section 2 item 9)
     max_tokens_field: max_tokens      # OpenAI-compatible providers only; Anthropic always sends max_tokens
-    extra_params: {thinking: {type: between_tools}}   # up-front thinking off, so the 150 tokens are the caption's
+    extra_params: {thinking: {type: between_tools}}   # up-front thinking off, so max_tokens is all the caption's
                                       # (section 2 item 9, docs/data-notes.md); merged recursively into the request body (10.3)
     prompt_file: prompts/caption_v1.txt
 
