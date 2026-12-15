@@ -54,7 +54,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M7.T6 | TO-250 | Search-engine deployment path for the report (section 2 item 11) | M0.T1 | signed off |
 | M7.T7 | TO-259 | Larger caption model (`a-large`) with Claude Opus 5.5 (paid) | M7.T4 | signed off |
 | M7.T8 | TO-260 | Open-weight variants on Apple GPUs (detect CUDA or MPS) | M4.T3 | in progress |
-| M7.T9 | TO-261 | Check whether at least 1,000 real customer photos exist for our products | M2.T3 | done |
+| M7.T9 | TO-261 | Check whether at least 1,000 real customer photos exist for our products | M2.T3 | validated |
 
 Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HTTP responses. M3.T2 and M7 spend money and need the owner's go-ahead (`CLAUDE.md`, Guardrails).
 
