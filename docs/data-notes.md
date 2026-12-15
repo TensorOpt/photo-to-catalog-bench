@@ -489,3 +489,29 @@ Exploratory: 1,000 spin queries (real studio photos from a turntable), `full` ga
 - **Caption text** differs between repeats in 100% of the queries.
 - **A's first product** differs between repeats in 60% (95% CI 51 to 70).
 - **A's Hit@1** is not the same in every repeat in 7% (95% CI 2 to 12). Over these 100 queries A found the product first in 14, 16 and 19 cases in the three repeats, and in 18 in the measured run.
+
+## Temperature as a setting (read 2026-12-15)
+
+Asked after the caption variability run: could a VLM with `temperature: 0` give repeatable captions? Decision of the owner: no extra run, document the facts.
+
+**What the providers accept**
+
+| Provider | Current models | Still accepting a temperature |
+|---|---|---|
+| Anthropic | Non-default values are a 400 on Claude 4.7 and later (Opus 5.5, Sonnet 5.5, Haiku 5.5 included). From API version `2026-10-21` the parameters are a 400 on every model, even at the default value. | Claude 4.6 and Haiku 4.5, on API version `2023-06-01` |
+| Google | Deprecated since 2026-07-21. From Gemini 3.6 Flash and 3.5 Flash-Lite on they are ignored, and future generations will return an error. | none confirmed |
+| OpenAI | GPT-5.4 and GPT-5.2 accept them only with reasoning effort `none`; the older GPT-5 models never do. For GPT-6 only a third-party source (the AI SDK documentation) says they are unsupported; no OpenAI page confirming it was found. | GPT-5.4 and GPT-5.2 at effort `none` |
+
+**Why, as far as the providers say**
+
+- **Google** gives the only official reason found: "Gemini 3's reasoning capabilities are optimized for the default settings." It suggests explicit rules in the system instruction instead.
+- **Anthropic** gives none in the pages read, and says "No other setting replaces it."
+- **OpenAI** gives none in the page read; it points to reasoning effort, verbosity and output length as the controls to use.
+
+**Interpretation, not stated by Anthropic or OpenAI:** the change came with reasoning models. They are trained and tuned to sample their reasoning at the default setting, and one temperature would apply to the hidden reasoning as well as to the answer, so lowering it can harm the reasoning. Control has moved to effort, verbosity and instructions.
+
+**Temperature 0 was never a guarantee.** Thinking Machines Lab (2025-09-10) sampled 1,000 completions at temperature 0 from one open model on its own vLLM server and got 80 different texts. The cause it names is that a server's load changes the batch size, which changes the floating-point results; with batch-invariant kernels all 1,000 were identical. So `temperature: 0` would have reduced the variation measured here, by an unknown amount, not removed it.
+
+**What it means for this benchmark:** the variation measured in run `20261215T182206Z` (first product differs in 60% of the photos, hit or miss in 7%) belongs to system A as it would be built today. B and C make no generative call.
+
+Sources: `platform.claude.com/docs/en/about-claude/model-deprecations`, `platform.claude.com/docs/en/api/migration-2026-10-21`, `platform.claude.com/docs/en/models/sonnet-5-5/migration-guide`, `aistudio.google.com/docs/changelog`, `aistudio.google.com/docs/whats-new-gemini-3.6`, `aistudio.google.com/docs/whats-new-gemini-3.5`, `developers.openai.com/api/docs/guides/latest-model/gpt-5.4.md`, `ai-sdk.dev/providers/ai-sdk-providers/openai.md`, `thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/`.
