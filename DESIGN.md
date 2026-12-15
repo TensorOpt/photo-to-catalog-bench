@@ -1073,7 +1073,7 @@ Per query, a metric takes the system's ranking (at most 100 unique product IDs, 
 
 ### 6.4 Wording for the Wilcoxon result
 
-The signed-rank test checks whether the per-query differences are symmetric around zero (its estimand is the pseudomedian of the differences); it does not test whether median(A) equals median(B). The report must not say "the medians differ significantly". Use: "per query, B was faster than A in X% of queries; the median per-query difference was Y ms (95% CI ...); Wilcoxon signed-rank p = ..." X is shown with one decimal, and as "more than 99.9%" or "less than 0.1%" when one decimal would round a share that is not exactly 1 or 0 to 100.0% or 0.0%; only an exact 1 or 0 is shown as 100% or 0%. This holds wherever the report shows such a share (main section, appendix tables, sensitivity tables).. The effect shown next to the p-value is the bootstrap CI of the median per-query difference.
+The signed-rank test checks whether the per-query differences are symmetric around zero (its estimand is the pseudomedian of the differences); it does not test whether median(A) equals median(B). The report must not say "the medians differ significantly". Use: "per query, B was faster than A in X% of queries; the median per-query difference was Y ms (95% CI ...); Wilcoxon signed-rank p = ..." X is shown with one decimal, and as "more than 99.9%" or "less than 0.1%" when one decimal would round a share that is not exactly 1 or 0 to 100.0% or 0.0%; only an exact 1 or 0 is shown as 100% or 0%. This holds wherever the report shows such a share (main section, appendix tables, sensitivity tables). The effect shown next to the p-value is the bootstrap CI of the median per-query difference.
 
 ### 6.5 Comparisons and multiple testing
 
