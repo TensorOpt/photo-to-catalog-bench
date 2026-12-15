@@ -686,7 +686,7 @@ These tasks spend money or need owner decisions; each starts only with the owner
 
 ### M7.T7: Larger caption model, `a-large` (TO-259)
 
-**Context.** Does a larger caption model narrow the gap between A and B? Asked for by the owner on 2026-12-15, after the measured run, so it is exploratory and the confirmatory run stays as it is (§4.6, §6.5). Claude Opus 5.5 cannot turn thinking off, so it gets its own effort level and token limit.
+**Context.** Does a larger caption model narrow the gap between A and B? Asked for by the owner on 2026-12-15, after the measured run, so it is exploratory and the confirmatory run stays as it is (§4.6, §6.5). Claude Opus 5.5 cannot turn thinking off, so it gets its own effort level and token limit. Approved by the owner on 2026-12-15: `claude-opus-5-5`, effort `low`, `max_tokens` 2000, $4 / $20 per 1M tokens, and the paid smoke and measured runs if the estimate after the smoke run is under $20.
 
 **Dependencies.** M7.T4.
 
@@ -696,7 +696,7 @@ These tasks spend money or need owner decisions; each starts only with the owner
 
 ### M7.T8: Open-weight variants on Apple GPUs (TO-260)
 
-**Context.** `b-dinov2` and `b-siglip2` name the CUDA device in code; PyTorch also supports Apple GPUs (§4.6, §4.8, §5.3, §5.7, §5.9, v2.8.66).
+**Context.** `b-dinov2` and `b-siglip2` name the CUDA device in code; PyTorch also supports Apple GPUs (§4.6, §4.8, §5.3, §5.7, §5.9, v2.8.66). The owner approved downloading PyTorch and both models and timing a small sample afterwards (2026-12-15); an index build, the model revisions and the GPU price are still the owner's decisions.
 
 **Dependencies.** M4.T3.
 
@@ -710,6 +710,6 @@ These tasks spend money or need owner decisions; each starts only with the owner
 
 **Dependencies.** M2.T3.
 
-**Tasks.** Record the dataset's licence and terms; ask the owner before downloading (six matching category files are 24.7 GB compressed, sizes read on 2026-12-15; they can be filtered while streaming, without storing them); confirm on a sample that ABO IDs and `asin` / `parent_asin` mean the same products, counting matches on each separately; count products with at least one photo, photos in total and the split by product type; on a seeded sample check that the links work and screen by hand for usable photos; record the result in `docs/data-notes.md`.
+**Tasks.** Record the dataset's licence and terms; stream the six matching category files (24.7 GB compressed, sizes read on 2026-12-15) and keep only the entries of our products (approved by the owner on 2026-12-15); confirm on a sample that ABO IDs and `asin` / `parent_asin` mean the same products, counting matches on each separately; count products with at least one photo, photos in total and the split by product type; on a seeded sample check that the links work and screen by hand for usable photos; record the result in `docs/data-notes.md`.
 
 **Acceptance criteria.** A clear yes or no on 1,000 usable photos with one photo per product, using the usable share of the screened sample; matched products and total photos are reported too; the licence finding covers use in the benchmark and display in a report, or says it is unresolved; no photo is committed.
