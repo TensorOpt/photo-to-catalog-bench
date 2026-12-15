@@ -566,7 +566,7 @@ Sources: `github.com/hyp1231/AmazonReviews2023`, `huggingface.co/datasets/McAule
 | `asin` (the variant that was reviewed) | 38,858 | 7,890 | 5,266 | 64,041 |
 | `parent_asin` (covers other colours and sizes) | 19,553 | 4,384 | 3,262 | 32,335 |
 
-Only 222 products match on `parent_asin` alone. Use `asin`: it names the exact variant.
+The review counts include 405 duplicate rows in the source, and 128 photo links belong to two products; products and groups are not affected. Only 222 products match on `parent_asin` alone. Use `asin`: it names the exact variant.
 
 | Review file | Reviews | Our products with a review (`asin`) | Reviews with photos (either ID) |
 |---|---:|---:|---:|
@@ -580,7 +580,7 @@ Only 222 products match on `parent_asin` alone. Use `asin`: it names the exact v
 - **Product types:** 247 among the 5,266 groups. Largest: GROCERY 1,060, FINERING 180, HARDWARE_HANDLE 169, FINENECKLACEBRACELETANKLET 168, SHOES 156, FINEEARRING 152, HOME_BED_AND_BATH 150, CHAIR 144, HOME 139, OFFICE_PRODUCTS 110.
 - **Overlap with the render queries:** 505 of the 1,204 MVR groups (measured, warm-up and smoke) have a customer photo, so renders and customer photos could be compared on the same products.
 
-**Sample.** 120 groups drawn with seed 20261212, one random photo each, looked at next to the catalog image by `fable` (one reader, one pass). All 120 links worked; the shorter side is 375 to 1,594 px.
+**Sample.** 120 groups drawn with seed 20261212, one random photo each, looked at next to the catalog image by `fable` in one pass. The intervals are Wilson intervals and cover the sampling only, not the judgement. All 120 links worked; the shorter side is 375 to 1,594 px.
 
 | Verdict | Photos | Share (95% CI) |
 |---|---:|---:|
@@ -588,13 +588,14 @@ Only 222 products match on `parent_asin` alone. Use `asin`: it names the exact v
 | Borderline: very small, partly visible, back of the package, one item of a set | 30 | 25% |
 | Not usable: cooked food, close-up of damage, manual, shipping box, another product, a recognisable person | 36 | 30% |
 
-- **The IDs mean the same products.** In most photos the catalog product is plainly the same one. About four photos show something else (8, 23, 38 and 42 in the sample), so a query set needs a check against the catalog image.
-- **Two photos show a person** who could be recognised; they were counted as not usable.
+- **The IDs mean the same products** (checked for `asin`, from which the sample was drawn). In most photos the catalog product is plainly the same one. Three photos show another product (8, 38 and 42 in the sample), so a query set needs a check against the catalog image.
+- **Second reader.** `opus` labelled the same sample without seeing the first labels: 55 usable, 47 borderline, 18 not usable, with the same label on 87 of 120. 48 photos are usable for both (40%), which still gives about 2,110 groups (95% CI 1,670 to 2,580). 1,000 groups need only 19%.
+- **Two photos show a person** (12 a full face, 92 part of one); they were counted as not usable.
 
 **What a query set would need (not decided, not built):**
 - A written rule for "usable", applied before any search is run. Keeping only clear photos makes the set easier than what customers really send, so the report must say how many were rejected and why.
-- Screening by a person, or by a model that is not one of the compared systems. About 2,200 photos would have to be looked at for 1,000 clearly usable ones, fewer if a second photo of the same product is tried.
-- Photo orientation: one sampled photo lies on its side, so the orientation tag must be applied.
+- Screening by a person, or by a model that is not one of the compared systems. About 2,200 photos would have to be looked at for 1,000 clearly usable ones. Trying a second photo of the same product uses up fewer groups, not fewer looks.
+- Photo orientation: some photos are stored sideways (0 and 62 in the sample), and 119 of the 120 have no EXIF data, so there is no tag to correct them by. They stay sideways unless screening rotates or rejects them.
 - A limit on groceries (20% of the groups), or a result per product type.
 
 The working files (links, sample, labels, the 120 photos) are in the gitignored `scratch/to261/` on the owner's machine; nothing of them is committed.
