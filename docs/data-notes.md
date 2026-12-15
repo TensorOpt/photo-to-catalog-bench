@@ -599,3 +599,32 @@ The review counts include 405 duplicate rows in the source, and 128 photo links 
 - A limit on groceries (20% of the groups), or a result per product type.
 
 The working files (links, sample, labels, the 120 photos) are in the gitignored `scratch/to261/` on the owner's machine; nothing of them is committed.
+
+## Open-weight variants on the owner's Mac (measured 2026-12-16)
+
+Apple M1 Pro (32 GB), macOS 15.4.1, torch 2.15.0, transformers 5.27.1, fp16 on MPS, through the benchmark's own `load_variant` and connector (commit `b92a4bb`). Revisions: `facebook/dinov2-large` at `47b73eefe95e8d44ec3623f8890bd894b6ea2d6c`, `google/siglip2-so400m-patch14-384` at `e8e487298228002f3d8a82e0cd5c8ea9c567f57f` (the head of `main` when downloaded; not pinned in `config.yaml`). No index was built and no API was called.
+
+**Both load and run.** `torch.mps.synchronize()`, `torch.backends.mps.is_available()` and the fp16 copies work as the code expects; the GPU is recorded as `Apple M1 Pro`, driver `15.4.1`.
+
+**Vectors**, 64 catalog images against the same model in float32 on the CPU:
+
+| | `b-dinov2` | `b-siglip2` |
+|---|---:|---:|
+| Cosine to the CPU vector, lowest / median | 0.99911 / 0.999996 | 0.99997 / 0.999996 |
+| Largest change of a similarity between two of the images | 0.0065 | 0.0017 |
+| Nearest other image is the same | 64 of 64 | 63 of 64 |
+| A repeat on MPS gives the same bytes | yes | yes |
+| One image at a time against a batch of 64 | identical | similarities change by at most 0.0001 |
+
+So MPS gives correct vectors; the small differences are why vectors of different devices are never mixed (`DESIGN.md` §4.8).
+
+**Speed**, 1,280 catalog images in batches of 64 after a warm-up batch, and the 20 smoke queries one at a time; the first and the last batch took equally long, so there was no slowdown from heat within this minute to four minutes:
+
+| | `b-dinov2` | `b-siglip2` |
+|---|---:|---:|
+| Whole time per image (GPU share) | 44.4 ms (42.6) | 188.0 ms (184.0) |
+| Estimated build, `full` gallery (330,168 distinct images) | 4.1 h | 17.2 h |
+| Estimated build, `small-mvr` gallery (36,826) | 0.5 h | 1.9 h |
+| Embedding one query photo, median | 62 ms | 196 ms |
+
+The estimates leave out reading, caching and indexing, and a build of many hours may slow down from heat.
