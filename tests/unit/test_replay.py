@@ -471,12 +471,50 @@ def _drifted(config: Config, section: str) -> Config:
     raise AssertionError(section)
 
 
-@pytest.mark.parametrize("section", ["models", "defaults", "dataset", "variants", "seed"])
+@pytest.mark.parametrize("section", ["models", "defaults", "dataset", "seed"])
 def test_a_replay_refuses_drift_in_each_section_a_run_depends_on(world: RunWorld, source: Path, section: str) -> None:
     modes = list(world.stubs.modes)
     with pytest.raises(ConfigError, match=f"differs.*{section}"):
         plan_replay(_drifted(world.config, section), source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
     assert world.stubs.modes == modes  # refused before any work
+
+
+def _with_a_large(config: Config, model_id: str) -> Config:
+    large = config.variants.a_large
+    return replace(config, variants=replace(config.variants, a_large=replace(large, vlm=replace(large.vlm, model_id=model_id))))
+
+
+def test_an_inactive_variant_that_differs_changes_no_result_of_a_replay_or_of_a_replay_of_it(world: RunWorld, source: Path) -> None:
+    write_groups(world)
+    write_run_prices(world.root)
+    prices = load_prices(world.root / "prices.yaml")
+    flags = Flags(allow_high_failure_rate=False, allow_degenerate=True)
+    drifted = _with_a_large(world.config, "claude-opus-x")
+    first = replay(world, source.name, config=drifted)[1].run_dir
+    second = replay(world, first.name, config=world.config)[1].run_dir  # a replay of a replay, back at the original block
+    for run_dir in (source, first, second):
+        analyze(drifted, prices, run_dir.name, variability_run_id=None, flags=flags)
+    for prefix in ("metrics", "comparison", "latency_comparison"):
+        assert files(first, prefix).read_bytes() == files(source, prefix).read_bytes() == files(second, prefix).read_bytes(), prefix
+    assert files(first, "result").read_bytes() == files(source, "result").read_bytes()
+    for run_dir in (first, second):
+        summary = json.loads((run_dir / "summary.json").read_text())
+        assert "a-large" not in summary["manifest"]["models"]
+
+
+def test_a_replay_ignores_a_variant_the_source_run_did_not_use(world: RunWorld, source: Path) -> None:
+    drifted = _with_a_large(world.config, "claude-opus-x")
+    plan = plan_replay(drifted, source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
+    assert plan.source.variants == ()
+
+
+def test_a_replay_refuses_a_drifted_active_variant_and_names_it(world: RunWorld) -> None:
+    world.run(variants=("a+r-fast",))
+    fast_world_source = world.only_run()
+    with pytest.raises(ConfigError, match=r"variants\.a\+r-fast"):
+        plan_replay(_drifted(world.config, "variants"), fast_world_source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
+    ignored = _with_a_large(world.config, "claude-opus-x")  # the other variant is inactive in that run
+    plan_replay(ignored, fast_world_source.name, fill_missing_rerank=False, make_clients=world.stubs.factory)
 
 
 def test_a_replay_refuses_a_changed_prompt_and_names_every_refused_section(

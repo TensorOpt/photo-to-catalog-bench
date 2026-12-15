@@ -27,6 +27,7 @@ from benchmark.config import (
     Config,
     ConfigError,
     Prices,
+    differing_variant_blocks,
     require_prices,
     rerank_unit_price,
 )
@@ -112,7 +113,7 @@ def _differences(
     found = []
     if current["models"] != saved["models"]:
         found.append("models")
-    found.extend(f"variants.{v}" for v in variants if current["variants"][v] != saved["variants"][v])
+    found.extend(differing_variant_blocks(config, saved, variants))
     if list(stored["variants"]) != list(variants):
         found.append("active variants")
     for variant in (v for v in variants if v in OPEN_WEIGHT_VARIANTS):

@@ -2,7 +2,7 @@
 
 This guide is for Claude Code running on the owner's machine. It lists the steps that are left after the code is done (Jira TO-232 and TO-245 to TO-249), in order, with the exact commands, what to record and where. `CLAUDE.md` (Guardrails, Commands) and `DESIGN.md` stay the source of truth; this file only orders the steps.
 
-Where things stand (2026-12-16, from `docs/data-notes.md`): steps 0 to 5 have run (data, API checks, VLM pin, the four Cohere indexes, smoke runs, the confirmatory measured run), and from step 6 the spin run, the `small` gallery run, the `a-large` run and the caption variability run. Not run: the open-weight variants (no index build and no run; they await the owner's go-ahead, revisions and GPU price) and `replay` on a real run. The steps below stay as the reference for a rerun.
+Where things stand (2026-12-16, from `docs/data-notes.md`): steps 0 to 5 have run (data, API checks, VLM pin, the four Cohere indexes, smoke runs, the confirmatory measured run), and from step 6 the spin run, the `small` gallery run, the `a-large` run and the caption variability run. `replay` of the main run ran (`20261215T233545Z`, same results). Not run: the open-weight variants (no index build and no run; they await the owner's go-ahead, revisions and GPU price). The steps below stay as the reference for a rerun.
 
 ## Rules for Claude in this phase
 

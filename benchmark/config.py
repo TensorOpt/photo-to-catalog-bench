@@ -27,7 +27,7 @@ from typing import Any, TypeVar
 
 import yaml
 
-from benchmark.common.determinism import freeze
+from benchmark.common.determinism import canonical_json, freeze
 from benchmark.common.usage import VLM_PROVIDERS
 
 T = TypeVar("T")
@@ -1129,6 +1129,17 @@ def output_dimension_of(embed: EmbedConfig) -> int:
     if embed.output_dimension is None:
         raise ConfigError("models.embed.output_dimension is null; set it in config.yaml")
     return embed.output_dimension
+
+
+def differing_variant_blocks(config: Config, saved_config: Mapping[str, Any], active: Sequence[str]) -> list[str]:
+    """``variants.<id>`` for each active variant whose block differs from ``saved_config`` (a run config's ``config``).
+
+    The one rule of smoke-run matching and of replay: a variant that is not active decided nothing of what ran, so its
+    block may change freely (DESIGN.md §5.9, §9.6).
+    """
+    current = config.snapshot()["variants"]
+    saved = saved_config["variants"]
+    return [f"variants.{v}" for v in active if canonical_json(current[v]) != canonical_json(saved[v])]
 
 
 def owning_variants(variants_snapshot: Mapping[str, Any], active: Sequence[str], hf_model: str) -> list[str]:

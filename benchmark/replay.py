@@ -7,8 +7,8 @@ measured again: the new run directory carries the source run's timings, usage, f
   (``query_vectors_{ts}.npz``) and the recorded rerank scores (``result_{ts}.csv``), never from the cache, which a
   later live run may have overwritten. The indexes are the directories the source run recorded, loaded through the
   checked loader without recomputing ``<cfg8>`` (:func:`~benchmark.index.load_recorded_index`).
-- **Config** must equal the source run's snapshot in ``models``, ``defaults``, ``dataset``, ``variants`` and ``seed`` and
-  in the prompt hash; a difference is a ``ConfigError`` naming the sections, raised before any work. Every other section
+- **Config** must equal the source run's snapshot in ``models``, ``defaults``, ``dataset`` and ``seed``, in the
+  ``variants.<id>`` blocks of the source run's active variants (an inactive variant may differ) and in the prompt hash; a difference is a ``ConfigError`` naming the sections, raised before any work. Every other section
   (``search`` and the operational ones) may differ (DESIGN.md §5.9), so the replay prices, seeds and classifies exactly as its source.
 - **Search** is recomputed for A, B, C, ``a-large`` and the open-weight variants from the recorded vectors, as in the live
   pass (:func:`~benchmark.runner.make_searchers`, :func:`~benchmark.runner.make_variant_searchers`), with ``b_k_final``,
@@ -64,6 +64,7 @@ from benchmark.config import (
     SYSTEM_IDS,
     Config,
     ConfigError,
+    differing_variant_blocks,
     owning_variants,
 )
 from benchmark.datasets.layout import prepared_path
@@ -281,17 +282,25 @@ def _check_config(config: Config, source: Source) -> None:
     """Refuse a config that differs from the source run's in anything that decided what ran (DESIGN.md §5.9).
 
     A replay recomputes rankings from recorded inputs, so its ``run_config_{ts}.json`` must price, seed and classify
-    exactly as its source: the ``models``, ``defaults``, ``dataset``, ``variants`` and ``seed`` sections and the
-    prompt hash must be equal. Every other section may differ. A ``ConfigError`` names every refused section.
+    exactly as its source: the ``models``, ``defaults``, ``dataset`` and ``seed`` sections, the ``variants.<id>`` blocks of
+    the source run's active variants and the prompt hash must be equal. Every other section, and the block of a variant
+    the source run did not use, may differ (such a block is read by nothing: ``analyze``, the cost and the manifest read
+    only the active variants', so a replay of a replay behaves the same). A ``ConfigError`` names every refused section.
     """
     stored = source.stored
-    refused = [section for section in differing_sections(config, stored["config"]) if section in REFUSED_DRIFT_SECTIONS]
+    refused = [
+        section
+        for section in differing_sections(config, stored["config"])
+        if section in REFUSED_DRIFT_SECTIONS and section != "variants"
+    ]
+    refused += differing_variant_blocks(config, stored["config"], source.variants)
     if prompt_sha256_of(config) != stored["prompt"]["sha256"]:
         refused.append(PROMPT_DRIFT_NAME)
     if refused:
         raise ConfigError(
             f"the config differs from the one run {source.run_id} used in: {', '.join(refused)}; "
-            f"{', '.join(REFUSED_DRIFT_SECTIONS)} and the prompt must stay the same as in the source run"
+            f"{', '.join(REFUSED_DRIFT_SECTIONS)} (of it only the blocks of the source run's active variants) and the "
+            "prompt must stay the same as in the source run"
         )
 
 
