@@ -448,7 +448,7 @@ Two smoke runs on the 20 reserved smoke queries, `--gallery small` (`small-mvr`)
 
 The confirmatory run: MVR queries, `full` gallery, `small` catalog images, Claude Sonnet 5.5 (`max_tokens: 300`), `embed-v5.0-pro` at 2048 dimensions, `rerank-v5.0-pro`; started from the clean tree `69a8aa3`, cache `write_only`, 20 warm-up and 1,164 measured queries in one session of 72 minutes. `confirmatory: true`, pre-registration unchanged.
 
-- **Failures:** 0 of 1,164 for every system; no refusal. Five retries over all calls (two `http_502` and three `timeout`, of which two on `api.cohere.com` and one on `api.anthropic.com`), so 1,161 queries are in the paired latency comparisons.
+- **Failures:** 0 of 1,164 for every system; no refusal. Five retries over all calls (two `http_502` and three `timeout`, of which two on `api.cohere.com` and one on `api.anthropic.com`), so 3 queries are excluded for A and A+R, and the paired latency comparisons that involve either use 1,161 queries.
 - **Connections:** 2 fresh of 1,184 to `api.anthropic.com`, 3 fresh of 3,552 to `api.cohere.com`.
 - **Spend:** $4.66 by reported usage (measured $4.58, warm-up $0.08; estimate $4.77).
 - **Main result** (95% bootstrap CI; the report is `runs/20261215T150512Z/report/report.md`):
@@ -457,10 +457,13 @@ The confirmatory run: MVR queries, `full` gallery, `small` catalog images, Claud
 |---|---:|---:|---:|---:|
 | Hit@1 | 18.0% | 17.7% | 36.8% | 13.2% |
 | Hit@5 | 37.1% | 36.9% | 57.2% | 30.8% |
-| MRR@100 | 0.271 | see report | 0.458 | 0.218 |
+| MRR@100 | 0.271 | 0.271 | 0.458 | 0.218 |
 | Median response time | 2.50 s | 2.97 s | 0.38 s | 0.29 s |
 | Cost per 1,000 searches | $2.61 | $3.83 | $0.10 | $0.10 |
 
   Every comparison of both Holm families (B versus A and C versus A) is significant after adjustment: B finds the product first 18.7 points more often than A, C 4.8 points less often. Reranking (exploratory) does not change A's Hit@1 (difference -0.3 points, CI -2.4 to +1.8).
 
-- **Effect of tied scores** (checked outside the pipeline, from `result_*.csv` and `groups.csv`): only B has ties that reach a cut-off, because products share catalog images (the first two ranks tie in 144 of 1,164 queries). Nearly always every tied product, or none, is in the query's relevance group: B's Hit@1 is 36.8% with the ID tie-break, 36.7% expected under a random order of ties, 36.4% at worst and 37.0% at best; Hit@5 57.2% in every case to 0.1 points. The tie-break has no bearing on the result.
+- **Effect of tied scores** (checked outside the pipeline, from `result_*.csv` and `groups.csv`): only B has ties that can change a hit, because products share catalog images (A, A+R and C have a tie across rank 1 or 5 in at most 3 queries each, none of which changes a hit) (the first two ranks tie in 144 of 1,164 queries). Nearly always every tied product, or none, is in the query's relevance group: B's Hit@1 is 36.8% with the ID tie-break, 36.7% expected under a random order of ties, 36.4% at worst and 37.0% at best; Hit@5 57.2% in every case to 0.1 points. The tie-break has no bearing on the result.
+- **Independent recomputation** (the reviewer, without the pipeline's metric or statistics code): every metric, discordant count, latency median, cost and Holm decision matches; exact McNemar on Hit@1 gives p = 2.6e-30 (B versus A) and 1.9e-5 (C versus A).
+- **Why reranking does not help A:** it does reorder (median Kendall tau 0.37 against A's order) and its scores belong to the right documents (4,000 pairs checked), but of the 829 queries whose relevant product is in A's top 100 it moved it up in 305, down in 344 and not at all in 180. A likely reason: the reranker sees only the caption, the same information A searched with.
+- **B and C were not faster than A in every query:** in 2 of 1,161 the query image embedding took about 3.9 s.
