@@ -435,11 +435,11 @@ Two smoke runs on the 20 reserved smoke queries, `--gallery small` (`small-mvr`)
 
 | Run | `max_tokens` | Captions stopped at `max_tokens` | Output tokens | Words | Caption latency, median |
 |---|---:|---:|---|---|---:|
-| `20261215T143646Z` | 150 | 18 of 20 | 141 to 150 | cut off mid-sentence | 2.14 s |
+| `20261215T143646Z` | 150 | 18 of 20 | 141 to 150 | 52 to 72, cut off | 2.14 s |
 | `20261215T145328Z` | 300 | 0 of 20 | 145 to 195 | 64 to 77 | 2.45 s |
 
 - **`max_tokens` is 300** (owner's decision of 2026-12-15, `DESIGN.md` §4.2 allows the change): at 150, Sonnet 5.5 was cut off in 18 of 20 captions although the prompt asks for at most 80 words; its 64 to 77 words take up to 195 tokens. The prompt is unchanged. No caption was empty in either run.
 - **Request accepted as configured:** `anthropic-version: 2023-06-01`, no `temperature` field, `thinking: {type: between_tools}`; every call `ok` on the first attempt.
-- **Token reporting:** `usage.input_tokens` was 466 for every query (512 x 512 JPEG plus the prompt), so it includes the image tokens; Anthropic reports no separate image token count (`a_vlm_image_tokens` is empty).
-- **End to end:** `analyze` and `report` ran on both runs; the reports are headed "Smoke run: 20 queries, no conclusions". In the second run B and C have no latency figure because their query image embeddings came from the cache of the first run (cache hits are excluded from latency, `DESIGN.md` §5.3); the first run has them (B 0.29 s, C 0.26 s at the median).
+- **Token reporting:** `usage.input_tokens` was 466 for every query (512 x 512 JPEG plus the prompt), so it includes the image tokens (361 for the image plus about 105 for the prompt); `output_tokens_details.thinking_tokens` was 0 in all 40 calls, so `between_tools` turned thinking off; Anthropic reports no separate image token count (`a_vlm_image_tokens` is empty).
+- **End to end:** `analyze` and `report` ran on both runs; the reports are headed "Smoke run: 20 queries, no conclusions". In the second run B and C have no latency figure because their query image embeddings came from the cache of the first run (cache hits are excluded from latency, `DESIGN.md` §5.2 and §5.6); the first run has them (B 0.29 s, C 0.26 s at the median).
 - **Estimate for the measured run** from `20261215T145328Z`: $0.004033 per query x (1,164 queries + 20 warm-up) = $4.77.
