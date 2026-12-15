@@ -322,6 +322,7 @@ class StatsConfig:
     wilcoxon_correction: bool
     wilcoxon_method: str
     families: Families
+    confirmatory_run: str | None
     exploratory_contrasts: tuple[tuple[str, str], ...]
     power: PowerConfig
 
@@ -516,6 +517,16 @@ def _float(
         return number
 
     return parse
+
+
+_RUN_ID_PATTERN = re.compile(r"^\d{8}T\d{6}Z$")
+
+
+def _run_id(value: Any, path: str) -> str:
+    """A run ID in the format of ``benchmark.common.timestamps.TIMESTAMP_FORMAT``."""
+    if not isinstance(value, str) or not _RUN_ID_PATTERN.match(value):
+        raise _fail(path, f"expected a run ID such as '20261215T150512Z' or null, got {value!r}")
+    return value
 
 
 def _nullable(parse: Parser[T]) -> Parser[T | None]:
@@ -981,6 +992,7 @@ def _parse_stats(b: _Block) -> StatsConfig:
         wilcoxon_correction=b.take("wilcoxon_correction", _bool),
         wilcoxon_method=b.take("wilcoxon_method", _enum(("asymptotic",))),
         families=families,
+        confirmatory_run=b.take("confirmatory_run", _nullable(_run_id)),
         exploratory_contrasts=b.take("exploratory_contrasts", _contrasts),
         power=power,
     )

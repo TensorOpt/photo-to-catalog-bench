@@ -249,8 +249,10 @@ def analyze(
     prices_text: str = PRICES_TEXT,
     index_metas: Mapping[str, Mapping[str, Any]] | None = None,
     variability: Any = None,
+    confirmatory_run: str | None = None,
 ) -> AnalysisOutput:
     settings, prices, _ = settings_and_prices(tmp_path, prices_text)
+    settings = dataclasses.replace(settings, stats=dataclasses.replace(settings.stats, confirmatory_run=confirmatory_run))
     n = n_products if n_products is not None else len(run.per_query)
     return analyze_run(
         run,

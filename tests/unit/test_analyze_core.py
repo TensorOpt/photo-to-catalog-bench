@@ -333,6 +333,51 @@ def test_replay_of_a_measured_run_is_confirmatory_and_a_replay_of_smoke_is_not(t
     assert smoke.summary["flags"]["confirmatory"] is False and smoke.summary["flags"]["is_replay"] is True
 
 
+FIRST_RUN = "20261215T150512Z"
+LATER_RUN = "20261215T195604Z"
+
+
+def _flags_of(run: Any, tmp_path: Path, confirmatory_run: str | None) -> dict[str, Any]:
+    return analyze(run, tmp_path, confirmatory_run=confirmatory_run).summary["flags"]
+
+
+def test_named_confirmatory_run_is_confirmatory_and_a_later_run_of_the_same_setting_is_not(tmp_path: Path) -> None:
+    first = _flags_of(build_run(N, run_id=FIRST_RUN), tmp_path, FIRST_RUN)
+    later = analyze(build_run(N, run_id=LATER_RUN), tmp_path, confirmatory_run=FIRST_RUN)
+    assert first["confirmatory"] is True and first["preregistration_changed"] is False
+    assert later.summary["flags"]["confirmatory"] is False
+    assert later.analysis["families"] == {}
+    assert all(r["in_family"] is False and r["significant"] is None for r in later.comparison)
+
+
+def test_null_confirmatory_run_keeps_the_rule_of_the_setting_alone(tmp_path: Path) -> None:
+    assert _flags_of(build_run(N, run_id=LATER_RUN), tmp_path, None)["confirmatory"] is True
+
+
+def test_replay_of_the_named_run_is_confirmatory_and_a_replay_of_another_run_is_not(tmp_path: Path) -> None:
+    def replay(source: str) -> Any:
+        run = build_run(N, run_mode="replay", run_id="20261216T090000Z")
+        return dataclasses.replace(run, run_config={**run.run_config, "replay_of": source})
+
+    assert _flags_of(replay(FIRST_RUN), tmp_path, FIRST_RUN)["confirmatory"] is True
+    assert _flags_of(replay(LATER_RUN), tmp_path, FIRST_RUN)["confirmatory"] is False
+    # A replay of a replay names the replay, not the measured run: it is not followed back.
+    assert _flags_of(replay("20261216T080000Z"), tmp_path, FIRST_RUN)["confirmatory"] is False
+
+
+def test_named_run_that_is_a_smoke_or_another_setting_is_still_not_confirmatory(tmp_path: Path) -> None:
+    assert _flags_of(build_run(20, run_id=FIRST_RUN, is_smoke=True), tmp_path, FIRST_RUN)["confirmatory"] is False
+    assert _flags_of(build_run(N, run_id=FIRST_RUN, gallery="small"), tmp_path, FIRST_RUN)["confirmatory"] is False
+
+
+def test_confirmatory_run_is_read_from_the_current_settings_not_the_run_snapshot(tmp_path: Path) -> None:
+    run = build_run(N, run_id=FIRST_RUN)  # its snapshot has no stats.confirmatory_run, like the runs made before the key
+    assert "confirmatory_run" not in run.run_config["config"]["stats"]
+    assert _flags_of(run, tmp_path, FIRST_RUN) == {
+        "allow_high_failure_rate": False, "is_replay": False, "is_smoke": False, "confirmatory": True, "preregistration_changed": False,
+    }  # fmt: skip
+
+
 def test_variants_get_automatic_exploratory_contrasts(tmp_path: Path) -> None:
     variants = ("a-large", "a+r-fast", "b-dinov2")
     out = analyze(build_run(N, variants=variants), tmp_path)

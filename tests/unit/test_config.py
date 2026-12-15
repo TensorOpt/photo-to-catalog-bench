@@ -328,6 +328,7 @@ def test_unknown_key_names_its_path(tmp_path: Path, dotted: str) -> None:
         "variants.b-siglip2.dtype",
         "http.timeout_s.embed",
         "stats.families.secondary",
+        "stats.confirmatory_run",
         "stats.power.grid_step_pp",
         "report.top_product_types",
     ],
@@ -451,6 +452,19 @@ def test_index_rate_limits_are_read_in_inputs_per_minute(tmp_path: Path) -> None
     limits = _load(tmp_path, raw).http.index_rate_limit_per_min
     assert limits.text is not None and math.isclose(limits.text, 1800.0, abs_tol=ABS_TOL)
     assert limits.image is not None and math.isclose(limits.image, 360.0, abs_tol=ABS_TOL)
+
+
+def test_the_shipped_config_names_the_one_confirmatory_run() -> None:
+    assert load_config(SHIPPED_CONFIG).stats.confirmatory_run == "20261215T150512Z"
+    assert load_config(FIXTURE_CONFIG).stats.confirmatory_run is None
+
+
+@pytest.mark.parametrize("bad", ["", "latest", "20261215T150512", "20261215T150512Zx", 20261215, True, ["20261215T150512Z"]])
+def test_confirmatory_run_is_a_run_id_or_null(tmp_path: Path, bad: Any) -> None:
+    raw = _set(_raw_config(), "stats.confirmatory_run", bad)
+    with pytest.raises(ConfigError, match=r"stats\.confirmatory_run"):
+        _load(tmp_path, raw)
+    assert _load(tmp_path, _set(_raw_config(), "stats.confirmatory_run", "20261215T150512Z")).stats.confirmatory_run
 
 
 def test_the_index_rate_limits_are_off_in_the_test_config() -> None:

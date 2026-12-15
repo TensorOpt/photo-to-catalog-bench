@@ -70,7 +70,8 @@ def _title_block(summary: Mapping[str, Any]) -> list[str]:
         ]
     if not flags["confirmatory"] and not flags["is_smoke"]:
         paragraphs += [
-            ("**Not confirmatory.** Only a measured MVR run on the full gallery at small resolution is confirmatory; here "
+            ("**Not confirmatory.** Only the one pre-registered run (the first measured MVR run on the full gallery at "
+            "small resolution, and its replays) is confirmatory; here "
             "every difference is shown as an effect with its confidence interval and carries no verdict.")
         ]
     if flags["allow_high_failure_rate"]:

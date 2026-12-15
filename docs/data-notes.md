@@ -503,6 +503,23 @@ Exploratory: the 1,164 MVR queries of the measured run, searched in the `small-m
 
 - B minus A on Hit@1: +19.4 points (95% CI 16.3 to 22.5), against +18.7 on the `full` gallery. Every system finds more in the smaller gallery, and the gap between A and B stays about the same.
 
+## Larger caption model run `20261215T195604Z` (2026-12-15)
+
+Exploratory: the 1,164 MVR queries of the measured run, `full` gallery, with the `a-large` variant: Claude Opus 5.5 (`claude-opus-5-5`, effort `low`, `max_tokens` 2000, $4 / $20 per 1M tokens, set by the owner) writes the caption instead of Claude Sonnet 5.5, then the same text search as A. Opus 5.5 cannot turn thinking off, hence the effort setting and the larger limit. Exit 0, 0 failures, 2 retried timeouts (both on A's Sonnet calls); spend $12.16 (measured $11.95, warm-up $0.21; estimate $12.47, smoke run `20261215T195349Z`). The run is not confirmatory (`stats.confirmatory_run` names the first measured run), so there are no verdicts: the report is `runs/20261215T195604Z/report/report.md`.
+
+| | A | A+R | B | C | `a-large` |
+|---|---:|---:|---:|---:|---:|
+| Hit@1 | 17.2% | 16.8% | 36.8% | 13.1% | 17.7% |
+| Hit@5 | 37.5% | 35.9% | 57.2% | 30.8% | 38.1% |
+| Median response time | 2.36 s | 2.84 s | 0.38 s | 0.30 s | 3.32 s |
+| Cost per 1,000 searches | $2.60 | $3.83 | $0.10 | $0.10 | $6.33 |
+
+- **`a-large` against A:** Hit@1 +0.5 points (95% CI -1.3 to +2.3), Hit@5 +0.5 points (CI -1.5 to +2.5), MRR@100 +0.008 (CI -0.005 to +0.021). A larger caption model made no measurable difference to accuracy. It is slower (median per-query difference +921 ms, CI +884 to +971) and costs 2.4 times as much per search ($6.33 against $2.60, +$3.73 per 1,000, CI 3.68 to 3.77).
+- **Gap to B:** B finds the product first 19.1 points more often than `a-large` (36.8% against 17.7%). That is the plain difference of the two Hit@1 values; the run has no paired contrast with a CI for B against `a-large` (the automatic contrasts are `a-large` against A), so no interval is given. B minus A in this run is +19.6 points (CI +16.5 to +22.8), so the gap to B did not narrow.
+- **Captions:** 0 truncated, 0 refused, 0 empty of 1,164. Mean usage per query: 468 input tokens and 222 output tokens, of which the thinking is billed as output (A: 466 and 166); 94 caption-embedding tokens as for A.
+- **Repeats A, A+R, B and C as a side effect:** the run measures them again, and they land close to the measured run: A 17.2% Hit@1 against 18.0%, A+R 16.8% against 17.7%, B 36.8% in both, C 13.1% against 13.2%; the median response times are within 0.14 s (A 2.36 s against 2.50 s). The A difference is the caption variation of `docs/data-notes.md`, "Caption variability run". These second values are exploratory and replace nothing in the confirmatory run.
+- **Reach of the result:** it holds for this effort level (`low`) and this prompt (`caption_v1`). A higher effort, or a prompt written for the larger model, was not tried, and prompts are not tuned on measured queries.
+
 ## Temperature as a setting (read 2026-12-15)
 
 Asked after the caption variability run: could a VLM with `temperature: 0` give repeatable captions? Decision of the owner: no extra run, document the facts.

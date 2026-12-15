@@ -167,15 +167,23 @@ def systems_of(variants: Sequence[str]) -> list[str]:
     return [*SYSTEM_IDS, *(v for v in VARIANT_IDS if v in variants)]
 
 
-def is_confirmatory(run_config: Mapping[str, Any]) -> bool:
-    """Only a measured MVR run, or a replay of one, on the ``full`` gallery at ``small`` resolution (DESIGN.md §6.5)."""
+def is_confirmatory(run_config: Mapping[str, Any], confirmatory_run: str | None) -> bool:
+    """The one pre-registered run (DESIGN.md §6.5).
+
+    A measured MVR run, or a replay of one, on the ``full`` gallery at ``small`` resolution. When ``confirmatory_run``
+    (``stats.confirmatory_run`` of the config analyze loads, not of the run's snapshot) is set, the run's own ID or its
+    ``replay_of`` must also equal it, so a later run of the same setting is exploratory. ``replay_of`` names the
+    immediate source, so a replay of a replay is not followed back and is exploratory.
+    """
     resolution = run_config["config"]["defaults"]["catalog_images"]["full"]
+    named = confirmatory_run is None or confirmatory_run in (run_config["run_id"], run_config.get("replay_of"))
     return (
         run_config["run_mode"] in (RUN_MODE_MEASURED, RUN_MODE_REPLAY)
         and not run_config["is_smoke"]
         and run_config["query_set"] == "mvr"
         and run_config["gallery"] == "full"
         and resolution == "small"
+        and named
     )
 
 
@@ -574,7 +582,7 @@ def analyze_run(
         raise AnalysisError(str(exc)) from exc
     costs.check_prices(models, prices)
     systems = systems_of(config["variants"])
-    confirmatory = is_confirmatory(config)
+    confirmatory = is_confirmatory(config, settings.stats.confirmatory_run)
     is_smoke = bool(config["is_smoke"])
 
     rates = failure_rates(rows)

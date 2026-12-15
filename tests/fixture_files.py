@@ -29,6 +29,7 @@ SHIPPED_PRICES = REPO_ROOT / "prices.yaml"
 
 # Dotted path -> placeholder (or, for the rate limit, the value the tests need). Each path must exist in the shipped file.
 CONFIG_PLACEHOLDERS: dict[str, Any] = {
+    "stats.confirmatory_run": None,  # the owner names the one confirmatory run; tests set it where they need it
     "models.embed.output_dimension": None,
     "models.embed.batch_size_image": None,
     "models.rerank.billing_unit": None,

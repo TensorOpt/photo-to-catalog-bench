@@ -115,6 +115,7 @@ stats:
   families:
     primary:   {correction: holm, metrics: [hit@1], contrasts: [[B, A], [C, A]]}
     secondary: {correction: holm, metrics: [hit@5, mrr@100, total_ms], contrasts: [[B, A], [C, A]]}
+  confirmatory_run: "20261215T150512Z"   # the one run the families are tested on; null until it exists (6.5)
   exploratory_contrasts: [[C, B], [A+R, A], [A+R, B], [A+R, C]]
   power: {alpha: 0.025, power: 0.80, discordance_rates: [0.10, 0.20, 0.30], grid_step_pp: 0.5, mde_warn_pp: 8}
 
