@@ -649,6 +649,40 @@ The difference comes from torch lowering the OpenMP thread count of the process 
 
 **Torch resets the FAISS count lazily (probed 2026-12-16, torch 2.15.0, faiss-cpu 1.16.1, shared `libomp`, Apple M1 Pro).** After `faiss.omp_set_num_threads(1)`, the first parallel torch CPU operation in that thread brings `faiss.omp_get_max_threads()` to 8. If `torch.set_num_threads(1)` was called first, or torch's lazy initialisation had already happened before the FAISS call, the count stays 1. So `load_variant` sets torch to `search.faiss_threads`, and the count is checked before every warm-up and measured query (`DESIGN.md` §5.3).
 
+## Open-weight run `20261216T071351Z` (2026-12-16)
+
+Exploratory: the 1,164 MVR queries in the `small-mvr` gallery, with `b-dinov2` and `b-siglip2` next to the four main systems, on the owner's Mac (Apple M1 Pro, MPS, fp16, FAISS at 1 thread). Revisions pinned in `config.yaml` (`DESIGN.md` §4.6).
+
+**Index builds** (`small-mvr`, 45,596 rows, 36,826 distinct images, no API call):
+
+| | `b-dinov2` | `b-siglip2` |
+|---|---:|---:|
+| Index | `image-small-mvr-small-facebook--dinov2-large-6e60fdee` | `image-small-mvr-small-google--siglip2-so400m-patch14-384-cf4d8dbf` |
+| GPU seconds | 1,567 | 6,754 |
+| Wall time | 28 min | 1 h 56 min |
+| Cost at the reference GPU price | $0.68 | $2.93 |
+
+**Smoke run** `20261216T071206Z`: exit 0, 0 failures of 20; the estimate for the measured run was $4.92.
+
+**Measured run:** exit 0, 0 failures, 2 retried timeouts (both in A's chain, left out of the latency figures), 77 minutes. API spend $4.67; the 353 GPU seconds are not part of it.
+
+| | A | A+R | B | C | `b-dinov2` | `b-siglip2` |
+|---|---:|---:|---:|---:|---:|---:|
+| Hit@1 | 24.1% | 24.6% | 43.2% | 19.0% | 35.4% | 32.6% |
+| Hit@5 | 43.0% | 42.9% | 61.6% | 37.0% | 48.3% | 53.7% |
+| Hit@100 | 77.7% | 77.7% | 82.7% | 75.2% | 73.5% | 81.4% |
+| MRR@100 | 0.332 | 0.334 | 0.514 | 0.278 | 0.416 | 0.423 |
+| Median response time | 2.48 s | 2.95 s | 0.29 s | 0.27 s | 0.09 s | 0.24 s |
+| Cost per 1,000 searches | $2.60 | $3.84 | $0.10 | $0.10 | $0.035 to $37.44 | $0.095 to $37.44 |
+
+- **Against B (Cohere Embed 5 Pro):** Hit@1 is 7.8 points lower for `b-dinov2` (95% CI 4.8 to 10.9) and 10.6 points lower for `b-siglip2` (7.6 to 13.6).
+- **Against A:** Hit@1 is 11.3 points higher for `b-dinov2` (8.1 to 14.4) and 8.5 points higher for `b-siglip2` (5.5 to 11.5). So in this setting image search leads the caption route with all three image models, not only with Cohere's.
+- **Between the two:** `b-dinov2` has more first places (it alone is right on 183 queries, `b-siglip2` alone on 151), `b-siglip2` more hits in the first five and the first hundred. The analysis has no contrast between them, so no interval is given.
+- **Cost:** the lower bound is a GPU that is always busy, the upper figure a GPU rented around the clock for 1,000 searches a day; at 10,000 a day it is $3.74. The price is AWS's for an M2 Pro Mac, a reference only, because the runs used the owner's own M1 Pro.
+- **Response time** is for this laptop, with no network in the open-weight path. The Cohere systems include the network round trip.
+- **Image size:** the models get 224 px (`b-dinov2`) and 384 px (`b-siglip2`) input, made from catalog images of at most 256 px.
+- **Repeatability:** B and C have the same Hit@1 result on every query as in the earlier small gallery run `20261215T183524Z`. A differs on 72 and A+R on 107 of 1,164, because the captions are written anew; A's rate moved from 23.8% to 24.1%.
+
 ## Replay of the main run, `20261215T233545Z` (2026-12-16)
 
 `bench replay --run 20261215T150512Z`, its first use on a real run: exit 0, 1,164 queries searched again from the recorded captions and vectors in about 3 minutes, no model call, $0. `result_{ts}.csv` is byte-identical to the source's, and `analyze` gives the same numbers in every block; only the run ID, the replay fields, the manifest, the spend (0) and the variability block (not passed) differ. So the published accuracy results follow from the recorded vectors and indexes alone.

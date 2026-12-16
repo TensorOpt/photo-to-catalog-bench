@@ -8,6 +8,7 @@ Copies of the final reports of the benchmark, with the settings and statistics b
 | `20261215T164356Z` | Exploratory: turntable photos | [report](20261215T164356Z/report/report.md) |
 | `20261215T183524Z` | Exploratory: rendered photos, small catalog | [report](20261215T183524Z/report/report.md) |
 | `20261215T195604Z` | Exploratory: larger caption model (Claude Opus 5.5) | [report](20261215T195604Z/report/report.md) |
+| `20261216T071351Z` | Exploratory: open-weight image models (DINOv2, SigLIP 2) on a local GPU, small catalog | [report](20261216T071351Z/report/report.md) |
 
 Each directory holds `report/` (`report.md`, `examples.html`, example images and plots), `summary.json` (everything the report shows), `run_config_*.json` (settings, versions, index hashes), and the statistics: `analysis_*.json`, `metrics_*.csv`, `comparison_*.csv`, `latency_comparison_*.csv`. `examples.html` is viewed best after a download, because GitHub shows its source.
 
