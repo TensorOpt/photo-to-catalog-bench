@@ -57,7 +57,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M7.T9 | TO-261 | Check whether at least 1,000 real customer photos exist for our products | M2.T3 | signed off |
 | M7.T10 | TO-262 | Add Hit@10, document the metrics left out, rewrite the reports | M7.T5 | signed off |
 | M7.T11 | TO-263 | Customer photo query set: build and screen | M7.T5, M7.T9 | signed off |
-| M7.T12 | TO-264 | Customer photo run: A, A+R, B and C on real customer photos | M7.T11 | validated |
+| M7.T12 | TO-264 | Customer photo run: A, A+R, B and C on real customer photos | M7.T11 | signed off |
 
 Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HTTP responses. M3.T2 and M7 spend money and need the owner's go-ahead (`CLAUDE.md`, Guardrails).
 
