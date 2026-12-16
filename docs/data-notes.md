@@ -592,13 +592,38 @@ The review counts include 405 duplicate rows in the source, and 128 photo links 
 - **Second reader.** `opus` labelled the same sample without seeing the first labels: 55 usable, 47 borderline, 18 not usable, with the same label on 87 of 120. 48 photos are usable for both (40%), which still gives about 2,110 groups (95% CI 1,670 to 2,580). 1,000 groups need only 19%.
 - **Two photos show a person** (12 a full face, 92 part of one); they were counted as not usable.
 
-**What a query set would need (not decided, not built):**
+**What a query set would need** (written before the set was designed; what was built is in the next section):
 - A written rule for "usable", applied before any search is run. Keeping only clear photos makes the set easier than what customers really send, so the report must say how many were rejected and why.
 - Screening by a person, or by a model that is not one of the compared systems. About 2,200 photos would have to be looked at for 1,000 clearly usable ones. Trying a second photo of the same product uses up fewer groups, not fewer looks.
 - Photo orientation: some photos are stored sideways (0 and 62 in the sample), and 119 of the 120 have no EXIF data, so there is no tag to correct them by. They stay sideways unless screening rotates or rejects them.
 - A limit on groceries (20% of the groups), or a result per product type.
 
 The working files (links, sample, labels, the 120 photos) are in the gitignored `scratch/to261/` on the owner's machine; nothing of them is committed.
+
+## Customer photo query set (built 2026-12-16)
+
+999 customer photos, one per relevance group, built as `DESIGN.md` section 3.8 describes. No search had been run on any of them when the labels were fixed.
+
+- **Candidates:** 5,107 groups are left after removing reserved groups, ambiguous products and shared links. The first 2,600 of the walk were fetched in 1 min 43 s (438 MB); 18 photos were no longer online.
+- **Screening:** it ended at the 1,000th usable photo, after 1,257.
+
+| Label | Photos | Share |
+|---|---:|---:|
+| `usable` | 1,000 | 79.6% |
+| `not_visible` | 115 | 9.1% |
+| `contents_only` | 91 | 7.2% |
+| `person` | 23 | 1.8% |
+| `other_product` | 19 | 1.5% |
+| `unreadable` | 9 | 0.7% |
+
+- **Who looked:** Claude Fable 5.2, on contact sheets that show the photo next to the main catalog image and the product name; the original photo was opened when a cell was too small. Positions 0 to 23 were labelled in the main session and served as worked examples for four parallel readers of the same model (324 photos each, the last one cut at the stop). Their usable shares were 79% to 82%. No person checked the labels.
+- **More usable photos than in the feasibility sample** (45% clearly usable, 25% borderline): the rule has no borderline label and keeps a photo in doubt.
+- **Second reader:** `opus` labelled 100 of the 1,257 without seeing the first labels. 91 labels agree (Cohen's kappa for usable or not: 0.73). All 9 differences are about usable or not: 7 photos are usable only for the first reader, 2 only for the second. Most are close-ups. No label was changed.
+- **Rotation:** 23 usable photos were set upright. **pHash:** 1 usable photo was the shop's own picture and was dropped, which leaves 999.
+- **Mix:** 157 product types; the largest are GROCERY 183, FINERING 36, HARDWARE_HANDLE 35, FINEEARRING 35, SHOES 33. 779 queries have one right listing, 958 at most five. Only 92 groups are also in the render set.
+- **Photos are larger than renders:** 417,000 pixels on average after the resize to 768 px, against 262,000 (512 x 512). Image tokens cost more, so an estimate from the MVR smoke run is a little low.
+
+The photos, links and labels are in the gitignored `data/raw/customer_photos/` on the owner's machine.
 
 ## Open-weight variants on the owner's Mac (measured 2026-12-16)
 
