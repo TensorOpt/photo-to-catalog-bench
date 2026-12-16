@@ -359,14 +359,20 @@ def fetch_candidates(
         finally:
             clients.close()
         outcomes = {candidate.position: result for candidate, result in zip(items, results, strict=True)}
+        rewritten = False
         failed = [position for position, result in outcomes.items() if not isinstance(result, str)]
         before = len(rows)
+        for row in rows:  # an ``ok`` photo fetched again may have become ``absent``
+            again = outcomes.get(int(row["position"]))
+            if isinstance(again, str) and again != row["status"]:
+                row["status"] = again
+                rewritten = True
         for candidate in new:  # the rows are the unbroken start of the walk: they end at the first failure
             result = outcomes[candidate.position]
             if not isinstance(result, str):
                 break
             rows.append({**dict(zip(CUSTOMER_CANDIDATES_HEADER, candidate.key(), strict=False)), "file": candidate.file, "status": result})
-        if len(rows) > before:
+        if len(rows) > before or rewritten:
             write_customer_candidates_csv(rows, customer_raw)
         if failed:
             refused = "the image server keeps refusing requests, stopped early: " if fetcher.stopped.is_set() else ""
@@ -409,13 +415,13 @@ def read_labels(path: Path, candidates: Sequence[Mapping[str, str]]) -> list[Lab
             raise CustomerError(f"{path.name} line 1: columns must be {','.join(LABELS_HEADER)}, got {header}")
         for row in reader:
             line = reader.line_num
+            if usable == CUSTOMER_MAX_QUERIES:
+                raise CustomerError(f"{path.name} line {line}: a row after the end of the screening, at the usable photo number {CUSTOMER_MAX_QUERIES}")
             try:
                 label = _label_of(row, line, len(labels), candidates)
             except ValueError as exc:
                 raise CustomerError(f"{path.name} line {line}: {exc}") from exc
             usable += label.label == LABEL_USABLE
-            if usable > CUSTOMER_MAX_QUERIES:
-                raise CustomerError(f"{path.name} line {line}: more than {CUSTOMER_MAX_QUERIES} usable photos")
             labels.append(label)
     if not labels:
         raise CustomerError(f"{path.name} has no labels")
@@ -533,6 +539,8 @@ def build_customer(config: Config) -> Mapping[str, Any]:
         (CUSTOMER_CANDIDATES_NAME, customer_raw / CUSTOMER_CANDIDATES_NAME),
         (CUSTOMER_LABELS_NAME, customer_raw / CUSTOMER_LABELS_NAME),
         ("catalog_images.csv", prepared / "catalog_images.csv"),
+        ("products.jsonl", prepared / "products.jsonl"),  # these two decide the groups and the reserved set
+        ("queries_mvr.csv", prepared / "queries_mvr.csv"),
     )}  # fmt: skip
     meta = {
         "seed": config.seed,

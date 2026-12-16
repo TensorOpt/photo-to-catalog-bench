@@ -299,6 +299,16 @@ def test_a_photo_already_on_disk_is_not_downloaded_again_and_a_missing_one_is(wo
     assert (world.customer_raw / "photos" / "00001.jpg").is_file()
 
 
+def test_a_missing_file_fetched_again_that_is_now_absent_is_written_back(world: CustomerWorld) -> None:
+    world.serve(standard_rows())
+    fetch(world, 3)
+    gone = rows_of(world)[1]
+    (world.customer_raw / gone["file"]).unlink()
+    world.table[gone["url"]] = 404
+    assert fetch(world, 3) == {"ok": 2, "absent": 1}
+    assert [r["status"] for r in rows_of(world)] == ["ok", "absent", "ok"]
+
+
 def test_a_changed_walk_refuses_to_extend_candidates(world: CustomerWorld) -> None:
     world.serve(standard_rows())
     fetch(world, 2)
@@ -414,8 +424,19 @@ def test_more_than_the_maximum_of_usable_photos_is_an_error(
     monkeypatch.setattr(customer, "CUSTOMER_MAX_QUERIES", 2)
     rows = good_labels(fetched)
     read_labels(write_labels(world, rows[:2]), fetched)  # exactly the maximum is fine
-    with pytest.raises(CustomerError, match="line 4.*more than 2 usable"):
+    with pytest.raises(CustomerError, match="line 4.*usable photo number 2"):
         read_labels(write_labels(world, rows[:3]), fetched)
+
+
+def test_no_row_may_follow_the_last_allowed_usable_photo(
+    world: CustomerWorld, fetched: list[dict[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(customer, "CUSTOMER_MAX_QUERIES", 2)
+    rows = good_labels(fetched)
+    rows[2] = (rows[2][0], rows[2][1], "not_visible", 0)
+    with pytest.raises(CustomerError, match="line 4.*usable photo number 2"):
+        read_labels(write_labels(world, rows[:3]), fetched)
+    assert len(read_labels(write_labels(world, rows[:2]), fetched)) == 2
 
 
 def test_an_absent_photo_must_be_labelled_unreadable(world: CustomerWorld) -> None:
@@ -575,7 +596,10 @@ def test_the_meta_records_the_seed_the_checksums_and_the_counts(world: CustomerW
     meta = build_customer(world.config)
     assert meta["seed"] == SEED
     checksums = meta["source_checksums"]
-    assert set(checksums) == {"matches/Office_Products.jsonl", "candidates.csv", "labels.csv", "catalog_images.csv"}
+    assert set(checksums) == {
+        "matches/Office_Products.jsonl", "candidates.csv", "labels.csv", "catalog_images.csv", "products.jsonl", "queries_mvr.csv",
+    }  # fmt: skip
+    assert checksums["products.jsonl"] == hashlib.sha256((world.prepared / "products.jsonl").read_bytes()).hexdigest()
     assert checksums["labels.csv"] == hashlib.sha256((world.customer_raw / "labels.csv").read_bytes()).hexdigest()
     assert {k: meta[k] for k in ("candidate_groups", "screened", "phash_match", "rotated", "queries")} == {
         "candidate_groups": 5, "screened": 5, "phash_match": 0, "rotated": 0, "queries": 5,
@@ -599,6 +623,13 @@ def test_build_needs_labels_and_a_finished_prepare(world: CustomerWorld) -> None
     (world.prepared / "catalog_images.csv").unlink()
     with pytest.raises(PreparedDataError, match="prepare"):
         build_customer(world.config)
+
+
+def test_a_missing_customer_query_file_points_to_the_customer_build(world: CustomerWorld) -> None:
+    with pytest.raises(PreparedDataError, match=r"bench data customer --build"):
+        read_queries(world.prepared, "customer", "measured")
+    with pytest.raises(PreparedDataError, match=r"bench data prepare"):
+        read_queries(world.prepared, "spin", "measured")
 
 
 def test_a_customer_query_set_is_known_to_the_config() -> None:

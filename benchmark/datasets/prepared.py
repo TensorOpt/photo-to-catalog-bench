@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from benchmark.common.models import CatalogImage, ImageQuery, Product, sha512_hex
-from benchmark.config import QUERY_SETS, Config, ConfigError
+from benchmark.config import CUSTOMER_QUERY_SET, QUERY_SETS, Config, ConfigError
 from benchmark.io_csv import (
     CATALOG_IMAGES_NAME,
     GROUPS_NAME,
@@ -122,7 +122,8 @@ def read_queries(prepared_dir: Path, query_set: str, role: str) -> list[QueryRow
     try:
         handle = path.open(newline="", encoding="utf-8")
     except FileNotFoundError:
-        raise PreparedDataError(f"{path} does not exist: run `bench data prepare` first") from None
+        command = "bench data customer --build" if query_set == CUSTOMER_QUERY_SET else "bench data prepare"
+        raise PreparedDataError(f"{path} does not exist: run `{command}` first") from None
     with handle:
         try:
             rows = [
