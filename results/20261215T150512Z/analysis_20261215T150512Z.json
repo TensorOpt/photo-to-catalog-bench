@@ -34,6 +34,12 @@
       "system_b": "A"
     },
     {
+      "metric": "hit@10",
+      "n_common": 1164,
+      "system_a": "B",
+      "system_b": "A"
+    },
+    {
       "metric": "mrr@100",
       "n_common": 1164,
       "system_a": "B",
@@ -52,6 +58,12 @@
       "system_b": "A"
     },
     {
+      "metric": "hit@10",
+      "n_common": 1164,
+      "system_a": "C",
+      "system_b": "A"
+    },
+    {
       "metric": "mrr@100",
       "n_common": 1164,
       "system_a": "C",
@@ -70,6 +82,12 @@
       "system_b": "B"
     },
     {
+      "metric": "hit@10",
+      "n_common": 1164,
+      "system_a": "C",
+      "system_b": "B"
+    },
+    {
       "metric": "mrr@100",
       "n_common": 1164,
       "system_a": "C",
@@ -88,6 +106,12 @@
       "system_b": "A"
     },
     {
+      "metric": "hit@10",
+      "n_common": 1164,
+      "system_a": "A+R",
+      "system_b": "A"
+    },
+    {
       "metric": "mrr@100",
       "n_common": 1164,
       "system_a": "A+R",
@@ -101,6 +125,12 @@
     },
     {
       "metric": "hit@5",
+      "n_common": 1164,
+      "system_a": "A+R",
+      "system_b": "B"
+    },
+    {
+      "metric": "hit@10",
       "n_common": 1164,
       "system_a": "A+R",
       "system_b": "B"
@@ -119,6 +149,12 @@
     },
     {
       "metric": "hit@5",
+      "n_common": 1164,
+      "system_a": "A+R",
+      "system_b": "C"
+    },
+    {
+      "metric": "hit@10",
       "n_common": 1164,
       "system_a": "A+R",
       "system_b": "C"

@@ -688,3 +688,29 @@ Exploratory: the 1,164 MVR queries in the `small-mvr` gallery, with `b-dinov2` a
 `bench replay --run 20261215T150512Z`, its first use on a real run: exit 0, 1,164 queries searched again from the recorded captions and vectors in about 3 minutes, no model call, $0. `result_{ts}.csv` is byte-identical to the source's, and `analyze` gives the same numbers in every block; only the run ID, the replay fields, the manifest, the spend (0) and the variability block (not passed) differ. So the published accuracy results follow from the recorded vectors and indexes alone.
 
 The first attempt was refused, because `variants.a-large` was set in `config.yaml` after the main run, although that run had no variant. It ran with a copy of the config in which `a-large` is null, as it was at the time.
+
+## Hit@10 added after the runs (2026-12-16)
+
+Hit@10 ("found it in the first ten", the first relevant product among the first 10) was added on the owner's request after all runs. It is computed from the recorded rankings, so no run was repeated and nothing was paid for: `bench analyze` and `bench report` ran again on the five published runs, whose reports and statistics are refreshed in `results/`. Hit@10 is exploratory everywhere, also on the confirmatory run, and in no family (`DESIGN.md` sections 6.1, 6.5).
+
+Hit@10 per system, mean and 95% bootstrap CI:
+
+| Run | A | A+R | B | C | Other |
+|---|---|---|---|---|---|
+| `20261215T150512Z` (main, MVR, full) | 46.5% (43.6-49.3) | 45.4% (42.4-48.2) | 62.5% (59.5-65.3) | 38.4% (35.6-41.2) | |
+| `20261215T164356Z` (spin, full) | 58.2% (55.1-61.3) | 59.4% (56.3-62.6) | 81.1% (78.7-83.5) | 53.0% (49.9-56.1) | a+r-fast 55.5% (52.4-58.6) |
+| `20261215T183524Z` (MVR, small gallery) | 51.6% (48.7-54.5) | 49.7% (46.7-52.6) | 67.5% (64.8-70.2) | 45.2% (42.3-48.0) | a+r-fast 48.0% (45.1-50.9) |
+| `20261215T195604Z` (MVR, full, a-large) | 45.4% (42.5-48.3) | 45.1% (42.3-47.9) | 62.5% (59.5-65.3) | 38.4% (35.6-41.2) | a-large 45.7% (42.8-48.5) |
+| `20261216T071351Z` (MVR, small gallery, open-weight) | 51.7% (48.9-54.6) | 49.3% (46.4-52.1) | 67.5% (64.8-70.2) | 45.2% (42.3-48.0) | b-dinov2 54.5% (51.5-57.4); b-siglip2 60.6% (57.7-63.4) |
+
+B minus A on Hit@10, paired difference in points with its 95% CI (n = queries):
+
+| Run | B minus A | n |
+|---|---|---:|
+| `20261215T150512Z` | +16.0 (13.0 to 19.0) | 1164 |
+| `20261215T164356Z` | +22.9 (19.6 to 26.1) | 1000 |
+| `20261215T183524Z` | +15.9 (12.9 to 18.8) | 1164 |
+| `20261215T195604Z` | +17.1 (14.1 to 20.1) | 1164 |
+| `20261216T071351Z` | +15.8 (12.8 to 18.8) | 1164 |
+
+Everything else stayed identical: a script compared the old and the new `summary.json`, `analysis_*.json`, `metrics_*.csv`, `comparison_*.csv` and `latency_comparison_*.csv` of each run and found, apart from the added `hit@10` fields, columns and rows, no changed value, the two Holm families and their p-values included; the `report.md` files differ only in the Hit@10 row, column, rows and note, and `examples.html`, the latency and cost plots and the example images are byte-identical. Hit@10 was also recomputed for every system from `result_{ts}.csv` and `data/prepared/groups.csv` with a separate script and matches `summary.json` exactly.

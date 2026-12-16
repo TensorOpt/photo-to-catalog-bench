@@ -12,6 +12,7 @@ A customer sends a photo of a product and the shop must find that product in its
 |---|---|---|---|---|
 | Found the right product first | 24% (21–26%) | 24% (21–26%) | 43% (40–46%) | 19% (17–21%) |
 | Found it in the first five | 45% (42–47%) | 42% (39–45%) | 62% (59–64%) | 37% (34–40%) |
+| Found it in the first ten | 52% (49–54%) | 50% (47–53%) | 68% (65–70%) | 45% (42–48%) |
 | Typical response time | 2.35 s | 2.82 s | 0.28 s | 0.27 s |
 | Slowest 5% of responses (approximate) | 3.12 s | 3.58 s | 0.52 s | 0.51 s |
 | Cost per 1,000 searches | $2.61 ($2.60–$2.61) | $3.85 ($3.84–$3.85) | $0.10 ($0.10–$0.10) | $0.10 ($0.10–$0.10) |
@@ -182,13 +183,15 @@ Query set: mvr; gallery: small-mvr; 1164 queries.
 
 ## A1. Metrics per system
 
-| System | Hit@1 | Hit@5 | MRR@100 | Hit@100 |
-|---|---|---|---|---|
-| A | 23.8% (21.3–26.3%) | 44.5% (41.7–47.3%) | 0.332 (0.309–0.355) | 75.9% (73.5–78.4%) |
-| A+R | 23.6% (21.2–26.1%) | 42.2% (39.3–45.0%) | 0.324 (0.301–0.347) | 75.9% (73.5–78.4%) |
-| B | 43.2% (40.4–46.0%) | 61.6% (58.7–64.3%) | 0.514 (0.488–0.539) | 82.7% (80.5–84.9%) |
-| C | 19.0% (16.8–21.2%) | 37.0% (34.2–39.8%) | 0.278 (0.256–0.299) | 75.2% (72.7–77.6%) |
-| a+r-fast | 22.7% (20.3–25.1%) | 41.5% (38.7–44.3%) | 0.316 (0.293–0.339) | 75.9% (73.5–78.4%) |
+| System | Hit@1 | Hit@5 | Hit@10 | MRR@100 | Hit@100 |
+|---|---|---|---|---|---|
+| A | 23.8% (21.3–26.3%) | 44.5% (41.7–47.3%) | 51.6% (48.7–54.5%) | 0.332 (0.309–0.355) | 75.9% (73.5–78.4%) |
+| A+R | 23.6% (21.2–26.1%) | 42.2% (39.3–45.0%) | 49.7% (46.7–52.6%) | 0.324 (0.301–0.347) | 75.9% (73.5–78.4%) |
+| B | 43.2% (40.4–46.0%) | 61.6% (58.7–64.3%) | 67.5% (64.8–70.2%) | 0.514 (0.488–0.539) | 82.7% (80.5–84.9%) |
+| C | 19.0% (16.8–21.2%) | 37.0% (34.2–39.8%) | 45.2% (42.3–48.0%) | 0.278 (0.256–0.299) | 75.2% (72.7–77.6%) |
+| a+r-fast | 22.7% (20.3–25.1%) | 41.5% (38.7–44.3%) | 48.0% (45.1–50.9%) | 0.316 (0.293–0.339) | 75.9% (73.5–78.4%) |
+
+Hit@10 was added after the runs and is exploratory: it belongs to no pre-registered family, so its contrasts show effects and confidence intervals only, on every run.
 
 A's Hit@100 is the ceiling of reranking: A+R reorders A's 100 candidates and cannot find a product A's list lacks. A Hit@100 75.9% (73.5–78.4%); A+R Hit@1 23.6% (21.2–26.1%), Hit@5 42.2% (39.3–45.0%).
 
@@ -200,27 +203,35 @@ A's Hit@100 is the ceiling of reranking: A+R reorders A's 100 candidates and can
 |---|---|---|---|---|---|---|
 | B vs A | hit@1 | 43.2% | 23.8% | +19.4 points (95% CI +16.3 to +22.5 points) | 1164 | 303 / 77 |
 | B vs A | hit@5 | 61.6% | 44.5% | +17.1 points (95% CI +14.1 to +20.1 points) | 1164 | 274 / 75 |
+| B vs A | hit@10 | 67.5% | 51.6% | +15.9 points (95% CI +12.9 to +18.8 points) | 1164 | 258 / 73 |
 | B vs A | mrr@100 | 0.514 | 0.332 | +0.182 (95% CI +0.156 to +0.208) | 1164 | n/a |
 | C vs A | hit@1 | 19.0% | 23.8% | -4.8 points (95% CI -7.0 to -2.6 points) | 1164 | 56 / 112 |
 | C vs A | hit@5 | 37.0% | 44.5% | -7.5 points (95% CI -10.1 to -4.9 points) | 1164 | 77 / 164 |
+| C vs A | hit@10 | 45.2% | 51.6% | -6.4 points (95% CI -9.0 to -3.8 points) | 1164 | 85 / 160 |
 | C vs A | mrr@100 | 0.278 | 0.332 | -0.054 (95% CI -0.071 to -0.036) | 1164 | n/a |
 | C vs B | hit@1 | 19.0% | 43.2% | -24.2 points (95% CI -27.1 to -21.3 points) | 1164 | 45 / 327 |
 | C vs B | hit@5 | 37.0% | 61.6% | -24.6 points (95% CI -27.5 to -21.6 points) | 1164 | 40 / 326 |
+| C vs B | hit@10 | 45.2% | 67.5% | -22.3 points (95% CI -25.3 to -19.3 points) | 1164 | 49 / 309 |
 | C vs B | mrr@100 | 0.278 | 0.514 | -0.236 (95% CI -0.260 to -0.212) | 1164 | n/a |
 | A+R vs A | hit@1 | 23.6% | 23.8% | -0.2 points (95% CI -2.1 to +1.8 points) | 1164 | 67 / 69 |
 | A+R vs A | hit@5 | 42.2% | 44.5% | -2.3 points (95% CI -4.6 to -0.1 points) | 1164 | 69 / 96 |
+| A+R vs A | hit@10 | 49.7% | 51.6% | -2.0 points (95% CI -4.0 to +0.0 points) | 1164 | 60 / 83 |
 | A+R vs A | mrr@100 | 0.324 | 0.332 | -0.008 (95% CI -0.023 to +0.007) | 1164 | n/a |
 | A+R vs B | hit@1 | 23.6% | 43.2% | -19.6 points (95% CI -22.8 to -16.5 points) | 1164 | 79 / 307 |
 | A+R vs B | hit@5 | 42.2% | 61.6% | -19.4 points (95% CI -22.4 to -16.4 points) | 1164 | 63 / 289 |
+| A+R vs B | hit@10 | 49.7% | 67.5% | -17.9 points (95% CI -20.8 to -14.9 points) | 1164 | 67 / 275 |
 | A+R vs B | mrr@100 | 0.324 | 0.514 | -0.190 (95% CI -0.217 to -0.164) | 1164 | n/a |
 | A+R vs C | hit@1 | 23.6% | 19.0% | +4.6 points (95% CI +2.1 to +7.0 points) | 1164 | 139 / 85 |
 | A+R vs C | hit@5 | 42.2% | 37.0% | +5.2 points (95% CI +2.3 to +8.0 points) | 1164 | 172 / 112 |
+| A+R vs C | hit@10 | 49.7% | 45.2% | +4.5 points (95% CI +1.6 to +7.3 points) | 1164 | 170 / 118 |
 | A+R vs C | mrr@100 | 0.324 | 0.278 | +0.046 (95% CI +0.025 to +0.067) | 1164 | n/a |
 | a+r-fast vs A+R | hit@1 | 22.7% | 23.6% | -0.9 points (95% CI -2.6 to +0.7 points) | 1164 | 42 / 53 |
 | a+r-fast vs A+R | hit@5 | 41.5% | 42.2% | -0.7 points (95% CI -2.4 to +1.0 points) | 1164 | 48 / 56 |
+| a+r-fast vs A+R | hit@10 | 48.0% | 49.7% | -1.6 points (95% CI -3.4 to +0.1 points) | 1164 | 46 / 65 |
 | a+r-fast vs A+R | mrr@100 | 0.316 | 0.324 | -0.008 (95% CI -0.020 to +0.004) | 1164 | n/a |
 | a+r-fast vs A | hit@1 | 22.7% | 23.8% | -1.1 points (95% CI -3.3 to +1.0 points) | 1164 | 73 / 86 |
 | a+r-fast vs A | hit@5 | 41.5% | 44.5% | -3.0 points (95% CI -5.2 to -0.8 points) | 1164 | 71 / 106 |
+| a+r-fast vs A | hit@10 | 48.0% | 51.6% | -3.6 points (95% CI -5.8 to -1.5 points) | 1164 | 66 / 108 |
 | a+r-fast vs A | mrr@100 | 0.316 | 0.332 | -0.016 (95% CI -0.032 to +0.000) | 1164 | n/a |
 | B vs A | total_ms | 284 ms | 2346 ms | -2042 ms (95% CI -2064 to -2025 ms) | 1163 | 99.1% B faster |
 | C vs A | total_ms | 267 ms | 2346 ms | -2059 ms (95% CI -2080 to -2042 ms) | 1163 | 99.1% C faster |
@@ -361,27 +372,35 @@ Related runs, each with its own analysis and report; none of their figures are u
 |---|---|---|---|---|---|---|
 | B vs A | hit@1 | 43.2% | 23.8% | +19.4 points (95% CI +16.3 to +22.5 points) | 1164 | n/a |
 | B vs A | hit@5 | 61.6% | 44.5% | +17.1 points (95% CI +14.1 to +20.1 points) | 1164 | n/a |
+| B vs A | hit@10 | 67.5% | 51.6% | +15.9 points (95% CI +12.9 to +18.8 points) | 1164 | n/a |
 | B vs A | mrr@100 | 0.514 | 0.332 | +0.182 (95% CI +0.156 to +0.208) | 1164 | n/a |
 | C vs A | hit@1 | 19.0% | 23.8% | -4.8 points (95% CI -7.0 to -2.6 points) | 1164 | n/a |
 | C vs A | hit@5 | 37.0% | 44.5% | -7.5 points (95% CI -10.1 to -4.9 points) | 1164 | n/a |
+| C vs A | hit@10 | 45.2% | 51.6% | -6.4 points (95% CI -9.0 to -3.8 points) | 1164 | n/a |
 | C vs A | mrr@100 | 0.278 | 0.332 | -0.054 (95% CI -0.071 to -0.036) | 1164 | n/a |
 | C vs B | hit@1 | 19.0% | 43.2% | -24.2 points (95% CI -27.1 to -21.3 points) | 1164 | n/a |
 | C vs B | hit@5 | 37.0% | 61.6% | -24.6 points (95% CI -27.5 to -21.6 points) | 1164 | n/a |
+| C vs B | hit@10 | 45.2% | 67.5% | -22.3 points (95% CI -25.3 to -19.3 points) | 1164 | n/a |
 | C vs B | mrr@100 | 0.278 | 0.514 | -0.236 (95% CI -0.260 to -0.212) | 1164 | n/a |
 | A+R vs A | hit@1 | 23.6% | 23.8% | -0.2 points (95% CI -2.1 to +1.8 points) | 1164 | n/a |
 | A+R vs A | hit@5 | 42.2% | 44.5% | -2.3 points (95% CI -4.6 to -0.1 points) | 1164 | n/a |
+| A+R vs A | hit@10 | 49.7% | 51.6% | -2.0 points (95% CI -4.0 to +0.0 points) | 1164 | n/a |
 | A+R vs A | mrr@100 | 0.324 | 0.332 | -0.008 (95% CI -0.023 to +0.007) | 1164 | n/a |
 | A+R vs B | hit@1 | 23.6% | 43.2% | -19.6 points (95% CI -22.8 to -16.5 points) | 1164 | n/a |
 | A+R vs B | hit@5 | 42.2% | 61.6% | -19.4 points (95% CI -22.4 to -16.4 points) | 1164 | n/a |
+| A+R vs B | hit@10 | 49.7% | 67.5% | -17.9 points (95% CI -20.8 to -14.9 points) | 1164 | n/a |
 | A+R vs B | mrr@100 | 0.324 | 0.514 | -0.190 (95% CI -0.217 to -0.164) | 1164 | n/a |
 | A+R vs C | hit@1 | 23.6% | 19.0% | +4.6 points (95% CI +2.1 to +7.0 points) | 1164 | n/a |
 | A+R vs C | hit@5 | 42.2% | 37.0% | +5.2 points (95% CI +2.3 to +8.0 points) | 1164 | n/a |
+| A+R vs C | hit@10 | 49.7% | 45.2% | +4.5 points (95% CI +1.6 to +7.3 points) | 1164 | n/a |
 | A+R vs C | mrr@100 | 0.324 | 0.278 | +0.046 (95% CI +0.025 to +0.067) | 1164 | n/a |
 | a+r-fast vs A+R | hit@1 | 22.7% | 23.6% | -0.9 points (95% CI -2.6 to +0.7 points) | 1164 | n/a |
 | a+r-fast vs A+R | hit@5 | 41.5% | 42.2% | -0.7 points (95% CI -2.4 to +1.0 points) | 1164 | n/a |
+| a+r-fast vs A+R | hit@10 | 48.0% | 49.7% | -1.6 points (95% CI -3.4 to +0.1 points) | 1164 | n/a |
 | a+r-fast vs A+R | mrr@100 | 0.316 | 0.324 | -0.008 (95% CI -0.020 to +0.004) | 1164 | n/a |
 | a+r-fast vs A | hit@1 | 22.7% | 23.8% | -1.1 points (95% CI -3.3 to +1.0 points) | 1164 | n/a |
 | a+r-fast vs A | hit@5 | 41.5% | 44.5% | -3.0 points (95% CI -5.2 to -0.8 points) | 1164 | n/a |
+| a+r-fast vs A | hit@10 | 48.0% | 51.6% | -3.6 points (95% CI -5.8 to -1.5 points) | 1164 | n/a |
 | a+r-fast vs A | mrr@100 | 0.316 | 0.332 | -0.016 (95% CI -0.032 to +0.000) | 1164 | n/a |
 
 **Sensitivity: latency with retried queries included.** Effects and CIs only.

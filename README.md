@@ -12,6 +12,7 @@ The main run of 2026-12-15: 1,164 rendered product photos searched in the whole 
 |---|---:|---:|---:|---:|
 | Right product first (Hit@1) | 18.0% | 17.7% | **36.8%** | 13.2% |
 | Right product in the first five (Hit@5) | 37.1% | 36.9% | **57.2%** | 30.8% |
+| Right product in the first ten (Hit@10), exploratory | 46.5% | 45.4% | **62.5%** | 38.4% |
 | Median response time | 2.50 s | 2.97 s | 0.38 s | 0.29 s |
 | Cost per 1,000 searches | $2.61 | $3.83 | $0.10 | $0.10 |
 
@@ -32,7 +33,7 @@ A vs C isolates the captioning step: same model, same index, and the only differ
 
 ## What is measured
 
-- **Accuracy:** Hit@1, Hit@5 and MRR@100 per system, plus A's Hit@100 as the ceiling for A+R.
+- **Accuracy:** Hit@1, Hit@5 and MRR@100 per system, plus A's Hit@100 as the ceiling for A+R. Hit@10 was added after the runs, at the owner's request, and is exploratory: it is in no pre-registered family and comes with CIs only. `DESIGN.md` section 6.1 explains why recall, precision and nDCG are not used.
 - **Latency:** median and p95 per system and per stage, client-side, at concurrency 1 over persistent connections.
 - **Cost:** per 1,000 queries from provider-reported usage, with A's token breakdown; one-time indexing cost reported separately.
 - **Statistics:** percentile bootstrap CIs, paired sign-flip permutation tests for accuracy, Wilcoxon signed-rank for latency, and Holm correction within two pre-registered families. Primary: Hit@1 for A vs B and A vs C. Secondary: Hit@5, MRR@100 and total latency for the same pairs. Everything else is exploratory and reported with CIs only.
