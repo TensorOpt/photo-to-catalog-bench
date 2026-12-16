@@ -18,7 +18,7 @@ The main run of 2026-12-15: 1,164 rendered product photos searched in the whole 
 
 Searching the catalog photos (B) finds the right product first twice as often as captioning the photo (A): +18.7 points (95% CI 15.5 to 21.8). It also answers faster and costs less per search, but needs an image index of its own. Captioning does better than matching the photo to the text index directly (C), by 4.8 points (2.6 to 7.0). The differences of B and C against A in Hit@1, Hit@5, MRR@100 and response time hold up in the pre-registered tests (Holm-adjusted). Reranking (A+R) is an exploratory comparison: its Hit@1 differs from A by -0.3 points (95% CI -2.4 to +1.8).
 
-**With real customer photos, B's lead over A is gone.** The photos of the main run are computer renders. An exploratory run of 2026-12-16 searched 999 photos that customers posted with Amazon reviews, in the same catalog:
+**On 999 real customer photos, B had no lead over A.** The photos of the main run are computer renders. An exploratory run of 2026-12-16 searched photos that customers posted with Amazon reviews, in the same catalog:
 
 | | A | A+R | B | C |
 |---|---:|---:|---:|---:|
@@ -28,9 +28,9 @@ Searching the catalog photos (B) finds the right product first twice as often as
 | Median response time | 2.61 s | 3.07 s | 0.38 s | 0.30 s |
 | Cost per 1,000 searches | $3.12 | $4.29 | $0.16 | $0.16 |
 
-B and A find the right product first about equally often (-0.1 points, 95% CI -3.4 to +3.2), and reranking adds 2.8 points to A (0.3 to 5.2). B keeps its advantage in speed and cost. The two runs are not a paired comparison: most customer photos show other products than the renders do, so part of the change may come from the products. An AI model kept the 80% of the photos in which the product can be recognised.
+B and A find the right product first about equally often (-0.1 points, 95% CI -3.4 to +3.2), and reranking adds 2.8 points to A (0.3 to 5.2). B keeps its advantage in speed and cost. The two runs are not a paired comparison: most customer photos show other products than the renders do, so this run cannot tell whether the photos or the products are the cause. An AI model screened the photos before any search and kept 1,000 of 1,257 (80%); most of the rejected ones did not show the product recognisably.
 
-So B's lead depends on the photos. In the other exploratory runs B had the higher Hit@1, with turntable photos (studio photos close in style to the catalog), on a smaller catalog and next to a larger caption model; on the smaller catalog, image search with two open-weight models was above A too, and below B. All reports are in [`results/`](results/README.md), the figures of every run in `docs/data-notes.md`.
+In the other exploratory runs B had the higher Hit@1, with turntable photos (studio photos close in style to the catalog), on a smaller catalog and next to a larger caption model; on the smaller catalog, image search with two open-weight models was above A too, and below B. All reports are in [`results/`](results/README.md), the figures of every run in `docs/data-notes.md`.
 
 ## Systems
 

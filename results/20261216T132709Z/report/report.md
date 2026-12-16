@@ -321,6 +321,10 @@ The build of `image`, `text` had cache hits: its paid cost is lower than the fro
 
 No variant was run.
 
+Related runs, each with its own analysis and report; none of their figures are used here:
+
+- [20261215T150512Z](../../20261215T150512Z/report/report.md)
+
 ## A7. Errors, retries and refusals
 
 | System | Failures | Refusals | Retries | Excluded from latency: failure | refusal | cache hit | retry |
