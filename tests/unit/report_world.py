@@ -32,6 +32,7 @@ def _system(hit1: float, *, has_rerank: bool = False, total_ms: float = 2000.0, 
     return {
         "hit@1": _mean(hit1),
         "hit@5": _mean(min(hit1 + 0.2, 1.0)),
+        "hit@10": _mean(min(hit1 + 0.25, 1.0)),
         "mrr@100": _mean(hit1 + 0.1),
         "hit@100": _mean(0.9),
         "latency_ms": {
@@ -123,6 +124,8 @@ def make_summary(
         _latency_row("C", "A", "total_ms", -1200.0, family=secondary_family, significant=True if confirmatory else None, p=0.0088),
     ]
     exploratory = [
+        _accuracy_row("B", "A", "hit@10", 0.021, family=None, significant=None, p=EXPLORATORY_P),
+        _accuracy_row("C", "A", "hit@10", -0.043, family=None, significant=None, p=EXPLORATORY_P),
         _accuracy_row("A+R", "A", "hit@1", 0.10, family=None, significant=None, p=EXPLORATORY_P),
         _accuracy_row("C", "B", "hit@1", -0.15, family=None, significant=None, p=EXPLORATORY_P),
         _latency_row("A+R", "A", "total_ms", 400.0, family=None, significant=None, p=EXPLORATORY_P),

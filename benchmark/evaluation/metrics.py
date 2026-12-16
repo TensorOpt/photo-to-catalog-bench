@@ -14,7 +14,7 @@ from typing import Any
 
 from benchmark.config import RANKING_DEPTH
 
-HIT_CUTOFFS: tuple[int, ...] = (1, 5, RANKING_DEPTH)
+HIT_CUTOFFS: tuple[int, ...] = (1, 5, 10, RANKING_DEPTH)
 """The k of the ``hit@k`` columns of ``metrics_{ts}.csv`` (DESIGN.md §6.1, §10.4)."""
 
 MRR_CUTOFF = RANKING_DEPTH

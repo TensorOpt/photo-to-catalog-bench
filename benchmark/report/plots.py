@@ -53,7 +53,7 @@ def _bar_with_ci(summary: Mapping[str, Any]) -> Figure:
     figure = Figure(figsize=(7, 4))
     axes = figure.subplots()
     systems = ordered_systems(summary["systems"])
-    metrics = ("hit@1", "hit@5")
+    metrics = ("hit@1", "hit@5", "hit@10")
     width = 0.8 / max(len(systems), 1)
     for i, system in enumerate(systems):
         means, lower, upper = [], [], []
@@ -65,7 +65,7 @@ def _bar_with_ci(summary: Mapping[str, Any]) -> Figure:
             upper.append(0.0 if block["mean"] is None else (block["ci_high"] - block["mean"]) * 100)
         positions = [j + (i - (len(systems) - 1) / 2) * width for j in range(len(metrics))]
         axes.bar(positions, means, width, yerr=[lower, upper], capsize=3, label=system, color=_COLOURS[system])
-    axes.set_xticks(range(len(metrics)), ["Hit@1", "Hit@5"])
+    axes.set_xticks(range(len(metrics)), ["Hit@1", "Hit@5", "Hit@10"])
     axes.set_ylabel(f"Queries where the right product was found (%), {ci_text(summary)} bootstrap CI")
     axes.set_ylim(0, 100)
     axes.legend(title="System")

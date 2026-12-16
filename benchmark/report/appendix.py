@@ -89,6 +89,11 @@ WILCOXON_NOTE = (
     "next to each p-value is the bootstrap CI of the median per-query difference."
 )
 
+HIT10_NOTE = (
+    "Hit@10 was added after the runs and is exploratory: it belongs to no pre-registered family, so its contrasts "
+    "show effects and confidence intervals only, on every run."
+)
+
 SEARCH_NOTE = (
     "The `search_ms` contrast (C vs B) compares local index scan time only; the shared query-image embedding is not involved."
 )
@@ -108,13 +113,13 @@ def _metrics_table(summary: Mapping[str, Any]) -> str:
     rows = [
         [
             system,
-            *(percent_interval(block[m], 1) for m in ("hit@1", "hit@5")),
+            *(percent_interval(block[m], 1) for m in ("hit@1", "hit@5", "hit@10")),
             decimal_interval(block["mrr@100"], "mean"),
             percent_interval(block["hit@100"], 1),
         ]
         for system, block in ((s, summary["systems"][s]) for s in ordered_systems(summary["systems"]))
     ]
-    return table(["System", "Hit@1", "Hit@5", "MRR@100", "Hit@100"], rows)
+    return table(["System", "Hit@1", "Hit@5", "Hit@10", "MRR@100", "Hit@100"], rows)
 
 
 def _ceiling(summary: Mapping[str, Any]) -> str:
@@ -485,7 +490,7 @@ def limitations(summary: Mapping[str, Any]) -> list[str]:
 def appendix(summary: Mapping[str, Any], related_runs: Sequence[str], run_links: Mapping[str, str]) -> str:
     """The appendix of DESIGN.md §7.2 followed by the limitations of §8; ``run_links`` maps a run ID to its relative report link."""
     sections: list[tuple[str, list[str]]] = [
-        ("Metrics per system", [_metrics_table(summary), "", _ceiling(summary), ""]),
+        ("Metrics per system", [_metrics_table(summary), "", HIT10_NOTE, "", _ceiling(summary), ""]),
         ("Paired differences", _contrast_tables(summary)),
         ("Pre-registered tests", _tests(summary)),
         ("Latency", _latency(summary)),

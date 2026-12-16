@@ -20,7 +20,7 @@ from benchmark import io_csv
 TS = "20261214T102231Z"
 
 RESULT_HEADER = "variant,query_id,product_id,score,position"
-METRICS_HEADER = "variant,query_id,hit@1,hit@5,hit@100,mrr@100,first_relevant_rank,n_results"
+METRICS_HEADER = "variant,query_id,hit@1,hit@5,hit@10,hit@100,mrr@100,first_relevant_rank,n_results"
 COMPARISON_HEADER = (
     "system_a,system_b,metric,value_a,value_b,delta,delta_ci_lo,delta_ci_high,p_value,"
     "significant_raw,in_family,p_value_adjusted,significant,n_common"

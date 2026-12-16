@@ -98,6 +98,35 @@ def test_no_p_value_appears_for_an_exploratory_row(tmp_path: Path) -> None:
     assert "A+R vs A" not in appendix_tests and "C vs B" not in appendix_tests
 
 
+def test_hit_at_10_has_a_table_row_a_column_contrast_rows_and_a_note_but_no_p_value(tmp_path: Path) -> None:
+    _, text = _build(tmp_path)
+    main = text.split("## How the systems differ")[0]
+    lines = [line for line in main.splitlines() if line.startswith("|")]
+    labels = [line.split("|")[1].strip() for line in lines]
+    assert labels.index("Found it in the first ten") == labels.index("Found it in the first five") + 1
+    a1 = text.split("## A1. Metrics per system")[1].split("## A2.")[0]
+    assert "| System | Hit@1 | Hit@5 | Hit@10 | MRR@100 | Hit@100 |" in a1
+    a2 = text.split("## A2. Paired differences")[1].split("## A3.")[0]
+    assert a2.count("| hit@10 |") == 2 and "| B vs A | hit@10 |" in a2 and "| C vs A | hit@10 |" in a2
+    assert "Hit@10 was added after the runs and is exploratory" in a1 + a2
+    assert "hit@10" not in text.split("Pre-registered tests")[1].split("## A4")[0]  # no test row, no p-value
+    assert "0.0420" not in text and EXPLORATORY_P_TEXT not in text
+
+
+def test_the_main_sections_sentences_do_not_use_hit_at_10(tmp_path: Path) -> None:
+    _, text = _build(tmp_path)
+    main = text.split("## How the systems differ")[1].split("## ")[0]
+    assert "first ten" not in main and "hit@10" not in main
+    _, other = _build(tmp_path / "other", confirmatory=False)
+    assert "first ten" not in other.split("## How the systems differ")[1].split("## ")[0]
+
+
+def test_the_accuracy_plot_has_three_groups(tmp_path: Path) -> None:
+    report_dir, _ = _build(tmp_path)
+    svg = (report_dir / "plots" / "hit_at_k.svg").read_text(encoding="utf-8")
+    assert "Hit@10" in svg and "Hit@1" in svg and "Hit@5" in svg
+
+
 def test_a_non_confirmatory_run_shows_effects_without_verdicts_or_p_values(tmp_path: Path) -> None:
     _, text = _build(tmp_path, confirmatory=False)
     assert "Not confirmatory" in text

@@ -268,6 +268,22 @@ def test_confirmatory_run_has_both_families_with_holm(tmp_path: Path) -> None:
     assert {(e["system_a"], e["system_b"]) for e in exploratory} >= {("C", "B"), ("A+R", "A")}
 
 
+def test_hit_at_10_contrasts_are_exploratory_on_a_confirmatory_run(tmp_path: Path) -> None:
+    out = analyze(build_run(N), tmp_path)
+    assert out.analysis["families"]["primary"]["m"] == 2 and out.analysis["families"]["secondary"]["m"] == 6
+    for name in ("primary", "secondary"):
+        assert all(e["metric"] != "hit@10" for e in out.summary["contrasts"][name])
+    for pair in (("B", "A"), ("C", "A")):
+        row = _by(out.summary["contrasts"]["exploratory"], *pair, "hit@10")
+        assert row["in_family"] is False and row["p_value_adjusted"] is None and row["significant"] is None
+        assert row["n_10"] is not None and row["n_01"] is not None
+    csv_rows = [r for r in out.comparison if r["metric"] == "hit@10"]
+    assert csv_rows and all(r["in_family"] is False and r["p_value_adjusted"] is None and r["significant"] is None for r in csv_rows)
+    assert all(r["hit@10"] in (0, 1) for r in out.metrics)
+    for system in out.summary["systems"].values():
+        assert set(system["hit@10"]) == {"mean", "ci_lo", "ci_high"}
+
+
 def test_discordant_counts_and_statistic_on_hit_rows(tmp_path: Path) -> None:
     out = analyze(build_run(N), tmp_path)
     row = _by(out.summary["contrasts"]["primary"], "B", "A", "hit@1")
@@ -386,7 +402,7 @@ def test_variants_get_automatic_exploratory_contrasts(tmp_path: Path) -> None:
     out = analyze(build_run(N, variants=variants), tmp_path)
     pairs = {(e["system_a"], e["system_b"]) for e in out.summary["contrasts"]["exploratory"]}
     assert {("a-large", "A"), ("a+r-fast", "A+R"), ("a+r-fast", "A"), ("b-dinov2", "B"), ("b-dinov2", "A")} <= pairs
-    assert len([1 for r in out.comparison if (r["system_a"], r["system_b"]) == ("a-large", "A")]) == 3  # once, not twice
+    assert len([1 for r in out.comparison if (r["system_a"], r["system_b"]) == ("a-large", "A")]) == 4  # once, not twice
     assert all(not e["in_family"] for e in out.summary["contrasts"]["exploratory"])
 
 
@@ -525,14 +541,14 @@ def test_documents_are_strict_json_and_have_the_designed_keys(tmp_path: Path) ->
     assert set(out.summary["systems"]) == {"A", "A+R", "B", "C", "a-large", "a+r-fast"}
     a = out.summary["systems"]["A"]
     assert set(a) == {
-        "hit@1", "hit@5", "mrr@100", "hit@100", "latency_ms", "connection_reuse", "cost_per_1000_usd", "failures", "refusals",
+        "hit@1", "hit@5", "hit@10", "mrr@100", "hit@100", "latency_ms", "connection_reuse", "cost_per_1000_usd", "failures", "refusals",
         "retries", "latency_exclusions", "refused_query_ids", "failed_query_ids", "token_means",
     }  # fmt: skip
     assert set(a["latency_ms"]) == {"n_latency_eligible", "median", "p95", "ecdf_ms", "stages"}
     assert set(a["latency_ms"]["stages"]) == {"caption", "embed", "search"}
     assert set(out.summary["systems"]["A+R"]["latency_ms"]["stages"]) == {"caption", "embed", "search", "rerank"}
     assert set(out.summary["systems"]["B"]["latency_ms"]["stages"]) == {"embed", "search"}
-    for metric in ("hit@1", "hit@5", "mrr@100", "hit@100"):  # accuracy blocks say "mean", latency blocks "value"
+    for metric in ("hit@1", "hit@5", "hit@10", "mrr@100", "hit@100"):  # accuracy blocks say "mean", latency blocks "value"
         assert set(a[metric]) == {"mean", "ci_lo", "ci_high"}
     assert set(a["latency_ms"]["median"]) == {"value", "ci_lo", "ci_high"}
     assert set(a["latency_ms"]["p95"]) == {"value", "ci_lo", "ci_high", "approximate"}

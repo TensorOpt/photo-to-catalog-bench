@@ -109,6 +109,14 @@ def test_family_duplicates_rejected(tmp_path: Path) -> None:
         _load(tmp_path, raw)
 
 
+@pytest.mark.parametrize("family", ["primary", "secondary"])
+def test_hit_at_10_is_refused_in_a_family(tmp_path: Path, family: str) -> None:
+    """DESIGN.md §6.5: Hit@10 was added after the confirmatory run and is never in a family."""
+    raw = _set(_raw_config(), f"stats.families.{family}.metrics", ["hit@1", "hit@10"])
+    with pytest.raises(ConfigError, match=rf"stats\.families\.{family}\.metrics\[1\].*hit@10"):
+        _load(tmp_path, raw)
+
+
 def test_backoff_cap_below_base_rejected(tmp_path: Path) -> None:
     raw = _set(_raw_config(), "http.backoff_cap_s", 0.5)
     with pytest.raises(ConfigError, match=r"http\.backoff_cap_s"):

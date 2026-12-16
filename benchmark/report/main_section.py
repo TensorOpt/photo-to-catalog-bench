@@ -47,6 +47,7 @@ def main_table(summary: Mapping[str, Any]) -> str:
     rows = [
         ["Found the right product first", *(percent_interval(b["hit@1"]) for b in blocks)],
         ["Found it in the first five", *(percent_interval(b["hit@5"]) for b in blocks)],
+        ["Found it in the first ten", *(percent_interval(b["hit@10"]) for b in blocks)],
         ["Typical response time", *(seconds(b["latency_ms"]["median"]["value"]) for b in blocks)],
         [
             "Slowest 5% of responses" + (" (approximate)" if any(b["latency_ms"]["p95"]["approximate"] for b in blocks) else ""),

@@ -86,8 +86,8 @@ def test_a_failed_and_a_refused_query_become_misses_in_the_files(tmp_path: Path)
     assert main(_args(world, run_dir.name)) == 0  # 1 of 50 refused for A and 1 of 50 failed for B and C: at the 2% limit, not above
     rows = [line.split(",") for line in (run_dir / f"metrics_{run_dir.name}.csv").read_text().splitlines()[1:]]
     miss = {(r[0], r[1]): r for r in rows}
-    assert miss[("A", world.measured[0])][2:6] == ["0", "0", "0", "0.0"] and miss[("A", world.measured[0])][7] == "0"
-    assert miss[("B", world.measured[1])][7] == "0" and miss[("C", world.measured[1])][7] == "0"
+    assert miss[("A", world.measured[0])][2:7] == ["0", "0", "0", "0", "0.0"] and miss[("A", world.measured[0])][8] == "0"
+    assert miss[("B", world.measured[1])][8] == "0" and miss[("C", world.measured[1])][8] == "0"
     summary = json.loads((run_dir / "summary.json").read_text())
     assert summary["systems"]["A"]["latency_exclusions"]["retry"] == 1  # the stub VLM took two attempts
     assert summary["systems"]["A"]["retries"] == 1

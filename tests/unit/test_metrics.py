@@ -142,6 +142,26 @@ def test_metrics_row_hit() -> None:
     assert row["n_results"] == 3
 
 
+@pytest.mark.parametrize(
+    ("rank", "hit5", "hit10"),
+    [(5, 1, 1), (6, 0, 1), (10, 0, 1), (11, 0, 0), (None, 0, 0)],
+)
+def test_hit_at_10_cut_off_is_inclusive_at_rank_10(rank: int | None, hit5: int, hit10: int) -> None:
+    ranking = [f"x{i}" for i in range(1, 100)]
+    relevant = {"g"}
+    if rank is not None:
+        ranking.insert(rank - 1, "g")
+    row = metrics_row("A", "q1", ranking[:RANKING_DEPTH], relevant)
+    assert (row["hit@5"], row["hit@10"]) == (hit5, hit10)
+    assert row["first_relevant_rank"] == rank
+    assert hit_at_k(ranking[:RANKING_DEPTH], relevant, 10) == hit10
+
+
+def test_metrics_row_misses_have_hit_at_10_zero() -> None:
+    assert metrics_row("A", "q1", [], {"g"})["hit@10"] == 0
+    assert metrics_row("A", "q1", ["a", "b"], {"g"})["hit@10"] == 0
+
+
 def test_metrics_row_no_hit_encodes_empty_rank() -> None:
     row = metrics_row("B", "q2", ["a", "b"], {"g"})
     assert (row["hit@1"], row["hit@5"], row["hit@100"]) == (0, 0, 0)

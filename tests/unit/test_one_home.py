@@ -12,8 +12,10 @@ from benchmark.chains import is_miss_without_result
 from benchmark.config import (
     A_LARGE,
     A_R_FAST,
+    ACCURACY_METRICS,
     EXAMPLE_BUCKETS,
     EXAMPLE_SYSTEMS,
+    FAMILY_METRICS,
     HIT_METRICS,
     SHARED_IMAGE_CALL_SYSTEM,
     SYSTEM_IDS,
@@ -46,7 +48,13 @@ def test_the_example_quotas_have_one_field_per_bucket_and_the_labels_follow_the_
 
 def test_the_shown_systems_are_main_systems_and_the_hit_metrics_are_the_zero_one_ones() -> None:
     assert set(EXAMPLE_SYSTEMS) <= set(SYSTEM_IDS) and SHARED_IMAGE_CALL_SYSTEM not in SYSTEM_IDS
-    assert HIT_METRICS == ("hit@1", "hit@5", "hit@100")
+    assert HIT_METRICS == ("hit@1", "hit@5", "hit@10", "hit@100")
+
+
+def test_hit_at_10_is_an_accuracy_metric_but_never_a_family_metric() -> None:
+    """DESIGN.md §6.5: Hit@10 was added after the confirmatory run, so no family may hold it."""
+    assert ACCURACY_METRICS == ("hit@1", "hit@5", "hit@10", "mrr@100")
+    assert FAMILY_METRICS == ("hit@1", "hit@5", "mrr@100", "total_ms")
 
 
 def test_one_rule_says_which_main_system_has_no_result() -> None:

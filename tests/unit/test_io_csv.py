@@ -355,17 +355,17 @@ def test_write_calls_jsonl_nan_is_refused(tmp_path: Path) -> None:
 def test_write_metrics_csv(tmp_path: Path) -> None:
     header = io_csv.METRICS_HEADER
     rows = [
-        _row(header, variant="A", query_id="q1", **{"hit@1": 1, "hit@5": 1, "hit@100": 1},
+        _row(header, variant="A", query_id="q1", **{"hit@1": 1, "hit@5": 1, "hit@10": 1, "hit@100": 1},
              **{"mrr@100": 1.0, "first_relevant_rank": 1, "n_results": 100}),
-        _row(header, variant="A", query_id="q2", **{"hit@1": 0, "hit@5": 0, "hit@100": 0},
+        _row(header, variant="A", query_id="q2", **{"hit@1": 0, "hit@5": 0, "hit@10": 0, "hit@100": 0},
              **{"mrr@100": 0.0, "first_relevant_rank": None, "n_results": 0}),
     ]  # fmt: skip
     path = io_csv.write_metrics_csv(rows, TS, tmp_path)
     assert path == tmp_path / f"metrics_{TS}.csv"
     assert _read(path).splitlines() == [
-        "variant,query_id,hit@1,hit@5,hit@100,mrr@100,first_relevant_rank,n_results",
-        "A,q1,1,1,1,1.0,1,100",
-        "A,q2,0,0,0,0.0,,0",
+        "variant,query_id,hit@1,hit@5,hit@10,hit@100,mrr@100,first_relevant_rank,n_results",
+        "A,q1,1,1,1,1,1.0,1,100",
+        "A,q2,0,0,0,0,0.0,,0",
     ]
 
 

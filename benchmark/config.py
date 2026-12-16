@@ -67,12 +67,14 @@ VARIANT_IDS = (A_LARGE, A_R_FAST, "b-dinov2", "b-siglip2")
 OPEN_WEIGHT_VARIANTS = ("b-dinov2", "b-siglip2")
 #: The metric names of the comparison files (DESIGN.md §6.1, §6.3); the one home, shared by analyze and report.
 #: The 0/1 metrics: one hit-or-miss value per query (DESIGN.md §6.1); the others are ranks or times.
-HIT_METRICS = ("hit@1", "hit@5", "hit@100")
-ACCURACY_METRICS = ("hit@1", "hit@5", "mrr@100")
+HIT_METRICS = ("hit@1", "hit@5", "hit@10", "hit@100")
+#: Added after the confirmatory run, so exploratory everywhere and in no family (DESIGN.md §6.5).
+EXPLORATORY_ACCURACY_METRIC = "hit@10"
+ACCURACY_METRICS = ("hit@1", "hit@5", EXPLORATORY_ACCURACY_METRIC, "mrr@100")
 METRIC_TOTAL, METRIC_TOTAL_RETRIES, METRIC_SEARCH = "total_ms", "total_ms_incl_retries", "search_ms"
 LATENCY_METRICS = (METRIC_TOTAL, METRIC_TOTAL_RETRIES, METRIC_SEARCH)
 #: The metrics a pre-registered family may test (DESIGN.md §6.5), in report order.
-FAMILY_METRICS = (*ACCURACY_METRICS, METRIC_TOTAL)
+FAMILY_METRICS = (*(m for m in ACCURACY_METRICS if m != EXPLORATORY_ACCURACY_METRIC), METRIC_TOTAL)
 #: The discordance rate the MDE warning of DESIGN.md §6.7 reads; ``stats.power.discordance_rates`` must contain it.
 WARN_DISCORDANCE = 0.20
 DISCORDANCE_MATCH_TOL = 1e-9

@@ -98,6 +98,7 @@ METRICS_HEADER: tuple[str, ...] = (
     "query_id",
     "hit@1",
     "hit@5",
+    "hit@10",
     "hit@100",
     "mrr@100",
     "first_relevant_rank",

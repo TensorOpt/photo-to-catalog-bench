@@ -30,6 +30,7 @@ Row = Mapping[str, Any]
 METRIC_LABELS = {
     "hit@1": "Found the right product first",
     "hit@5": "Found it in the first five",
+    "hit@10": "Found it in the first ten",
     "mrr@100": "Mean reciprocal rank (MRR@100)",
     "total_ms": "Total response time",
     "total_ms_incl_retries": "Total response time, retried queries included (sensitivity)",
