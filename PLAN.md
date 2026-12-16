@@ -55,6 +55,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M7.T7 | TO-259 | Larger caption model (`a-large`) with Claude Opus 5.5 (paid) | M7.T4 | signed off |
 | M7.T8 | TO-260 | Open-weight variants on Apple GPUs (detect CUDA or MPS) | M4.T3 | signed off |
 | M7.T9 | TO-261 | Check whether at least 1,000 real customer photos exist for our products | M2.T3 | signed off |
+| M7.T10 | TO-262 | Add Hit@10, document the metrics left out, rewrite the reports | M7.T5 | in progress |
 
 Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HTTP responses. M3.T2 and M7 spend money and need the owner's go-ahead (`CLAUDE.md`, Guardrails).
 
@@ -713,3 +714,13 @@ These tasks spend money or need owner decisions; each starts only with the owner
 **Tasks.** Record the dataset's licence and terms; stream the six matching category files (24.7 GB compressed, sizes read on 2026-12-15) and keep only the entries of our products (approved by the owner on 2026-12-15); confirm on a sample that ABO IDs and `asin` / `parent_asin` mean the same products, counting matches on each separately; count products with at least one photo, photos in total and the split by product type; on a seeded sample check that the links work and screen by hand for usable photos; record the result in `docs/data-notes.md`.
 
 **Acceptance criteria.** A clear yes or no on 1,000 usable photos with one photo per product, using the usable share of the screened sample; matched products and total photos are reported too; the licence finding covers use in the benchmark and display in a report, or says it is unresolved; no photo is committed. If a query set is built later, its report may show a few example photos (owner's decision of 2026-12-15, `docs/data-notes.md`); photos with recognisable people or personal details are left out when the set is screened.
+
+### M7.T10: Hit@10 and the metrics left out (TO-262)
+
+**Context.** Asked for by the owner on 2026-12-16, after the runs: add Hit@10 and document why recall, precision and nDCG are not used (§6.1, §6.5, §7.1 to §7.3, §10.4, v2.8.76). It is computed from the recorded rankings, so nothing is searched or paid for again.
+
+**Dependencies.** M7.T5.
+
+**Tasks.** Add `hit@10` to the metrics file, the analysis and the report (main table, appendix, plot); refuse it in a family; run `analyze` and `report` again on the five published runs and refresh `results/`; update the README and `docs/data-notes.md`.
+
+**Acceptance criteria.** Every system has Hit@10 with its CI and every accuracy contrast a Hit@10 row, marked exploratory; the two families, their p-values and every other published figure are unchanged; the copies in `results/` are byte-identical to the local runs; no paid call is made.

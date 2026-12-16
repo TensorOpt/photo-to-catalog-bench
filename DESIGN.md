@@ -1,8 +1,13 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.75, implemented; the confirmatory run and the optional runs are done (`results/`)
+Status: design v2.8.76, implemented; the confirmatory run and the optional runs are done (`results/`)
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.76
+
+- **Hit@10 added (6.1, 6.3, 6.5, 7.1 to 7.3, 9.4, 10.4):** asked for by the owner on 2026-12-16, after all runs. It is computed from the recorded rankings, so no run is repeated; the published runs are analysed and reported again. Because it was chosen after the confirmatory run, it is exploratory everywhere, also on that run, and no family may contain it. The two families, their p-values and all other figures stay as they were.
+- **Metrics left out (6.1):** the reasons for not using recall, precision and nDCG are now written down. They were not recorded before the runs.
 
 ### Changes in v2.8.75
 
@@ -1099,12 +1104,19 @@ Unit of analysis: the query. Every query is run through every system, so all com
 |---|---|---|
 | Hit@1 ("found it first") | 0/1 | Mean |
 | Hit@5 ("found it in the first five") | 0/1 | Mean |
+| Hit@10 ("found it in the first ten"; added after the runs, exploratory only, 6.5) | 0/1 | Mean |
 | MRR@100 | Reciprocal rank | Mean |
 | Hit@100 (A only, as A+R's ceiling) | 0/1 | Mean |
 | Latency (total and per stage) | ms | Median, p95 |
 | Cost | USD | Mean, reported per 1,000 queries |
 
 Per query, a metric takes the system's ranking (at most 100 unique product IDs, best first) and the query's relevant set (the products of its group in the gallery, 3.5, never empty). A longer ranking, a duplicate product ID or an empty relevant set is an error, not a score. The first relevant rank is the 1-based position of the first relevant product within the top 100, empty on a miss; the reciprocal rank is its inverse, 0.0 on a miss. A failed or refused query is scored on an empty ranking, a miss in every metric.
+
+**Metrics left out** (written down on 2026-12-16, after the runs). The customer needs one right product, not every matching listing, and most queries have few right answers: in the confirmatory run 508 of the 1,164 queries (44%) have exactly one relevant product and 1,069 (92%) have at most five.
+
+- **Recall@k:** with one relevant product it equals Hit@k. With several it lowers the score of a system that found the product but not all its other listings, which is not the task. It would fit a shop that wants to show every version of a product.
+- **Precision@k:** with one relevant product it cannot exceed 1/k (20% at k = 5), so it mostly reflects the size of the relevance group instead of the quality of the search.
+- **nDCG@k:** its strength is graded relevance, and the relevance here is yes or no (3.5). With one relevant product it depends only on that product's rank, as the reciprocal rank does, with a discount that is harder to explain. It would become useful with graded labels, for example the exact version above another colour of the same product.
 
 ### 6.2 Confidence intervals: bootstrap
 
@@ -1120,14 +1132,14 @@ Per query, a metric takes the system's ranking (at most 100 unique product IDs, 
 
 | Metric | Test |
 |---|---|
-| Hit@1, Hit@5 | **Paired sign-flip permutation test** on the per-query 0/1 differences (the house test, section 10.2). For 0/1 outcomes, flipping signs only moves the discordant pairs, so this is the exact McNemar test up to Monte-Carlo error. Report the discordant counts in both directions. |
+| Hit@1, Hit@5 (and Hit@10, outside the families) | **Paired sign-flip permutation test** on the per-query 0/1 differences (the house test, section 10.2). For 0/1 outcomes, flipping signs only moves the discordant pairs, so this is the exact McNemar test up to Monte-Carlo error. Report the discordant counts in both directions. |
 | MRR@100 | **Paired sign-flip permutation test** on per-query differences, statistic = mean difference, 10,000 random sign flips, two-sided, seeded. |
 | Total latency | **Wilcoxon signed-rank test** on per-query paired differences, two-sided, over latency-eligible queries (5.6). Written to `latency_comparison_{ts}.csv`. |
 | Cost per query | No test. Report the means and the bootstrap CI of the difference. |
 
 **Rows outside a family** (exploratory, sensitivity) follow the house rule in both files: `in_family = false`, and `p_value_adjusted` and `significant` are empty.
 
-**Two comparison files.** `comparison_{ts}.csv` keeps the house 14-column schema and its invariant `delta = value_a − value_b` (means), and holds only the accuracy metrics (`hit@1`, `hit@5`, `mrr@100`). Latency has a different estimand, so it gets its own file, `latency_comparison_{ts}.csv` (schema in 10.4), where `median_a` and `median_b` are descriptive per-system medians and `delta` is the median of the paired differences. Holm is applied across rows of both files by one function (6.5). Wilcoxon runs with `zero_method`, `correction` **and** `method` pinned from config (`method = "asymptotic"`), so small test fixtures and large runs use the same normal approximation and no scipy default decides. The exploratory C vs B latency contrast is a row with `metric = search_ms`: `median_a = median(c_ms_search)`, `median_b = median(b_ms_search)`, `delta = median(c_ms_search − b_ms_search)` (the shared embedding time is not involved at all), and no `total_ms` or `_incl_retries` row for this pair, since local search never retries; its `n_common` is every query whose shared query-image embedding succeeded (`q_error` empty), retries included, because the embedding time does not enter `search_ms`; the report states that it compares local index scan time only. Like the house `Comparator`, `compare_latency()` short-circuits when every paired difference is zero (`p_value = 1.0`, no scipy call), since `wilcoxon` with `zero_method = "wilcox"` raises on all-zero input.
+**Two comparison files.** `comparison_{ts}.csv` keeps the house 14-column schema and its invariant `delta = value_a − value_b` (means), and holds only the accuracy metrics (`hit@1`, `hit@5`, `hit@10`, `mrr@100`). Latency has a different estimand, so it gets its own file, `latency_comparison_{ts}.csv` (schema in 10.4), where `median_a` and `median_b` are descriptive per-system medians and `delta` is the median of the paired differences. Holm is applied across rows of both files by one function (6.5). Wilcoxon runs with `zero_method`, `correction` **and** `method` pinned from config (`method = "asymptotic"`), so small test fixtures and large runs use the same normal approximation and no scipy default decides. The exploratory C vs B latency contrast is a row with `metric = search_ms`: `median_a = median(c_ms_search)`, `median_b = median(b_ms_search)`, `delta = median(c_ms_search − b_ms_search)` (the shared embedding time is not involved at all), and no `total_ms` or `_incl_retries` row for this pair, since local search never retries; its `n_common` is every query whose shared query-image embedding succeeded (`q_error` empty), retries included, because the embedding time does not enter `search_ms`; the report states that it compares local index scan time only. Like the house `Comparator`, `compare_latency()` short-circuits when every paired difference is zero (`p_value = 1.0`, no scipy call), since `wilcoxon` with `zero_method = "wilcox"` raises on all-zero input.
 
 ### 6.4 Wording for the Wilcoxon result
 
@@ -1145,6 +1157,7 @@ The two families are controlled **independently**, each at family-wise alpha 0.0
   1. Hit@1, A vs B.
   2. Hit@1, A vs C.
 - **Secondary family** (Holm-Bonferroni across 6 tests): Hit@5, MRR@100 and total latency, each for A vs B and A vs C.
+- **Hit@10 is never in a family.** It was added after the confirmatory run, so every Hit@10 contrast is exploratory, on that run too, and the loader refuses `hit@10` in `stats.families`.
 - **Exploratory** (CIs only; no p-values anywhere in `report.md`, appendix included; the raw p-values stay in the CSV files with `in_family = false` for completeness): B vs C; A+R vs A, B and C; all optional variants; the `small` gallery; the spin query set; per-category breakdowns. For every active variant, `analyze` appends two contrasts automatically: the variant against the system it modifies (`a-large` vs A, `a+r-fast` vs A+R, `b-dinov2` and `b-siglip2` vs B) and the variant against A (skipped when that is the same contrast).
 
 Report raw and adjusted p-values for both families; the secondary family spans rows of both comparison files (6.3). Implementation: the house `Comparator` produces raw p-values and CIs with an empty FDR family; Holm-adjusted p-values are applied afterwards per family by one function (section 10.2).
@@ -1200,7 +1213,7 @@ Generated by `bench report` into `runs/<run_id>/report/`.
 
 ### 7.2 `report.md`: appendix (for technical readers)
 
-- All metrics with 95% bootstrap CIs, per system and for every reported paired difference.
+- All metrics with 95% bootstrap CIs, per system and for every reported paired difference. A note says that Hit@10 was added after the runs and is exploratory. The main section (7.1) shows Hit@10 as a row of its table only ("Found it in the first ten"); its sentences on differences do not use it.
 - Test results for the 8 pre-registered tests only (2 primary, 6 secondary; confirmatory runs only, 6.5): statistic, raw p, Holm-adjusted p, discordant counts. Exploratory rows show effects and CIs, never p-values (6.5).
 - Latency per stage (median, p95, CIs, p95 marked approximate), ECDF plot of total latency per system.
 - Token breakdown for A and A+R (`summary.json -> cost.token_means`, v2.8.50), cost table, one-time indexing cost table.
@@ -1216,7 +1229,7 @@ Generated by `bench report` into `runs/<run_id>/report/`.
 
 - `examples.html`: a self-contained page with the side-by-side examples (inline thumbnails), for use in slides.
 - `summary.json` (written by `bench analyze`, 9.3; `report` only reads it): all numbers in the report, machine-readable.
-- Plots as PNG and SVG: Hit@1 and Hit@5 with CI error bars, latency ECDF, cost per 1,000 queries.
+- Plots as PNG and SVG: Hit@1, Hit@5 and Hit@10 with CI error bars, latency ECDF, cost per 1,000 queries.
 
 ---
 
@@ -1431,7 +1444,7 @@ bench cache verify [--sample N]
   - VLM connectors: a Gemini fixture with a `"thought": true` part and an Anthropic fixture with a `thinking` block yield captions without the reasoning text; a Gemini prompt-level block without `candidates` gives `a_refused`; the Gemini request URL never contains the API key.
   - Refusal mapping: a fixture response per supported provider (content filter, refusal stop reason, safety finish reason, empty caption) sets `a_refused`; a `max_tokens` stop sets `a_caption_truncated` and not `a_refused`.
 - `replay`: a change that alters A's top 100 aborts without `--fill-missing-rerank` and lists the missing pairs; with it, only the missing pairs are scored live and no latency changes. A source run with one failed query embedding and one refused caption replays without cache lookups for those stages and keeps them as misses; after a second live run overwrites the cached caption with a different text, replay of the first run still uses the first run's caption and vectors; a rerank pair needed by a changed top 100 and missing from the cache aborts the replay with the key listed; after a cache purge, a replay that changes only B's aggregation succeeds and reads no rerank pair, and has `r_billed_live = 0.0` on every row.
-- `analyze`: `metrics_{ts}.csv` has exactly one row per (system, measured query), built from the full query list in `per_query_{ts}.csv`; a failed or refused query gets `hit@1 = 0`, `hit@5 = 0`, `hit@100 = 0`, `mrr@100 = 0.0`, empty `first_relevant_rank`, `n_results = 0`, so the `Comparator` counts it as a miss instead of dropping it from the common subset.
+- `analyze`: `metrics_{ts}.csv` has exactly one row per (system, measured query), built from the full query list in `per_query_{ts}.csv`; a failed or refused query gets `hit@1 = 0`, `hit@5 = 0`, `hit@10 = 0`, `hit@100 = 0`, `mrr@100 = 0.0`, empty `first_relevant_rank`, `n_results = 0`, so the `Comparator` counts it as a miss instead of dropping it from the common subset.
   - A clean query has 1 attempt for every call and is included in the latency analysis.
   - A VLM call that returns 429 twice then succeeds gives `a_vlm_attempts = 3` and `a_embed_attempts = 1`, latency fields from the last attempt only, exclusion from the primary latency analysis and inclusion in accuracy.
   - A refusal gives `a_refused = true` and a miss for A and A+R.
@@ -1654,7 +1667,7 @@ Reuse `benchmark/evaluation/stats.py` (`Comparator`, `Contrast`, `StatsCfg`, `Co
 
 Extensions:
 
-1. **Metric list as a parameter.** Replace the hard-coded `CANONICAL_METRICS` with the metrics of this benchmark: `hit@1`, `hit@5`, `mrr@100`, and `total_ms` for latency. `hit@100` for A is descriptive only.
+1. **Metric list as a parameter.** Replace the hard-coded `CANONICAL_METRICS` with the metrics of this benchmark: `hit@1`, `hit@5`, `hit@10`, `mrr@100`, and `total_ms` for latency. `hit@100` for A is descriptive only.
 2. **Latency.** The house `Comparator.compare()` sets `delta = mean_a − mean_b` on `ComparisonResult` itself, not only inside `_bootstrap_ci`, so latency gets a small wrapper, `compare_latency()`, that reuses the house pieces (seeded paired bootstrap loop, Wilcoxon with pinned parameters, common subset, degenerate handling) and fills: `median_a = np.median(ms_a)`, `median_b = np.median(ms_b)`, `delta = np.median(ms_a − ms_b)`, the CI from `np.median(deltas[idx])` per replicate (6.2), `share_first_faster = np.mean(ms_a < ms_b)`, and the Wilcoxon p-value. It is fed from `per_query_{ts}.csv` (latency-eligible queries only, 5.6), since `metrics_{ts}.csv` holds no latency, and writes `latency_comparison_{ts}.csv` (10.4), so the house file's invariant `delta = value_a − value_b` is untouched. Add a helper for the per-system p95 bootstrap (6.2).
 3. **Holm.** Add `holm` to `_fdr_adjust`: sort the family's p-values ascending, adjusted `p(i) = max over j ≤ i of min(1, (m − j + 1) · p(j))`, with ranks `i` and `j` counted from 1 (with a 0-based Python index the factor is `m − j`), then restore input order. The house repo deliberately rejects `holm` and argues for Benjamini-Hochberg because its analysis is exploratory with many correlated contrasts. This benchmark has two pre-registered confirmatory hypotheses, where family-wise error control is the right guarantee. (Holm does define per-test adjusted p-values, contrary to a remark in the house methodology §8.3.)
 4. **Two families.** Build all contrasts with `family = False`, collect the rows from both instances, then apply Holm per family in one function (primary: `hit@1` for B vs A and C vs A; secondary: `hit@5`, `mrr@100` and `total_ms` for the same two contrasts), filling `in_family`, `p_value_adjusted` and `significant` in the unchanged 14-column schema. Record both families and the Holm results in `analysis_{ts}.json`.
@@ -1702,7 +1715,7 @@ Everything for one run lives in `runs/<run_id>/`, where `run_id` is the house UT
 | `calls_{ts}.jsonl` | `run` | One line per API call; exact keys below. |
 | `query_vectors_{ts}.npz` | `run` | Arrays `query_ids` (fixed-width Unicode, `dtype=str`, so `np.load(..., allow_pickle=False)` works), `caption_vectors` (A), `image_vectors` (B and C), plus one array per variant that produces a vector, named `caption_vectors__a-large`, `image_vectors__b-dinov2`, `image_vectors__b-siglip2` (not `a+r-fast`, which only reranks); all vector arrays 2D float32, L2-normalised, rows aligned to `query_ids`. The same names, without `_vectors`, are the keys of `progress.jsonl -> vectors` (`caption`, `image`, `caption__a-large`, ...). A row is all NaN where the vector was not produced (refused caption, `a_error`, `q_error`, or a variant's error). Used by `replay`. |
 | `variability_{ts}.csv` | `run --variability` | `query_id, repeat, caption, caption_truncated, refused, error`. |
-| `metrics_{ts}.csv` | `analyze` | `variant, query_id, hit@1, hit@5, hit@100, mrr@100, first_relevant_rank, n_results` (empty cell for a missing rank). Exactly one row per (system, measured query), built from the full query list; failed and refused queries appear as misses (9.4). The single source of accuracy numbers. |
+| `metrics_{ts}.csv` | `analyze` | `variant, query_id, hit@1, hit@5, hit@10, hit@100, mrr@100, first_relevant_rank, n_results` (empty cell for a missing rank). Exactly one row per (system, measured query), built from the full query list; failed and refused queries appear as misses (9.4). The single source of accuracy numbers. |
 | `comparison_{ts}.csv` | `analyze` | House schema unchanged: `system_a, system_b, metric, value_a, value_b, delta, delta_ci_lo, delta_ci_high, p_value, significant_raw, in_family, p_value_adjusted, significant, n_common`; accuracy metrics only; Holm values in `p_value_adjusted` and `significant`. |
 | `latency_comparison_{ts}.csv` | `analyze` | `system_a, system_b, metric, median_a, median_b, delta, delta_ci_lo, delta_ci_high, share_first_faster, p_value, significant_raw, in_family, p_value_adjusted, significant, n_common`; `metric` is `total_ms`, `total_ms_incl_retries` (sensitivity, never in a family) or `search_ms` (the exploratory C vs B row, 6.3); `delta` = median of per-query `ms_a − ms_b`; `share_first_faster` is the share of queries where the system in the `system_a` column (the alternative, for example B) was faster than the one in `system_b` (for example A). The CI column names follow the house pair `delta_ci_lo`, `delta_ci_high`. |
 | `analysis_{ts}.json` | `analyze` | Analysis diagnostics: common subset sizes, degenerate rows, families and Holm results, cost tables, observed discordance, stats settings. |
@@ -1779,7 +1792,7 @@ Open-weight index builds log each GPU batch to `probe_log.jsonl` and `build_log.
 {"run_id": "...", "replay_of": null, "query_set": "mvr", "gallery": "full",
  "n_queries": 0,
  "systems": {"A": {"hit@1": {"mean": 0.0, "ci_lo": 0.0, "ci_high": 0.0},
-                   "hit@5": {}, "mrr@100": {}, "hit@100": {},
+                   "hit@5": {}, "hit@10": {}, "mrr@100": {}, "hit@100": {},
                    "latency_ms": {"n_latency_eligible": 0,
                                   "median": {"value": 0.0, "ci_lo": 0.0, "ci_high": 0.0},
                                   "p95": {"value": 0.0, "ci_lo": 0.0, "ci_high": 0.0, "approximate": true},
