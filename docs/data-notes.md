@@ -647,7 +647,7 @@ Exploratory: A, A+R, B and C on the 999 customer photos, `full` gallery, 14:27 t
 
 ## Why B has no lead on the customer photos: checks after the run (2026-12-16)
 
-Asked by the owner after the results were known, so everything here is exploratory. Computed from the recorded rankings of runs `20261216T132709Z` and `20261215T150512Z` with a local script (`scratch/customer_misses.py`, not committed; 10,000 bootstrap resamples). No label, score or report was changed. The figures were not recomputed independently.
+Asked by the owner after the results were known, so everything here is exploratory. Computed from the recorded rankings of runs `20261216T132709Z` and `20261215T150512Z` with a local script (`scratch/customer_misses.py`, not committed; 10,000 bootstrap resamples, so a bound can differ from the report by 0.1). No label, score or report was changed. The figures were not recomputed independently.
 
 **Twin listings.** For 467 of the 999 customer queries (46.7%), a picture of the right group is also, byte for byte, a picture of a listing in another relevance group: another size, or a re-listing. Among the 1,164 render queries it is 133 (11.4%). A twin that is ranked first counts as a miss, so Hit@1 is too low for every system. It does not explain why B has no lead:
 
@@ -662,7 +662,7 @@ The second row is generous: a twin can be a different size, which a photo often 
 
 **Index.** Every right listing has at least one picture in the image index. 23 of B's misses have the same score as the first result.
 
-**Brand in the caption.** For 217 customer queries A's caption contains a word of the product's brand other than "Amazon": A 48.4%, B 41.0%, B minus A -7.4 (-15.2 to +0.5). For 735 it does not: A 23.5%, B 24.1%, +0.5 (-3.1 to +4.2). The other 47 listings have no brand. Among the renders only 15 captions name the brand.
+**Brand in the caption.** For 217 customer queries A's caption contains a word of the product's brand other than "Amazon": A 48.4%, B 41.0%, B minus A -7.4 (-15.2 to +0.5). For 735 it does not: A 23.5%, B 24.1%, +0.5 (-3.1 to +4.2). The other 47 listings have no brand field. Among the renders only 15 captions name the brand.
 
 **24 random misses of B** (twins left out), looked at by `fable`: no photo was clearly linked to the wrong product. Some photos show other things that B found instead (a sofa under the cushions, the bedspread under a pillow), and some show the product unlike any catalog picture (the back of a package, a close-up of a belt, a lamp far away in a dark room). These are likely reasons for the misses, not tested ones.
 
