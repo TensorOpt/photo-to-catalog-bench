@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from benchmark.report.appendix import limitations
 from benchmark.report.build import build_report
 from benchmark.report.formatting import ReportError, faster_share
 from benchmark.report.limitations import CAPTIONS_NOT_REPEATABLE, query_photo_limitation
@@ -123,3 +124,22 @@ def test_the_hit_plot_axis_says_what_was_found(tmp_path: Path) -> None:
     report_dir, _ = _build(tmp_path)
     svg = (report_dir / "plots" / "hit_at_k.svg").read_text(encoding="utf-8")
     assert "Queries where the right product was found (%)" in svg and "Queries answered" not in svg
+
+
+def _limitations_with_variants(variants: list[str]) -> list[str]:
+    return limitations({"query_set": "mvr", "manifest": {"variants": variants}})
+
+
+def test_the_siglip2_limitation_follows_the_catalog_image_item_when_the_variant_ran() -> None:
+    items = _limitations_with_variants(["b-dinov2", "b-siglip2"])
+    position = next(i for i, item in enumerate(items) if item.startswith("**Catalog images are small by default**"))
+    assert items[position + 1].startswith("**Small catalog images handicap `b-siglip2`**")
+    assert "The model expects 384 px images." in items[position + 1]
+    assert "Its accuracy may be higher with larger catalog images." in items[position + 1]
+
+
+@pytest.mark.parametrize("variants", [[], ["b-dinov2"], ["a-large"]])
+def test_the_siglip2_limitation_is_absent_without_the_variant(variants: list[str]) -> None:
+    items = _limitations_with_variants(variants)
+    assert not any("b-siglip2" in item for item in items)
+    assert len(items) == len(_limitations_with_variants([]))

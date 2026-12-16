@@ -53,13 +53,22 @@ LIMITATIONS_BEFORE_QUERY_PHOTOS = (
     "**Contamination:** Amazon listings are probably in VLM training data, which may favour A. Treat A's results as an upper bound.",
 )
 
+CATALOG_IMAGES_SMALL = "**Catalog images are small by default** (long side at most 256 px), which may limit B."
+
+#: Only for a run with ``b-siglip2``; placed right after ``CATALOG_IMAGES_SMALL`` (DESIGN.md §8, §4.6).
+SIGLIP2_UPSCALING = (
+    "**Small catalog images handicap `b-siglip2`**: The model expects 384 px images. At the default `small` resolution the "
+    "catalog images (long side at most 256 px) are enlarged to that size, which adds no detail, while the query photos are "
+    "reduced to it. Its accuracy may be higher with larger catalog images."
+)
+
 LIMITATIONS_AFTER_QUERY_PHOTOS = (
     ("**Catalog text is rich** (brand, model, bullet points). Many real catalogs have only part numbers and terse specs, "
     "which would hurt A, A+R and C."),
     ("**One embedding model** for all main systems. Other models will give other numbers; the point of the benchmark is the "
     "method, not the leaderboard."),
     "**Latency depends on the host, region and provider load** on the day of the run.",
-    "**Catalog images are small by default** (long side at most 256 px), which may limit B.",
+    CATALOG_IMAGES_SMALL,
     ("**The systems index their catalog differently** (one vector per image with max-sim for B, one text vector per product "
     "for A, A+R and C), as each would in a typical implementation."),
     "**Query count is limited** by the number of ABO groups with 3D models. Small accuracy differences may be undetectable.",
@@ -461,13 +470,16 @@ def _variants(summary: Mapping[str, Any], related_runs: Sequence[str], run_links
 
 def limitations(summary: Mapping[str, Any]) -> list[str]:
     """The limitations of DESIGN.md §8, with the query-photo text of the run's query set."""
-    return [
+    items = [
         *LIMITATIONS_BEFORE_QUERY_PHOTOS,
         f"**Query photos:** {query_photo_limitation(summary['query_set'])}",
         f"**Captions are not repeatable.** {CAPTIONS_NOT_REPEATABLE}",
         f"**Re-listed copies count as wrong.** {RELISTED_COPIES}",
         *LIMITATIONS_AFTER_QUERY_PHOTOS,
     ]
+    if "b-siglip2" in summary["manifest"]["variants"]:
+        items.insert(items.index(CATALOG_IMAGES_SMALL) + 1, SIGLIP2_UPSCALING)
+    return items
 
 
 def appendix(summary: Mapping[str, Any], related_runs: Sequence[str], run_links: Mapping[str, str]) -> str:
