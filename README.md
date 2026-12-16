@@ -30,6 +30,8 @@ Searching the catalog photos (B) finds the right product first twice as often as
 
 B and A find the right product first about equally often (-0.1 points, 95% CI -3.4 to +3.2), and reranking adds 2.8 points to A (0.3 to 5.2). B keeps its advantage in speed and cost. The two runs are not a paired comparison: most customer photos show other products than the renders do, so this run cannot tell whether the photos or the products are the cause. An AI model screened the photos before any search and kept 1,000 of 1,257 (80%); most of the rejected ones did not show the product recognisably.
 
+Checked after the results were known: for 47% of these photos, the right product shares an identical catalog picture with a listing that counts as a different product (another size or a re-listing), against 11% in the main run. This makes every system's score too low, but it does not explain why B has no lead: among the products without such a twin, A finds 30.8% first and B 31.4%. Details are in `docs/data-notes.md`.
+
 In the other exploratory runs B had the higher Hit@1, with turntable photos (studio photos close in style to the catalog), on a smaller catalog and next to a larger caption model; on the smaller catalog, image search with two open-weight models was above A too, and below B. All reports are in [`results/`](results/README.md), the figures of every run in `docs/data-notes.md`.
 
 ## Systems

@@ -645,6 +645,29 @@ Exploratory: A, A+R, B and C on the 999 customer photos, `full` gallery, 14:27 t
 - The figures of the last two points were computed separately from the result files (the CIs by the reviewer, 20,000 bootstrap resamples); they are not in the report.
 - **Example photos:** all eight were looked at before publishing: no face, no personal details; a hand is visible in two, and what looks like a foot in a sock at the edge of one.
 
+## Why B has no lead on the customer photos: checks after the run (2026-12-16)
+
+Asked by the owner after the results were known, so everything here is exploratory. Computed from the recorded rankings of runs `20261216T132709Z` and `20261215T150512Z` with a local script (`scratch/customer_misses.py`, not committed; 10,000 bootstrap resamples). No label, score or report was changed. The figures were not recomputed independently.
+
+**Twin listings.** For 467 of the 999 customer queries (46.7%), a picture of the right group is also, byte for byte, a picture of a listing in another relevance group: another size, or a re-listing. Among the 1,164 render queries it is 133 (11.4%). A twin that is ranked first counts as a miss, so Hit@1 is too low for every system. It does not explain why B has no lead:
+
+| Hit@1, customer photos | Queries | A | A+R | B | B minus A (95% CI) |
+|---|---:|---:|---:|---:|---:|
+| As scored | 999 | 28.4% | 31.2% | 28.3% | -0.1 (-3.3 to +3.2) |
+| A first result that shares a picture with the right group counts as right | 999 | 39.3% | 41.2% | 35.9% | -3.4 (-6.9 to 0.0) |
+| Only queries without a twin | 532 | 30.8% | 33.6% | 31.4% | +0.6 (-4.1 to +5.3) |
+| Only queries with a twin | 467 | 25.7% | 28.5% | 24.8% | -0.9 (-5.6 to +3.9) |
+
+The second row is generous: a twin can be a different size, which a photo often does not show. On the renders the same rule gives A 18.7% and B 37.1%, +18.4 (+15.2 to +21.5), so the main result does not depend on it.
+
+**Index.** Every right listing has at least one picture in the image index. 23 of B's misses have the same score as the first result.
+
+**Brand in the caption.** For 217 customer queries A's caption contains a word of the product's brand other than "Amazon": A 48.4%, B 41.0%, B minus A -7.4 (-15.2 to +0.5). For 735 it does not: A 23.5%, B 24.1%, +0.5 (-3.1 to +4.2). The other 47 listings have no brand. Among the renders only 15 captions name the brand.
+
+**24 random misses of B** (twins left out), looked at by `fable`: no photo was clearly linked to the wrong product. Some photos show other things that B found instead (a sofa under the cushions, the bedspread under a pillow), and some show the product unlike any catalog picture (the back of a package, a close-up of a belt, a lamp far away in a dark room). These are likely reasons for the misses, not tested ones.
+
+**Weak points of the screening.** The rule keeps a photo when the shape *or* the label can be made out, so photos of the back of a package are in the set, and those favour A. At least 2 of the 24 (a plate of cookies, spilled chocolate chunks) show only the contents and could have been rejected. Labels stay as they are: they were fixed before the search (`DESIGN.md` §3.8).
+
 ## Open-weight variants on the owner's Mac (measured 2026-12-16)
 
 Apple M1 Pro (32 GB), macOS 15.4.1, torch 2.15.0, transformers 5.27.1, fp16 on MPS, through the benchmark's own `load_variant` and connector (commit `b92a4bb`). Revisions: `facebook/dinov2-large` at `47b73eefe95e8d44ec3623f8890bd894b6ea2d6c`, `google/siglip2-so400m-patch14-384` at `e8e487298228002f3d8a82e0cd5c8ea9c567f57f` (the head of `main` when downloaded; not pinned in `config.yaml`). No index was built and no API was called.
