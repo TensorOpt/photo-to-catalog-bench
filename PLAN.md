@@ -57,7 +57,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M7.T9 | TO-261 | Check whether at least 1,000 real customer photos exist for our products | M2.T3 | signed off |
 | M7.T10 | TO-262 | Add Hit@10, document the metrics left out, rewrite the reports | M7.T5 | signed off |
 | M7.T11 | TO-263 | Customer photo query set: build and screen | M7.T5, M7.T9 | signed off |
-| M7.T12 | TO-264 | Customer photo run: A, A+R, B and C on real customer photos | M7.T11 | todo |
+| M7.T12 | TO-264 | Customer photo run: A, A+R, B and C on real customer photos | M7.T11 | in progress |
 
 Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HTTP responses. M3.T2 and M7 spend money and need the owner's go-ahead (`CLAUDE.md`, Guardrails).
 
@@ -743,6 +743,6 @@ These tasks spend money or need owner decisions; each starts only with the owner
 
 **Dependencies.** M7.T11.
 
-**Tasks.** Log the estimate and ask the owner; run on the `full` gallery; analyze and report; look at every example photo before publishing; copy the report to `results/`; update the README, `results/README.md` and `docs/data-notes.md`.
+**Tasks.** Log the estimate and ask the owner; run on the `full` gallery; analyze and report; make the report texts that name the origin of the photos depend on the query set (§7.1, §8, v2.8.78); look at every example photo before publishing; copy the report to `results/`; update the README, `results/README.md` and `docs/data-notes.md`.
 
 **Acceptance criteria.** The run is marked exploratory; the report carries the `customer` limitation of §8, and the share of rejected photos is in `docs/data-notes.md` and `results/README.md`; no published example shows a recognisable person or personal details; the figures of the earlier runs are unchanged.
