@@ -136,14 +136,14 @@ Then `analyze` and `report` on the run ID. The confirmatory run is MVR on the `f
 
 ## Step 6: optional runs (TO-249, paid)
 
-Spin set (`--query-set spin`), `small` gallery, variants (`--variant a-large|a+r-fast`, `hatch run gpu:run --variant b-dinov2|b-siglip2`), caption variability (`run --variability <run_id> --confirm-cost`, then `analyze --run <id> --variability-run <var_id>`). Each needs its own estimate and go-ahead. Link them from the main report with `report --run <main_id> --related-run <id>`.
+Spin set (`--query-set spin`), `small` gallery, variants (`--variant a-large|a+r-fast`, `hatch run gpu:run --variant b-dinov2|b-siglip2`), caption variability (`run --variability <run_id> --confirm-cost`, then `analyze --run <id> --variability-run <var_id>`). Each needs its own estimate and go-ahead. Link them from the main report with `report --run <main_id> --related-run <id>`. After a report is final, copy it with its settings and statistics files into `results/<run_id>/` by hand and add the run to `results/README.md` (`DESIGN.md` §9.2).
 
 ## When something fails
 
 | Exit | Meaning | Next |
 |---|---|---|
 | 2 | config, price, data, index or progress-log problem found before any paid call | fix what the log names and rerun |
-| 1 (run) | failure rate above `run.max_failure_rate`, `empty_output` in a smoke run, proxy cache hit, or a local model error | read the log; continue with `run --resume <run_id>` (paid, ask first) |
+| 1 (run) | failure rate above `run.max_failure_rate`, `empty_output` in a smoke run, proxy cache hit, the FAISS thread count no longer equal to `search.faiss_threads` before a query, or a local model error | read the log; continue with `run --resume <run_id>` (paid, ask first) |
 | 1 (index build) | a batch failed or an existing directory failed its integrity check | rerun; the cache keeps what was paid for |
 | killed run | no CSVs | `run --materialize <run_id>` (free) |
 

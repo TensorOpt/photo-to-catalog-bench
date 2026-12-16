@@ -498,6 +498,7 @@ No caption variability run was given.
 - **One embedding model** for all main systems. Other models will give other numbers; the point of the benchmark is the method, not the leaderboard.
 - **Latency depends on the host, region and provider load** on the day of the run.
 - **Catalog images are small by default** (long side at most 256 px), which may limit B.
+- **Small catalog images handicap `b-siglip2`**: The model expects 384 px images. At the default `small` resolution the catalog images (long side at most 256 px) are enlarged to that size, which adds no detail, while the query photos are reduced to it. Its accuracy may be higher with larger catalog images.
 - **The systems index their catalog differently** (one vector per image with max-sim for B, one text vector per product for A, A+R and C), as each would in a typical implementation.
 - **Query count is limited** by the number of ABO groups with 3D models. Small accuracy differences may be undetectable.
 - **Open-weight variant costs are a range** and depend on traffic.

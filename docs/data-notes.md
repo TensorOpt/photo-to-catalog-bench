@@ -651,7 +651,7 @@ The difference comes from torch lowering the OpenMP thread count of the process 
 
 ## Open-weight run `20261216T071351Z` (2026-12-16)
 
-Exploratory: the 1,164 MVR queries in the `small-mvr` gallery, with `b-dinov2` and `b-siglip2` next to the four main systems, on the owner's Mac (Apple M1 Pro, MPS, fp16, FAISS at 1 thread). Revisions pinned in `config.yaml` (`DESIGN.md` §4.6).
+Exploratory: the 1,164 MVR queries in the `small-mvr` gallery, with `b-dinov2` and `b-siglip2` next to the four main systems, on the owner's Mac (Apple M1 Pro, MPS, fp16, FAISS at 1 thread). Revisions pinned in `config.yaml` (`DESIGN.md` §4.8).
 
 **Index builds** (`small-mvr`, 45,596 rows, 36,826 distinct images, no API call):
 
@@ -677,11 +677,11 @@ Exploratory: the 1,164 MVR queries in the `small-mvr` gallery, with `b-dinov2` a
 
 - **Against B (Cohere Embed 5 Pro):** Hit@1 is 7.8 points lower for `b-dinov2` (95% CI 4.8 to 10.9) and 10.6 points lower for `b-siglip2` (7.6 to 13.6).
 - **Against A:** Hit@1 is 11.3 points higher for `b-dinov2` (8.1 to 14.4) and 8.5 points higher for `b-siglip2` (5.5 to 11.5). So in this setting image search leads the caption route with all three image models, not only with Cohere's.
-- **Between the two:** `b-dinov2` has more first places (it alone is right on 183 queries, `b-siglip2` alone on 151), `b-siglip2` more hits in the first five and the first hundred. The analysis has no contrast between them, so no interval is given.
+- **Between the two:** `b-dinov2` has more first places (it alone is right on 183 queries, `b-siglip2` alone on 151), `b-siglip2` more hits in the first five and the first hundred. The analysis has no contrast between them, so no interval is given. `b-siglip2` carries the handicap named under "Image size" below, so its result may be better with larger catalog images.
 - **Cost:** the lower bound is a GPU that is always busy, the upper figure a GPU rented around the clock for 1,000 searches a day; at 10,000 a day it is $3.74. The price is AWS's for an M2 Pro Mac, a reference only, because the runs used the owner's own M1 Pro.
 - **Response time** is for this laptop, with no network in the open-weight path. The Cohere systems include the network round trip.
-- **Image size:** the models get 224 px (`b-dinov2`) and 384 px (`b-siglip2`) input, made from catalog images of at most 256 px.
-- **Repeatability:** B and C have the same Hit@1 result on every query as in the earlier small gallery run `20261215T183524Z`. A differs on 72 and A+R on 107 of 1,164, because the captions are written anew; A's rate moved from 23.8% to 24.1%.
+- **Image size:** the models get 224 px (`b-dinov2`) and 384 px (`b-siglip2`) input. The catalog images of `b-siglip2` (at most 256 px) were upscaled to its 384 px, the handicap `DESIGN.md` §4.6 names, while the queries (long side up to 768 px) were reduced to it. The catalog images of `b-dinov2` (at most 256 px) were resized to 224 px. So the result of `b-siglip2` may be better with `original` catalog images, which was not tested.
+- **Repeatability:** B and C have the same Hit@1 result on every query as in the earlier small gallery run `20261215T183524Z`, and also the same Hit@5 and Hit@100. The first relevant rank differs on 3 queries (B) and 1 (C), further down the list, so the Cohere vectors are not bit-repeatable (compared from `metrics_*.csv` of both runs). A differs on 72 and A+R on 107 of 1,164, because the captions are written anew; A's rate moved from 23.8% to 24.1%.
 
 ## Replay of the main run, `20261215T233545Z` (2026-12-16)
 

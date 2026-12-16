@@ -109,4 +109,4 @@ Schemas are in `DESIGN.md` section 10.4.
 
 Parts of the code are adapted from [`TensorOpt/search-rag-evaluation`](https://github.com/TensorOpt/search-rag-evaluation) at commit `af05a46` (MIT License). `DESIGN.md` section 10 lists what is reused and how it changes.
 
-This repository is licensed under the Apache License 2.0; see `LICENSE`. `NOTICE` carries the MIT notice of the adapted house code.
+This repository is licensed under the Apache License 2.0; see `LICENSE`. `NOTICE` carries the MIT notice of the adapted house code. The images and product data in `results/` are under the Amazon Berkeley Objects licence, not Apache 2.0, as `NOTICE` says.

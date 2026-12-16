@@ -19,7 +19,7 @@ Not included, because of their size: per-query rankings, call logs and query vec
 The example images (`report/assets/` and the thumbnails in `examples.html`) and the product data come from the [Amazon Berkeley Objects (ABO) dataset](https://amazon-berkeley-objects.s3.amazonaws.com/index.html).
 
 - Data: Amazon.com.
-- Dataset, archives and benchmark sets: Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora (Amazon.com), Jasmine Collins (UC Berkeley) and Jitendra Malik.
+- Dataset, archives and benchmark sets: Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora (Amazon.com), Jasmine Collins (UC Berkeley) and Jitendra Malik (UC Berkeley), as the dataset's README gives them.
 - Licence: the dataset's files state [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The AWS Open Data registry lists [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). This project uses the data non-commercially, so it satisfies both.
 - Changes: some images were resized or re-encoded for the benchmark and for the thumbnails.
 
