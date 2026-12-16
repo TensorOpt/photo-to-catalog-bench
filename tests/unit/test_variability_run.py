@@ -12,8 +12,10 @@ import math
 from pathlib import Path
 from typing import Any
 
+import faiss
 import pytest
 
+from benchmark import variability_run
 from benchmark.common.cache import CacheMode, DiskCache
 from benchmark.common.determinism import derive_rng
 from benchmark.common.models import Caption
@@ -287,6 +289,30 @@ def test_a_proxy_cache_hit_aborts_the_run_and_logs_no_line_for_the_query(tmp_pat
     var = _var_dir(world)
     assert _pairs(var / "progress.jsonl") == [(q, r) for q in order[:2] for r in range(3)]
     assert run_config_of(var)["materialized"] is False and not list(var.glob("variability_*.csv"))
+
+
+def test_a_thread_count_changed_during_the_run_aborts_before_the_next_pair_and_keeps_the_finished_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path)
+    source = _source(world)
+    before = faiss.omp_get_max_threads()
+    original = variability_run.assert_faiss_threads
+    checks: list[int] = []
+
+    def reset_on_third(threads: int) -> None:
+        checks.append(1)
+        if len(checks) == 3:
+            faiss.omp_set_num_threads(threads + 1)
+        original(threads)
+
+    monkeypatch.setattr(variability_run, "assert_faiss_threads", reset_on_third)
+    try:
+        with pytest.raises(RuntimeError, match="faiss_threads"):
+            _vary(world, source)
+    finally:
+        faiss.omp_set_num_threads(before)
+    assert len(_pairs(_var_dir(world) / "progress.jsonl")) == 2
 
 
 # --- interruption and resume ---------------------------------------------------------------------

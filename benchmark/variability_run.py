@@ -326,13 +326,13 @@ def execute_variability(
                 "variability_of": plan.source_run_id,
             },
         )  # fmt: skip
-        assert_faiss_threads(config.search.faiss_threads)
         logger.info(
             "variability run %s of run %s, session %d: %d queries x %d repeats, %d pairs to run",
             run_id, plan.source_run_id, session, plan.n_queries, plan.repeats, len(plan.pairs),
         )  # fmt: skip
         with ProgressLog(run_dir / PROGRESS_NAME) as log:
             for number, (image, repeat) in enumerate(plan.pairs, start=1):
+                assert_faiss_threads(config.search.faiss_threads)  # outside every timer (DESIGN.md §5.3)
                 outcome = pipelines[repeat].run(image)
                 check_proxy_hits(image.query_id, outcome.calls)
                 calls = [

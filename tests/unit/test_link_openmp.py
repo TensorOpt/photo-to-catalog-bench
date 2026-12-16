@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts import link_openmp
+from scripts._cli import EXIT_FAILED, EXIT_OK
 from scripts.link_openmp import OpenMPLinkError, link_shared_openmp
 
 
@@ -69,3 +71,29 @@ def test_missing_package(tmp_path: Path) -> None:
     (site / "faiss").rmdir()
     with pytest.raises(OpenMPLinkError, match="faiss"):
         link_shared_openmp([str(site)])
+
+
+def test_no_temporary_link_is_left_behind(tmp_path: Path) -> None:
+    site = _site(tmp_path)
+    link_shared_openmp([str(site)])
+    assert sorted(path.name for path in (site / "faiss" / ".dylibs").iterdir()) == ["libomp.dylib"]
+
+
+def test_main_exits_0_when_the_link_is_made(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("LOG_TO_FILE", "0")
+    calls: list[int] = []
+    monkeypatch.setattr(link_openmp, "link_shared_openmp", lambda: calls.append(1) or tmp_path)
+    assert link_openmp.main() == EXIT_OK and calls == [1]
+
+
+def test_main_exits_1_and_logs_when_a_package_is_missing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("LOG_TO_FILE", "0")
+
+    def missing() -> Path:
+        raise OpenMPLinkError("package 'torch' is not installed in this environment")
+
+    monkeypatch.setattr(link_openmp, "link_shared_openmp", missing)
+    assert link_openmp.main() == EXIT_FAILED
+    assert "torch" in caplog.text

@@ -662,7 +662,7 @@ def _plan_variant_build(
     price = prices.gpu.price_per_hour
     assert price is not None  # require_prices checked it
     rows = _gallery_rows(config, config.paths.data_dir / "prepared", index=index, gallery=gallery)
-    loaded = load(variant, open_weight_config(config, variant))  # last: it puts a model on the GPU
+    loaded = load(variant, open_weight_config(config, variant), config.search.faiss_threads)  # last: it puts a model on the GPU
     settings = _settings(config, rows, index=index, gallery=gallery, variant=loaded.resolved)
     return BuildPlan(
         settings=settings,

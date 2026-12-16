@@ -76,6 +76,7 @@ from benchmark.runner import (
     require_free_run_dir,
     stored_run_config,
 )
+from benchmark.search import FaissThreadsError
 from benchmark.variability_run import (
     VariabilityPlan,
     execute_variability,
@@ -306,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
             result = execute_variability(plan, make_clients=make_client_factory(config, http), now=starting_clock(started, utc_now))
         else:
             result = execute(plan, make_clients=make_client_factory(config, http), now=starting_clock(started, utc_now))
-    except ProxyCacheHitError as exc:
+    except (ProxyCacheHitError, FaissThreadsError) as exc:  # progress.jsonl keeps the finished queries
         logger.error("%s", exc)
         return EXIT_FAILED
     except LocalEmbeddingError as exc:  # an open-weight model or its preprocessing raised, or returned an unusable output: progress.jsonl keeps the finished queries

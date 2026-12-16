@@ -71,7 +71,7 @@ variants:
                                     # provider, base_url, api_key, temperature, max_tokens, max_tokens_field,
                                     # extra_params may be overridden
   a+r-fast:  {rerank_model_id: rerank-v5.0-fast}  # ID confirmed in section 2 item 8
-  b-dinov2:  {hf_model: facebook/dinov2-large, revision: 47b73eefe95e8d44ec3623f8890bd894b6ea2d6c, dtype: fp16, preprocess: pad, image_size: 224, batch_size: 64}   # null: resolved to the commit SHA at load (4.8)
+  b-dinov2:  {hf_model: facebook/dinov2-large, revision: 47b73eefe95e8d44ec3623f8890bd894b6ea2d6c, dtype: fp16, preprocess: pad, image_size: 224, batch_size: 64}   # revisions pinned by the owner, 2026-12-16; null would resolve the current SHA at load (4.8)
   b-siglip2: {hf_model: google/siglip2-so400m-patch14-384, revision: e8e487298228002f3d8a82e0cd5c8ea9c567f57f, dtype: fp16, preprocess: pad, image_size: 384, batch_size: 64}
 
 http:

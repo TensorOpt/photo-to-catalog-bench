@@ -29,7 +29,9 @@ models:
     source: https://platform.claude.com/docs/en/about-claude/pricing
     looked_up: 2026-12-15
 gpu:                                  # open-weight variants only (5.4); the runs are on the owner's Mac
-                                      # (M1 Pro), so this is a reference rental price (9.6)
+                                      # (M1 Pro), so this is a reference rental price (9.6).
+                                      # AWS Mac hosts have a 24-hour minimum allocation, so short use costs
+                                      # more than the hourly rate
   type: Apple M2 Pro (AWS mac2-m2pro Dedicated Host, on demand)
   price_per_hour: 1.56
   source: AWS price list API, AmazonEC2, us-east-2 and us-west-2 (pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/us-east-2/index.csv)

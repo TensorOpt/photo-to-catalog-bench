@@ -92,7 +92,7 @@ Copied from the house repository's `CLAUDE.md` (`DESIGN.md` section 9.1) and ada
 
 ## Commands
 
-Requires Python 3.11 or later and hatch (`pipx install hatch`, or `pip install --user hatch`). hatch creates the environments on first use. The open-weight variants (`b-dinov2`, `b-siglip2`) also need a CUDA GPU or an Apple GPU (MPS; detected once, CUDA first, no CPU fallback) and the optional dependency group, which lives in the hatch environment `gpu` (the `eval` scripts plus the `open-weight` group: `torch==2.15.0`, `transformers==5.27.1`); on macOS its creation links faiss's `libomp.dylib` to torch's (`scripts/link_openmp.py`, run once as a post-install command; rerun it by hand if faiss is reinstalled there); `eval` stays torch-free. Run them as `hatch run gpu:<script>`.
+Requires Python 3.11 or later and hatch (`pipx install hatch`, or `pip install --user hatch`). hatch creates the environments on first use. The open-weight variants (`b-dinov2`, `b-siglip2`) also need a CUDA GPU or an Apple GPU (MPS; detected once, CUDA first, no CPU fallback) and the optional dependency group, which lives in the hatch environment `gpu` (the `eval` scripts plus the `open-weight` group: `torch==2.15.0`, `transformers==5.27.1`); on macOS its creation links faiss's `libomp.dylib` to torch's (`scripts/link_openmp.py`, run once as a post-install command; rerun it by hand with `hatch run gpu:python -m scripts.link_openmp` if faiss is reinstalled there); `eval` stays torch-free. Run them as `hatch run gpu:<script>`.
 
 - Tests: `hatch run dev:test`
 - One test file: `hatch run dev:test tests/unit/test_config.py`

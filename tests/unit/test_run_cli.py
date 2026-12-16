@@ -11,8 +11,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import faiss
 import pytest
 
+from benchmark import runner
 from benchmark.common.cache import CacheMode
 from benchmark.config import ConfigError
 from benchmark.providers.local_image import LocalEmbeddingError
@@ -509,6 +511,24 @@ def test_a_proxy_cache_hit_exits_non_zero_for_a_variability_run(cli: Cli, caplog
     assert "proxy cache" in caplog.text and cli.http.closed and run_config_of(cli.runs[-1])["materialized"] is False
 
 
+def test_a_changed_faiss_thread_count_stops_the_run_with_exit_1_and_a_log_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    cli = Cli(tmp_path, monkeypatch)
+
+    def reset(threads: int) -> None:
+        faiss.omp_set_num_threads(threads + 1)
+
+    before = faiss.omp_get_max_threads()
+    monkeypatch.setattr(runner, "apply_faiss_threads", reset)
+    try:
+        with caplog.at_level(logging.ERROR):
+            assert cli.main("--smoke") == 1
+    finally:
+        faiss.omp_set_num_threads(before)
+    assert "faiss_threads" in caplog.text and cli.http.closed
+
+
 # --- open-weight variants ------------------------------------------------------------------------
 
 
@@ -517,6 +537,7 @@ def test_a_variant_smoke_and_measured_run_through_the_command(tmp_path: Path, mo
     write_run_prices(tmp_path, GPU_RUN_PRICES)
     assert cli.main("--smoke", "--variant", "b-dinov2") == 0
     assert run_config_of(cli.runs[0])["variants"] == ["b-dinov2"] and cli.world.loader.calls == ["b-dinov2"]
+    assert cli.world.loader.threads == [1]  # search.faiss_threads, given to the loader (DESIGN.md §5.3)
     with caplog.at_level(logging.INFO):
         assert cli.main("--variant", "b-dinov2") == 0  # the estimate, without --confirm-cost
     assert "b-dinov2 gpu (lower bound)" in caplog.text and len(cli.runs) == 1
@@ -544,7 +565,7 @@ def test_a_machine_without_a_gpu_is_refused_before_any_call(tmp_path: Path, monk
     cli = Cli(tmp_path, monkeypatch, variant_indexes=("b-dinov2",))
     write_run_prices(tmp_path, GPU_RUN_PRICES)
 
-    def no_gpu(variant: str, config: object) -> object:
+    def no_gpu(variant: str, config: object, faiss_threads: int) -> object:
         raise ConfigError(f"variant {variant} runs on a GPU, but torch.cuda.is_available() is False: it needs a CUDA device")
 
     monkeypatch.setattr(run, "load_variant", no_gpu)

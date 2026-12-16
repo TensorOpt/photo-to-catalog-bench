@@ -479,7 +479,38 @@ def test_a_wrong_faiss_thread_count_stops_the_run_before_the_warmup(
         world.run()
     assert world.stubs.events == []  # not one model call
     run_dir = world.only_run()
-    assert artifact_names(run_dir) == {"run_config"} and run_config_of(run_dir)["materialized"] is False
+    assert artifact_names(run_dir) == {"run_config", "progress.jsonl"} and run_config_of(run_dir)["materialized"] is False
+    assert read_progress(run_dir / "progress.jsonl") == []  # the check sits before the first query's line
+
+
+def test_the_thread_count_is_checked_before_every_warmup_and_every_measured_query(
+    world: RunWorld, monkeypatch: pytest.MonkeyPatch, faiss_threads: None
+) -> None:
+    seen: list[int] = []
+    monkeypatch.setattr(runner, "assert_faiss_threads", lambda threads: seen.append(len(world.stubs.events)))
+    world.run()
+    assert len(seen) == 3 + 6  # the world's warm-up and measured queries
+    assert seen == sorted(seen) and len(set(seen)) == len(seen)  # each check sits before that query's own calls
+
+
+def test_a_thread_count_changed_during_the_pass_aborts_before_the_next_query_and_keeps_the_finished_ones(
+    world: RunWorld, monkeypatch: pytest.MonkeyPatch, faiss_threads: None
+) -> None:
+    n_warmup = 3
+    original = runner.assert_faiss_threads
+    checks: list[int] = []
+
+    def reset_after(threads: int) -> None:
+        checks.append(1)
+        if len(checks) == n_warmup + 2:  # the second measured query: something reset the shared count
+            faiss.omp_set_num_threads(threads + 1)
+        original(threads)
+
+    monkeypatch.setattr(runner, "assert_faiss_threads", reset_after)
+    with pytest.raises(RuntimeError, match="faiss_threads"):
+        world.run()
+    lines = read_progress(world.only_run() / "progress.jsonl")
+    assert [line["phase"] for line in lines].count("measured") == 1
 
 
 # --- progress.jsonl ------------------------------------------------------------------------------

@@ -177,6 +177,8 @@ class Loader:
     #: The ``variants.<id>`` config of every call: a SHA in ``revision`` is loaded as it is, like the real loader.
     configs: list[OpenWeightVariant] = field(default_factory=list)
     embedders: list[GpuStubEmbedder] | None = None
+    #: The thread count of every call (``search.faiss_threads``, DESIGN.md §5.3).
+    threads: list[int] = field(default_factory=list)
     #: Makes the n-th call of every embedder this loader's models hand out raise ``failure``.
     fail_on_call: int | None = None
     failure: Exception = field(default_factory=lambda: RuntimeError("the GPU gave up"))
@@ -185,9 +187,10 @@ class Loader:
         self.calls = [] if self.calls is None else self.calls
         self.embedders = [] if self.embedders is None else self.embedders
 
-    def __call__(self, variant: str, config: OpenWeightVariant) -> LoadedVariant:
+    def __call__(self, variant: str, config: OpenWeightVariant, faiss_threads: int) -> LoadedVariant:
         assert self.calls is not None
         self.calls.append(variant)
+        self.threads.append(faiss_threads)
         self.configs.append(config)
         revision = config.revision if config.revision is not None and _COMMIT_SHA.fullmatch(config.revision) else self.revision
         return StubLoadedVariant(

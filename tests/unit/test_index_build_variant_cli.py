@@ -63,7 +63,7 @@ def test_a_variant_probe_logs_gpu_seconds_and_a_gpu_priced_estimate(world: World
     assert {path.name for path in directory.iterdir()} == {PROBE_LOG_NAME}
     assert "gpu_seconds" in caplog.text and "estimate" in caplog.text
     assert directory.name.startswith("image-full-small-facebook--dinov2-large-")
-    assert world.loader.calls == ["b-dinov2"]
+    assert world.loader.calls == ["b-dinov2"] and world.loader.threads == [1]  # search.faiss_threads (DESIGN.md §5.3)
 
 
 def test_a_variant_build_writes_the_index_and_a_second_run_changes_nothing(world: World) -> None:

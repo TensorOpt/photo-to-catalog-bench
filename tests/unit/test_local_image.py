@@ -456,6 +456,7 @@ class FakeTorch:
             get_device_name=lambda index: f"Fake GPU {index}",
         )
         self.mps = SimpleNamespace(synchronize=lambda: log.append("mps.synchronize"))
+        self.set_num_threads = lambda threads: log.append(("set_num_threads", threads))
         self.backends = SimpleNamespace(mps=SimpleNamespace(is_available=lambda: mps))
 
     @contextmanager
@@ -586,7 +587,7 @@ def fake_libraries(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     hub.HfApi = FakeApi  # type: ignore[attr-defined]
     torch = types.ModuleType("torch")
     fake = FakeTorch(log)
-    for name in ("float16", "version", "cuda", "mps", "backends", "inference_mode", "__version__"):
+    for name in ("float16", "version", "cuda", "mps", "backends", "inference_mode", "set_num_threads", "__version__"):
         setattr(torch, name, getattr(fake, name))
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "transformers", transformers)
@@ -599,7 +600,7 @@ def fake_libraries(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
 
 def test_load_resolves_the_revision_to_a_sha_and_pins_the_files_to_it(fake_libraries: list[Any]) -> None:
-    loaded = load_variant("b-dinov2", variant_config())
+    loaded = load_variant("b-dinov2", variant_config(), 1)
     assert loaded.resolved == ResolvedVariant("b-dinov2", "facebook/dinov2-large", SHA, "BitImageProcessorPil", 3, 1024, 224, "cuda")
     assert type(loaded.resolved.resample) is int  # int(), not Pillow's enum
     assert ("resolve_revision", "facebook/dinov2-large", None) in fake_libraries
@@ -609,14 +610,27 @@ def test_load_resolves_the_revision_to_a_sha_and_pins_the_files_to_it(fake_libra
     assert ("model.to", "cuda") in fake_libraries and "model.eval" in fake_libraries
 
 
+def test_load_sets_torch_to_the_faiss_thread_count_before_the_model_is_loaded(fake_libraries: list[Any]) -> None:
+    # DESIGN.md §5.3: torch resets the shared OpenMP count lazily, in its first parallel CPU operation.
+    load_variant("b-dinov2", variant_config(), 3)
+    assert ("set_num_threads", 3) in fake_libraries
+    assert fake_libraries.index(("set_num_threads", 3)) < fake_libraries.index(("model.to", "cuda"))
+
+
+def test_a_non_positive_thread_count_is_refused_before_anything_is_loaded(fake_libraries: list[Any]) -> None:
+    with pytest.raises(ValueError, match="faiss_threads"):
+        load_variant("b-dinov2", variant_config(), 0)
+    assert ("set_num_threads", 0) not in fake_libraries and ("model.to", "cuda") not in fake_libraries
+
+
 def test_a_configured_revision_is_resolved_too(fake_libraries: list[Any]) -> None:
-    load_variant("b-dinov2", variant_config(revision="main"))
+    load_variant("b-dinov2", variant_config(revision="main"), 1)
     assert ("resolve_revision", "facebook/dinov2-large", "main") in fake_libraries
 
 
 def test_a_commit_sha_is_loaded_as_it_is_without_asking_the_hub(fake_libraries: list[Any]) -> None:
     other = "f" * 40
-    loaded = load_variant("b-dinov2", variant_config(revision=other))
+    loaded = load_variant("b-dinov2", variant_config(revision=other), 1)
     assert loaded.resolved.revision == other
     assert not any(entry[0] == "resolve_revision" for entry in fake_libraries if isinstance(entry, tuple))
     loads = {entry[0]: entry for entry in fake_libraries if isinstance(entry, tuple) and entry[0] in ("AutoModel", "BitImageProcessorPil")}
@@ -625,7 +639,7 @@ def test_a_commit_sha_is_loaded_as_it_is_without_asking_the_hub(fake_libraries: 
 
 def test_siglip2_loads_only_the_vision_tower_with_its_own_processor(fake_libraries: list[Any]) -> None:
     config = OpenWeightVariant("google/siglip2-so400m-patch14-384", None, "fp16", "pad", 384, 64)
-    loaded = load_variant("b-siglip2", config)
+    loaded = load_variant("b-siglip2", config, 1)
     kinds = [entry[0] for entry in fake_libraries if isinstance(entry, tuple) and entry[0] in ("SiglipVisionModel", "SiglipImageProcessorPil", "AutoModel")]
     assert sorted(kinds) == ["SiglipImageProcessorPil", "SiglipVisionModel"]
     assert loaded.resolved.dimension == 1152 and loaded.resolved.processor_class == "SiglipImageProcessorPil"
@@ -633,7 +647,7 @@ def test_siglip2_loads_only_the_vision_tower_with_its_own_processor(fake_librari
 
 
 def test_the_gpu_description_records_type_driver_cuda_and_versions(fake_libraries: list[Any]) -> None:
-    gpu = load_variant("b-dinov2", variant_config()).gpu
+    gpu = load_variant("b-dinov2", variant_config(), 1).gpu
     assert gpu == {
         "device": "cuda", "type": "Fake GPU 0", "driver": "550.54.15", "cuda": "12.4", "torch": "9.9.9", "transformers": "5.27.1",
         "dtype": "fp16",
@@ -647,7 +661,7 @@ def test_a_revision_that_is_not_a_commit_sha_is_refused(fake_libraries: list[Any
 
     monkeypatch.setattr(sys.modules["huggingface_hub"], "HfApi", Api)
     with pytest.raises(ConfigError, match="commit SHA"):
-        load_variant("b-dinov2", variant_config())
+        load_variant("b-dinov2", variant_config(), 1)
 
 
 def set_devices(monkeypatch: pytest.MonkeyPatch, *, cuda: bool, mps: bool) -> None:
@@ -660,20 +674,20 @@ def set_devices(monkeypatch: pytest.MonkeyPatch, *, cuda: bool, mps: bool) -> No
 def test_loading_without_any_device_is_a_config_error_naming_both(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
     set_devices(monkeypatch, cuda=False, mps=False)
     with pytest.raises(ConfigError, match="CUDA.*MPS"):
-        load_variant("b-dinov2", variant_config())
+        load_variant("b-dinov2", variant_config(), 1)
     assert not any(isinstance(entry, tuple) and entry[0] == "AutoModel" for entry in fake_libraries)  # nothing was loaded
 
 
 def test_cuda_only_loads_on_cuda(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
     set_devices(monkeypatch, cuda=True, mps=False)
-    loaded = load_variant("b-dinov2", variant_config())
+    loaded = load_variant("b-dinov2", variant_config(), 1)
     assert loaded.resolved.device == "cuda" and ("model.to", "cuda") in fake_libraries
     assert loaded.gpu["device"] == "cuda"
 
 
 def test_mps_only_loads_on_mps_and_describes_the_mac(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
     set_devices(monkeypatch, cuda=False, mps=True)
-    loaded = load_variant("b-dinov2", variant_config())
+    loaded = load_variant("b-dinov2", variant_config(), 1)
     assert loaded.resolved.device == "mps"
     assert ("model.to", "mps") in fake_libraries and ("model.to", "cuda") not in fake_libraries
     assert loaded.gpu == {
@@ -684,7 +698,7 @@ def test_mps_only_loads_on_mps_and_describes_the_mac(fake_libraries: list[Any], 
 
 def test_cuda_wins_when_both_are_available(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
     set_devices(monkeypatch, cuda=True, mps=True)
-    assert load_variant("b-siglip2", OpenWeightVariant("google/siglip2-so400m-patch14-384", None, "fp16", "pad", 384, 64)).resolved.device == "cuda"
+    assert load_variant("b-siglip2", OpenWeightVariant("google/siglip2-so400m-patch14-384", None, "fp16", "pad", 384, 64), 1).resolved.device == "cuda"
 
 
 def test_the_device_is_in_the_record_of_a_resolved_model() -> None:
@@ -699,7 +713,7 @@ def test_mps_refuses_the_cpu_fallback_switch(fake_libraries: list[Any], monkeypa
     set_devices(monkeypatch, cuda=False, mps=True)
     monkeypatch.setenv("PYTORCH_ENABLE_MPS_FALLBACK", value)
     with pytest.raises(ConfigError, match="PYTORCH_ENABLE_MPS_FALLBACK"):
-        load_variant("b-dinov2", variant_config())
+        load_variant("b-dinov2", variant_config(), 1)
     assert not any(isinstance(entry, tuple) and entry[0] == "AutoModel" for entry in fake_libraries)
 
 
@@ -708,14 +722,14 @@ def test_mps_runs_without_the_cpu_fallback_switch(fake_libraries: list[Any], mon
     set_devices(monkeypatch, cuda=False, mps=True)
     if value is not None:
         monkeypatch.setenv("PYTORCH_ENABLE_MPS_FALLBACK", value)
-    assert load_variant("b-dinov2", variant_config()).resolved.device == "mps"
+    assert load_variant("b-dinov2", variant_config(), 1).resolved.device == "mps"
 
 
 @pytest.mark.parametrize("value", ["", "1"])
 def test_cuda_ignores_the_mps_fallback_switch(fake_libraries: list[Any], monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     set_devices(monkeypatch, cuda=True, mps=False)
     monkeypatch.setenv("PYTORCH_ENABLE_MPS_FALLBACK", value)
-    assert load_variant("b-dinov2", variant_config()).resolved.device == "cuda"
+    assert load_variant("b-dinov2", variant_config(), 1).resolved.device == "cuda"
 
 
 def test_the_mps_description_needs_the_chip_name(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -744,7 +758,7 @@ def test_the_macos_version_is_the_driver(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_a_variant_that_is_not_open_weight_is_refused(fake_libraries: list[Any]) -> None:
     with pytest.raises(ValueError, match="a-large"):
-        load_variant("a-large", variant_config())
+        load_variant("a-large", variant_config(), 1)
 
 
 def test_driver_version_comes_from_nvidia_smi(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -800,7 +814,7 @@ def test_the_real_checkpoints_embed_on_a_gpu() -> None:
     if not (torch.cuda.is_available() or torch.backends.mps.is_available()):
         pytest.skip("no CUDA or MPS device")
     config = OpenWeightVariant("facebook/dinov2-large", os.environ.get("PTC_DINOV2_REVISION"), "fp16", "pad", 224, 4)
-    loaded = load_variant("b-dinov2", config)
+    loaded = load_variant("b-dinov2", config, 1)
     assert loaded.resolved.device == ("cuda" if torch.cuda.is_available() else "mps")
     assert loaded.gpu["device"] == loaded.resolved.device
     assert len(loaded.resolved.revision) == 40 and loaded.resolved.dimension == 1024 and loaded.resolved.resample == 3

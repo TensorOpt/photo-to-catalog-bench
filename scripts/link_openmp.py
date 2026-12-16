@@ -49,14 +49,16 @@ def link_shared_openmp(search_path: list[str] | None = None) -> Path:
     if faiss_lib.is_symlink() and Path(faiss_lib.readlink()) == target:
         logger.info("%s already links to %s", faiss_lib, target)
         return faiss_lib
-    faiss_lib.unlink()
-    faiss_lib.symlink_to(target)
+    staged = faiss_lib.with_name(faiss_lib.name + ".tmp")  # replaced in one step: faiss's copy is never missing
+    staged.unlink(missing_ok=True)
+    staged.symlink_to(target)
+    os.replace(staged, faiss_lib)
     logger.info("linked %s to %s", faiss_lib, target)
     return faiss_lib
 
 
 def main() -> int:
-    setup_logging()
+    setup_logging(name="link_openmp")
     try:
         link_shared_openmp()
     except OpenMPLinkError as exc:

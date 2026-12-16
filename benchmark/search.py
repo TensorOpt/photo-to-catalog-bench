@@ -17,6 +17,10 @@ from benchmark.common.protocols import Searcher
 from benchmark.common.ranking import ranking_sort_key
 
 
+class FaissThreadsError(RuntimeError):
+    """FAISS runs another thread count than ``search.faiss_threads`` (DESIGN.md §5.3); the run stops."""
+
+
 def apply_faiss_threads(faiss_threads: int) -> None:
     """Set the process-wide FAISS thread count (``search.faiss_threads``, DESIGN.md §5.3).
 
@@ -29,15 +33,15 @@ def apply_faiss_threads(faiss_threads: int) -> None:
 
 
 def assert_faiss_threads(faiss_threads: int) -> None:
-    """Raise ``RuntimeError`` unless ``faiss.omp_get_max_threads()`` equals ``faiss_threads``.
+    """Raise ``FaissThreadsError`` unless ``faiss.omp_get_max_threads()`` equals ``faiss_threads``.
 
-    Called immediately before the warm-up (DESIGN.md §5.3).
+    Called immediately before every warm-up and measured query, outside every timer (DESIGN.md §5.3).
     """
     actual = faiss.omp_get_max_threads()
     if actual != faiss_threads:
-        raise RuntimeError(
-            f"faiss_threads is {faiss_threads} but FAISS runs {actual} threads; call "
-            "apply_faiss_threads after loading any torch or Hugging Face model."
+        raise FaissThreadsError(
+            f"faiss_threads is {faiss_threads} but FAISS runs {actual} threads; something reset the process-wide "
+            "OpenMP count (a torch or Hugging Face model loaded or run after apply_faiss_threads)."
         )
 
 

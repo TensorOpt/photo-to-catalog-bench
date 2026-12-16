@@ -340,11 +340,16 @@ class LoadedVariant:
 
 
 #: Loads a variant's model: the one seam the index build and the run use, replaced by a fake in tests.
-VariantLoader = Callable[[str, OpenWeightVariant], LoadedVariant]
+VariantLoader = Callable[[str, OpenWeightVariant, int], LoadedVariant]
 
 
-def load_variant(variant: str, config: OpenWeightVariant) -> LoadedVariant:
+def load_variant(variant: str, config: OpenWeightVariant, faiss_threads: int) -> LoadedVariant:
     """Load ``variant``'s processor and model on the GPU and resolve its revision (DESIGN.md §3.6, §4.6, §4.8).
+
+    ``faiss_threads`` (``search.faiss_threads``, given by every caller) is the thread count torch is set to: torch otherwise
+    sets the OpenMP count lazily in its first parallel CPU operation, and with one shared runtime on macOS that resets the
+    count of FAISS (DESIGN.md §5.3; ``torch.set_num_threads`` before the first parallel operation keeps it; probed
+    2026-12-16, docs/data-notes.md).
 
     The device is detected once: ``cuda`` if ``torch.cuda.is_available()``, otherwise ``mps`` if
     ``torch.backends.mps.is_available()``, otherwise ``ConfigError``. On ``mps`` the load is refused while
@@ -369,7 +374,10 @@ def load_variant(variant: str, config: OpenWeightVariant) -> LoadedVariant:
         raise ConfigError(
             f"variant {variant} needs the optional dependency group: run this command in the hatch environment `gpu` (`hatch run gpu:<script>`) ({exc})"
         ) from exc
+    if faiss_threads < 1:
+        raise ValueError(f"faiss_threads must be at least 1, got {faiss_threads}.")
     device = _detect_device(torch, variant)
+    torch.set_num_threads(faiss_threads)
     match config.dtype:
         case "fp16":
             dtype = torch.float16

@@ -790,6 +790,7 @@ class _Pass:
 
     def warm_up(self, row: QueryRow, image: ImageQuery) -> None:
         """Run one warm-up query; only its calls are kept (DESIGN.md §5.3)."""
+        assert_faiss_threads(self._config.search.faiss_threads)  # outside every timer (DESIGN.md §5.3)
         outcome = self._pipelines.run(image)
         calls = self._calls(row.query_id, PHASE_WARMUP, outcome.calls)
         self._log.append(
@@ -798,6 +799,7 @@ class _Pass:
 
     def measure(self, row: QueryRow, image: ImageQuery) -> list[dict[str, Any]]:
         """Run one query of the pass, append its full line (DESIGN.md §5.7) and return its call rows."""
+        assert_faiss_threads(self._config.search.faiss_threads)  # outside every timer (DESIGN.md §5.3)
         outcome = self._pipelines.run(image)
         phase = self._mode.phase
         calls = self._calls(row.query_id, phase, outcome.calls)
@@ -892,7 +894,7 @@ def _plan(
     ordered, warmup = _select_queries(config, prepared, query_set, mode)
     remaining = [row for row in ordered if row.query_id not in done]
     variant_models = {
-        variant: load(variant, _variant_config(config, variant, resolved_models))
+        variant: load(variant, _variant_config(config, variant, resolved_models), config.search.faiss_threads)
         for variant in active
         if variant in OPEN_WEIGHT_VARIANTS
     }
@@ -1139,7 +1141,6 @@ def execute(
         pipelines = _build_pipelines(config, clients, plan.variants, plan.indexes, plan.doc_texts)
         apply_faiss_threads(config.search.faiss_threads)  # after every model is loaded (DESIGN.md §5.3)
         run_dir, run_id, session = _open_run(plan, started, environment)
-        assert_faiss_threads(config.search.faiss_threads)  # immediately before the warm-up (DESIGN.md §5.3)
         logger.info(
             "%s run %s, session %d: %d warm-up and %d queries to run, variants %s",
             mode.run_mode, run_id, session, len(plan.warmup), len(plan.queries), list(plan.variants),

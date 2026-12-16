@@ -645,7 +645,9 @@ torch 2.15.0 and faiss-cpu 1.16.1 (macOS wheels, Python 3.13, Apple M1 Pro) each
 | Shared copy, torch imported | scores differ by at most 1.2e-7; 723 of 120,000 ranked positions differ |
 | `eval` with `OMP_NUM_THREADS=8` | byte-identical to the shared copy with torch imported |
 
-The difference comes from torch lowering the OpenMP thread count of the process from 10 (faiss alone) to 8, not from the shared library. A replay loads no torch, so to compare its rankings byte for byte with an open-weight run, set `OMP_NUM_THREADS` to that run's thread count (`DESIGN.md` §5.9).
+The difference comes from torch lowering the OpenMP thread count of the process from 10 (faiss alone) to 8, not from the shared library. This measurement covers a process that sets no thread count. `run` and `replay` both set FAISS to `search.faiss_threads` (`DESIGN.md` §5.3, §5.9), so a replay needs no environment variable to match a run, and `OMP_NUM_THREADS` has no effect on them.
+
+**Torch resets the FAISS count lazily (probed 2026-12-16, torch 2.15.0, faiss-cpu 1.16.1, shared `libomp`, Apple M1 Pro).** After `faiss.omp_set_num_threads(1)`, the first parallel torch CPU operation in that thread brings `faiss.omp_get_max_threads()` to 8. If `torch.set_num_threads(1)` was called first, or torch's lazy initialisation had already happened before the FAISS call, the count stays 1. So `load_variant` sets torch to `search.faiss_threads`, and the count is checked before every warm-up and measured query (`DESIGN.md` §5.3).
 
 ## Replay of the main run, `20261215T233545Z` (2026-12-16)
 
