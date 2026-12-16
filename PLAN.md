@@ -50,7 +50,7 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M7.T2 | TO-246 | Pin the VLM, its settings and prices (owner) | M1.T7, M3.T2 | signed off |
 | M7.T3 | TO-247 | Smoke run and end-to-end check (paid) | M7.T1, M7.T2, M5.T3, M6.T4 | signed off |
 | M7.T4 | TO-248 | Measured primary run, analysis and report (paid) | M7.T3 | signed off |
-| M7.T5 | TO-249 | Optional runs: spin set, `small` gallery, variants, variability (paid) | M7.T4, M4.T3, M5.T4 | in progress |
+| M7.T5 | TO-249 | Optional runs: spin set, `small` gallery, variants, variability (paid) | M7.T4, M4.T3, M5.T4 | validated |
 | M7.T6 | TO-250 | Search-engine deployment path for the report (section 2 item 11) | M0.T1 | signed off |
 | M7.T7 | TO-259 | Larger caption model (`a-large`) with Claude Opus 5.5 (paid) | M7.T4 | signed off |
 | M7.T8 | TO-260 | Open-weight variants on Apple GPUs (detect CUDA or MPS) | M4.T3 | signed off |
