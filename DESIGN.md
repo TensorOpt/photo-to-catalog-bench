@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.76, implemented; the confirmatory run and the optional runs are done (`results/`)
+Status: design v2.8.77, implemented; the confirmatory run and the optional runs are done (`results/`)
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.77
+
+- **Customer photo query set (3.8 new; 3, 3.7, 6.5, 8, 9.2, 9.3, 9.7):** asked for by the owner on 2026-12-16. No run had used real customer photos; both existing query sets are close to the catalog's own pictures. The photos come from Amazon Reviews 2023 (`docs/data-notes.md`). The set is exploratory and has a command of its own, so `prepare`, its output files and the published runs stay as they are. The rule for a usable photo was written before the screening and before any search; `fable` and `opus` had seen the 120 photos of the feasibility sample.
 
 ### Changes in v2.8.76
 
@@ -654,7 +658,7 @@ Several facts below come from papers, vendor pages and third-party listings, and
 
 **Seeded randomness, everywhere.** Every seeded pick in this document (renders, spin frames, reserved groups, query order, pipeline order, example selection, verify samples) uses one helper, `derive_rng(seed: int, *parts: str) -> numpy.random.Generator`: it hashes the UTF-8 string `f"{seed}:" + ":".join(parts)` with SHA-256, takes the first 16 bytes as a big-endian unsigned integer (`int.from_bytes(digest[:16], "big")`), and passes it to `numpy.random.SeedSequence`. Python's built-in `hash()` must never be used for this: it is salted per process (`PYTHONHASHSEED`), so fetch, prepare, run and resume would each make different picks. Each use passes a fixed purpose label as the first part (for example `derive_rng(seed, "render", product_id)`). The one exception is bootstrap and permutation draws, which keep the house `Comparator` seeding (10.2): a fresh `np.random.default_rng(stats seed)` per (contrast, metric), so every contrast uses the same resample indices, independent of iteration order and of `PYTHONHASHSEED`. `compare_latency()` and the p95 helper do the same, and the copied house test values stay valid.
 
-**Purpose labels** (the one list; v2.8.61): `render` and `spin_*` (fetch selection, 3.1, 3.4), `mvr_listing_order` and `reserved_groups` (3.3), `pipeline_order`, `search_order` and `rerank_order` (5.1), `query_order` (5.3), `index_probe_sample` (5.5), `variability_sample` (5.8), `example_order` (7.1), `http_backoff` (retry jitter, 5.6), `cache_verify_sample` (`bench cache verify`, 5.9), and `verify_cross_modal_*` and `verify_rerank_*` (section 2 items 7 and 8).
+**Purpose labels** (the one list; v2.8.61): `render` and `spin_*` (fetch selection, 3.1, 3.4), `mvr_listing_order` and `reserved_groups` (3.3), `pipeline_order`, `search_order` and `rerank_order` (5.1), `query_order` (5.3), `index_probe_sample` (5.5), `variability_sample` (5.8), `example_order` (7.1), `customer_group_order`, `customer_photo` and `customer_second_reader` (3.8), `http_backoff` (retry jitter, 5.6), `cache_verify_sample` (`bench cache verify`, 5.9), and `verify_cross_modal_*` and `verify_rerank_*` (section 2 items 7 and 8).
 
 **Canonical JSON, everywhere it is hashed** (cache keys 5.9, index hash 4.8, config hashes 5.7): `json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)`, encoded as UTF-8 before hashing. One helper, `canonical_json()`, is the only implementation.
 
@@ -752,7 +756,7 @@ A retrieved product is **relevant** if it is in the same MVR group as the query'
 
 ### 3.7 Prepared-data contract
 
-`bench data fetch` writes only to `data/raw/`. `bench data prepare` reads `data/raw/` and writes everything below to `data/prepared/`; no other command writes there, and every later command reads data only from `data/prepared/`. Files are sorted as stated, so re-running prepare on the same inputs with the same seed produces byte-identical files.
+`bench data fetch` writes only to `data/raw/`. `bench data prepare` reads `data/raw/` and writes everything below to `data/prepared/`; no other command writes there except `bench data customer`, which owns only the files named in 3.8, and every later command reads data only from `data/prepared/`. Files are sorted as stated, so re-running prepare on the same inputs with the same seed produces byte-identical files.
 
 | File | Content | Sorted by |
 |---|---|---|
@@ -765,6 +769,40 @@ A retrieved product is **relevant** if it is in the same MVR group as the query'
 | `catalog_512/<image_id>.jpg` | Resized originals, only if `original` resolution is prepared | |
 | `exclusions.csv` | `entity, id, reason`; `entity` is `product`, `image`, `group`, `render` or `spin_frame`; product reasons are `no_english_item_name`, `two_mvr_groups` and `no_valid_image` (tested in that order, one per listing), the group reason is `no_query_listing` (MVR set) or `no_spin_query` (spin set), a spin frame rejected by the leakage check is `phash_match`, image, render and spin-frame reasons `invalid` or `absent` (spin frames also the pHash rejection, 3.4) | `entity, id, reason` |
 | `prepare_meta.json` | Source file checksums, seed, counts per step, the group counts of section 2 item 6, the yaw method, the Pillow version, the number of capped documents, `max_doc_text_bytes` (3.2), the sample size check (6.7), the caps used and the merge counts; schema in 10.4 | |
+
+### 3.8 Customer photo query set (optional, exploratory)
+
+Photos that customers posted with their Amazon reviews, matched to our products. The set answers one question: does the order of the systems hold on photos that nobody staged?
+
+**Source.** Amazon Reviews 2023, files `matches/*.jsonl` under `data/raw/customer_photos/`, one JSON object per review with photos: `asin`, `asin_match` and `urls` are used. They were made once by streaming six review files (`docs/data-notes.md`, "are there 1,000?") and hold no review text and no user ID. No command of this repository rebuilds them. Only `asin` matches count, because `asin` names the reviewed variant. An `asin` equals the `item_id` of a listing.
+
+**Candidates.** One photo per relevance group, so queries stay independent (3.3):
+
+- An `asin` whose gallery listings lie in more than one group is left out, and so is a photo link that belongs to more than one group: the right answer would be ambiguous. The 40 reserved groups (3.3) are left out.
+- Groups are walked in the order of `derive_rng(seed, "customer_group_order")` (a permutation of the sorted `group_id`s). In each group one photo is drawn with `derive_rng(seed, "customer_photo", group_id)` from its links sorted ascending. There is no second try in the same group: a rejected photo drops the group. The query's `product_id` is the first, in ascending order, of the gallery listings whose `item_id` is the photo's `asin` (the smallest `asin` if several products of the group share the link).
+
+**Screening.** A reader looks at each photo next to the product's main catalog image, in the order of the walk, and stops at the 1,000th usable photo (`CUSTOMER_MAX_QUERIES`, the size of the spin set). The reader is `fable`, whose model is in none of the compared systems; a model that writes captions here may not select the photos. No search is run before the labels are final, and no label changes afterwards. Each photo gets one label:
+
+| Label | Meaning |
+|---|---|
+| `usable` | The catalog product itself is in the photo, and a person who has not seen the catalog could tell what kind of product it is and make out its shape or its label. Clutter, poor light, blur, an odd angle, other objects, packaging with the product's name or picture, and a partly hidden product are all allowed. |
+| `not_visible` | The product is missing, too small, or shown only as a detail (damage, a seam, a screw) from which its kind cannot be told. |
+| `other_product` | The photo shows another product, or a clearly different variant than the catalog image (another design; a colour shifted by the lighting is fine). |
+| `contents_only` | Only a result or leftover of the product: cooked food, a manual, a shipping box, a measurement. |
+| `person` | A recognisable face, or personal details such as an address label. |
+| `unreadable` | The file is missing or cannot be decoded. |
+
+When two reasons apply, `person` wins; otherwise the first in the order of the table. In doubt between `usable` and a rejection the photo is `usable`, so the set is not made easier than it has to be. The reader also records `rotation` (0, 90, 180 or 270 degrees clockwise) that sets a photo upright, only when it plainly lies on its side or its head: the review site removed the orientation tag that a photo sent from a phone would carry.
+
+**Second reader.** `opus` labels a sample of 100 of the screened photos, drawn with `derive_rng(seed, "customer_second_reader")`, without seeing the first labels. The agreement is reported; it changes no label.
+
+**Build.** `labels.csv` (`position, group_id, label, rotation`, under `data/raw/customer_photos/`) must cover an unbroken stretch of the walk from its start. The usable photos are rotated, normalised and encoded as every other query image (3.6). A photo is dropped as `phash_match` when it is as close to a catalog image of its product as 3.4 forbids (`dataset.spin.phash_max_distance`): some customers post the shop's own picture. Such drops come after the screening and are not replaced, so the set can end slightly below 1,000. `query_id` is `customer-<16 hex>` as in 3.3, `role` is always `measured`, and warm-up queries come from `queries_mvr.csv`, as for the spin set. The set has no `small` gallery: it runs on `full` only.
+
+**Files.** `bench data customer --fetch N` writes `candidates.csv` (`position, group_id, product_id, asin, url, file, status`, the first N of the walk; `status` is `ok` or `absent`) and `photos/` under `data/raw/customer_photos/`. It continues where an earlier call stopped. `bench data customer --build` writes `queries_customer.csv` (the columns of 3.7), `queries/customer/` and `customer_meta.json` (seed, source checksums, number of candidate groups, number screened, counts per label and `phash_match`, number of rotated photos, number of queries) under `data/prepared/`. It needs a finished `prepare` and changes none of its files.
+
+**Privacy and licence.** No photo, link or label file is committed. A published report may show a few photos as examples (decision of the owner, `docs/data-notes.md`); each one is looked at again before it is published.
+
+**Reading the result.** The set is a different mix of products than the render set, so the two B − A differences are not a paired comparison. What can be compared is the order of the systems within each set.
 
 ---
 
@@ -1147,7 +1185,7 @@ The signed-rank test checks whether the per-query differences are symmetric arou
 
 ### 6.5 Comparisons and multiple testing
 
-All hypotheses are fixed before the run, on the primary query set with the `full` gallery. **Only that setting is confirmatory:** a measured run, or a replay of one, with `query_set = mvr`, `gallery = full` and the default `small` catalog resolution. **And only one run of it:** repeating the tests on a second run would be another chance to find a difference. `stats.confirmatory_run` holds the run ID of the first completed measured run of that setting; it is `null` until that run exists, and then any run of the setting qualifies. Once set, only that run and its direct replays (`replay_of` is its ID; a replay of a replay is exploratory) are confirmatory. On every other run (`small` gallery, spin set, `original` resolution, smoke runs, a later run of the same setting, for example one with a variant) `analyze` builds no families: every contrast is exploratory (`in_family = false`, `p_value_adjusted` and `significant` empty), `--allow-degenerate` has nothing to act on, and the report shows effects and CIs only. `analysis_{ts}.json -> confirmatory` records which case applies.
+All hypotheses are fixed before the run, on the primary query set with the `full` gallery. **Only that setting is confirmatory:** a measured run, or a replay of one, with `query_set = mvr`, `gallery = full` and the default `small` catalog resolution. **And only one run of it:** repeating the tests on a second run would be another chance to find a difference. `stats.confirmatory_run` holds the run ID of the first completed measured run of that setting; it is `null` until that run exists, and then any run of the setting qualifies. Once set, only that run and its direct replays (`replay_of` is its ID; a replay of a replay is exploratory) are confirmatory. On every other run (`small` gallery, spin or customer set, `original` resolution, smoke runs, a later run of the same setting, for example one with a variant) `analyze` builds no families: every contrast is exploratory (`in_family = false`, `p_value_adjusted` and `significant` empty), `--allow-degenerate` has nothing to act on, and the report shows effects and CIs only. `analysis_{ts}.json -> confirmatory` records which case applies.
 
 The two families are controlled **independently**, each at family-wise alpha 0.05, not gated one after the other, so the chance of at least one false positive across both families together is at most 0.10; the report says so.
 
@@ -1158,7 +1196,7 @@ The two families are controlled **independently**, each at family-wise alpha 0.0
   2. Hit@1, A vs C.
 - **Secondary family** (Holm-Bonferroni across 6 tests): Hit@5, MRR@100 and total latency, each for A vs B and A vs C.
 - **Hit@10 is never in a family.** It was added after the confirmatory run, so every Hit@10 contrast is exploratory, on that run too, and the loader refuses `hit@10` in `stats.families`.
-- **Exploratory** (CIs only; no p-values anywhere in `report.md`, appendix included; the raw p-values stay in the CSV files with `in_family = false` for completeness): B vs C; A+R vs A, B and C; all optional variants; the `small` gallery; the spin query set; per-category breakdowns. For every active variant, `analyze` appends two contrasts automatically: the variant against the system it modifies (`a-large` vs A, `a+r-fast` vs A+R, `b-dinov2` and `b-siglip2` vs B) and the variant against A (skipped when that is the same contrast).
+- **Exploratory** (CIs only; no p-values anywhere in `report.md`, appendix included; the raw p-values stay in the CSV files with `in_family = false` for completeness): B vs C; A+R vs A, B and C; all optional variants; the `small` gallery; the spin and customer query sets; per-category breakdowns. For every active variant, `analyze` appends two contrasts automatically: the variant against the system it modifies (`a-large` vs A, `a+r-fast` vs A+R, `b-dinov2` and `b-siglip2` vs B) and the variant against A (skipped when that is the same contrast).
 
 Report raw and adjusted p-values for both families; the secondary family spans rows of both comparison files (6.3). Implementation: the house `Comparator` produces raw p-values and CIs with an empty FDR family; Holm-adjusted p-values are applied afterwards per family by one function (section 10.2).
 
@@ -1241,6 +1279,7 @@ Generated by `bench report` into `runs/<run_id>/report/`.
 - **Query photos** (the text depends on the run's query set, in the main section and in the appendix; an unknown query set is an error):
   - `mvr`: "The test photos are computer renders of the catalog products' 3D models, not photos taken by customers. A render shows the product sharp and fully visible, with the shape, colours and textures of its 3D model, and seldom a readable label or brand name. This probably flatters searching the catalog photos (B) and handicaps describing the photo (A), so B's lead over A may be smaller with real customer photos. The spin set (real studio photos) is a partial check, in a run of its own."
   - `spin`: "The test photos are studio photos of the products on a turntable, not photos taken by customers: evenly lit, sharp, without clutter, and close in style to the catalog images, but taken from a side angle (45 to 135 degrees from the start of the turntable sequence); which side of the product that shows is not documented. The similar style probably flatters searching the catalog photos (B), the unusual angle may work against it."
+  - `customer`: "The test photos were posted by customers with their Amazon reviews. They were checked by an AI model before any search, and only photos in which the product can be recognised were kept, so the set is easier than everything customers would send. People who photograph a product for a review already own it and often show it in use or in its packaging; someone searching for a product may photograph it differently. The photos are public and may be in the training data of the models." The share of rejected photos is in `docs/data-notes.md` and in `results/README.md`.
 - **Captions are not repeatable.** "Current vision-language models of the major providers no longer offer a temperature setting, so the same photo gets a differently worded caption on each call, and A and A+R can return a different first product. The caption variability section shows how much, when it was measured."
 - **Re-listed copies count as wrong.** Another listing of the same product that is not in its relevance group (for example a "(Renewed)" listing) is scored as a miss for every system.
 - **Catalog text is rich** (brand, model, bullet points). Many real catalogs have only part numbers and terse specs, which would hurt A, A+R and C.
@@ -1289,6 +1328,7 @@ benchmark/
     fetch.py            # bench data fetch: listings, downloads, extraction, manifest (3.1)
     tar_index.py        # member index of the render archive (3.1)
     prepare.py          # bench data prepare: gallery, groups, queries, spin set (3.2 to 3.7)
+    customer.py         # bench data customer: candidates, labels, query set (3.8)
     documents.py        # document text (3.2)
     images.py           # image normalisation and encoding (3.6)
   providers/
@@ -1325,8 +1365,9 @@ Each command is a module under `scripts/`, exposed as a hatch script in the `eva
 bench data fetch [--allow-large-fetch]
 bench data fetch-probe [--levels N...] [--duration S]   # 3.1; free; finds the best http.fetch_workers
 bench data prepare
+bench data customer --fetch N | --build             # 3.8; free; customer photo query set
 bench index build --index text|image --gallery full|small-mvr|small-spin [--variant b-dinov2|b-siglip2] [--confirm-cost]
-bench run [--query-set mvr|spin] [--gallery full|small|small-mvr|small-spin] [--variant ID]... [--estimate-from <smoke_run_id>] [--confirm-cost]
+bench run [--query-set mvr|spin|customer] [--gallery full|small|small-mvr|small-spin] [--variant ID]... [--estimate-from <smoke_run_id>] [--confirm-cost]
 bench verify cross-modal                         # section 2 item 7; standalone, before any index; cache off
 bench verify rerank-pointwise [--model ID]...   # section 2 item 8; standalone, before any index; cache off
 bench run --smoke [--gallery full|small|small-mvr] [--variant ID]...   # always the 20 MVR smoke groups; small = small-mvr; cache read_write
@@ -1341,7 +1382,7 @@ bench cache purge --namespace <ns>
 bench cache verify [--sample N]
 ```
 
-- **Invalid combinations fail at once** with a config error: `--query-set`, `--gallery` or `--variant` with `--variability`, `--resume` or `--materialize` (they take all three from the source run; otherwise `--query-set` and `--gallery` default to `defaults.query_set` and `defaults.gallery`); `index build --index text` with any `--variant`; `index build` with `--variant a-large` or `a+r-fast` (they need no index); `--variant a-large` while `variants.a-large.model_id` is null; `--gallery small-spin` with `--query-set mvr` or the reverse; `--smoke` with `--query-set spin` or `--gallery small-spin`; `--confirm-cost` or `--estimate-from` with `--smoke` or `--materialize`; `replay --confirm-cost` without `--fill-missing-rerank`; `--variability` with `--estimate-from` or `--smoke`; `analyze` on a run with an untestable family member without `--allow-degenerate` (6.5); `analyze --run` given a run whose `run_mode` is `variability` (it belongs in `--variability-run`); `replay --run` given a variability run or a run with `materialized: false`.
+- **Invalid combinations fail at once** with a config error: `--query-set`, `--gallery` or `--variant` with `--variability`, `--resume` or `--materialize` (they take all three from the source run; otherwise `--query-set` and `--gallery` default to `defaults.query_set` and `defaults.gallery`); `index build --index text` with any `--variant`; `index build` with `--variant a-large` or `a+r-fast` (they need no index); `--variant a-large` while `variants.a-large.model_id` is null; `--gallery small-spin` with `--query-set mvr` or the reverse; `--query-set customer` with any gallery but `full` (3.8); `--smoke` with `--query-set spin` or `customer`, or `--gallery small-spin`; `--confirm-cost` or `--estimate-from` with `--smoke` or `--materialize`; `replay --confirm-cost` without `--fill-missing-rerank`; `--variability` with `--estimate-from` or `--smoke`; `analyze` on a run with an untestable family member without `--allow-degenerate` (6.5); `analyze --run` given a run whose `run_mode` is `variability` (it belongs in `--variability-run`); `replay --run` given a variability run or a run with `materialized: false`.
 - `--variant` (repeatable) adds that variant to every query in the same pass, so variants are paired with the main systems on the same queries; scheduling is in 5.1 (`a+r-fast` inside the caption pipeline, the others as their own pipelines). The latency warm-up (5.3) runs every active pipeline, variants included, so local GPU kernels are warm before the first measured query. Variant indexes must be built first (`index build --variant`).
 - The verify commands exit non-zero when their check fails (`passed` or `pointwise_passed` false), after writing their JSON file and printing the summary. A proxy cache hit (`is_proxy_cache_hit`, 5.3) on any verify request aborts the command with exit 1 before any JSON file is written.
 - Index directories are named `<index>-<gallery>-<resolution>-<model>-<cfg8>`, where `<model>` has every `/` replaced by `--` (`facebook--dinov2-large`) and `<cfg8>` is the first 8 hex characters of the SHA-256 of the canonical JSON of every index-relevant setting (model ID and revision, dimension, input type, `doc_char_cap`, `doc_byte_cap`, the template hash, preprocessing, gallery). Example: `image-full-small-embed-v5.0-pro-3fa2c19e`; text indexes omit the resolution.
@@ -1513,7 +1554,7 @@ dataset:
   spin: {yaw_min_deg: 45, yaw_max_deg: 135, phash_max_distance: 8, max_queries: 1000, fetch_oversample: 1.25}
 
 defaults:
-  query_set: mvr          # mvr | spin
+  query_set: mvr          # mvr | spin | customer
   gallery: full           # full | small
   catalog_images:         # small | original, per gallery (3.2)
     full: small

@@ -56,6 +56,8 @@ Status: `todo` -> `in progress` -> `done` -> `validated` -> `signed off`.
 | M7.T8 | TO-260 | Open-weight variants on Apple GPUs (detect CUDA or MPS) | M4.T3 | signed off |
 | M7.T9 | TO-261 | Check whether at least 1,000 real customer photos exist for our products | M2.T3 | signed off |
 | M7.T10 | TO-262 | Add Hit@10, document the metrics left out, rewrite the reports | M7.T5 | signed off |
+| M7.T11 | TO-263 | Customer photo query set: build and screen | M7.T5, M7.T9 | in progress |
+| M7.T12 | TO-264 | Customer photo run: A, A+R, B and C on real customer photos | M7.T11 | todo |
 
 Milestones M0 to M6 need no paid API call: tests use stubbed clients and fake HTTP responses. M3.T2 and M7 spend money and need the owner's go-ahead (`CLAUDE.md`, Guardrails).
 
@@ -724,3 +726,23 @@ These tasks spend money or need owner decisions; each starts only with the owner
 **Tasks.** Add `hit@10` to the metrics file, the analysis and the report (main table, appendix, plot); refuse it in a family; run `analyze` and `report` again on the five published runs and refresh `results/`; update the README and `docs/data-notes.md`.
 
 **Acceptance criteria.** Every system has Hit@10 with its CI and every accuracy contrast a Hit@10 row, marked exploratory; the two families, their p-values and every other published figure are unchanged; the copies in `results/` are byte-identical to the local runs; no paid call is made.
+
+### M7.T11: Customer photo query set (TO-263)
+
+**Context.** No run has used real customer photos. M7.T9 found enough of them in Amazon Reviews 2023. Asked for by the owner on 2026-12-16 (§3.8, §3.7, §6.5, §8, §9.3, v2.8.77). No paid model call.
+
+**Dependencies.** M7.T5, M7.T9.
+
+**Tasks.** Add `bench data customer --fetch N | --build` and the query set `customer` to `run`, `analyze` and `report`; screen the photos with the rule of §3.8 until 1,000 are usable (`fable`), with a second reader on 100 of them (`opus`); build the set; record the counts in `docs/data-notes.md`.
+
+**Acceptance criteria.** Selection and build give the same files from the same inputs and seed; one query per relevance group, no reserved group, no ambiguous `asin` or link; rejected photos are counted per label; the files of `prepare` are byte-identical before and after; a run on the set is exploratory and refuses any gallery but `full`; no photo, link or label file is committed; suite, lint and type check pass.
+
+### M7.T12: Customer photo run (TO-264)
+
+**Context.** The exploratory run on the set of M7.T11 (§3.8, §6.5, §8). Paid: it starts only after the owner has approved the estimate.
+
+**Dependencies.** M7.T11.
+
+**Tasks.** Log the estimate and ask the owner; run on the `full` gallery; analyze and report; look at every example photo before publishing; copy the report to `results/`; update the README, `results/README.md` and `docs/data-notes.md`.
+
+**Acceptance criteria.** The run is marked exploratory; the report carries the `customer` limitation of §8, and the share of rejected photos is in `docs/data-notes.md` and `results/README.md`; no published example shows a recognisable person or personal details; the figures of the earlier runs are unchanged.
