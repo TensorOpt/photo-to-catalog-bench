@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.74, ready for implementation after the section 2 checks
+Status: design v2.8.75, implemented; the confirmatory run and the optional runs are done (`results/`)
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.75
+
+- **Which VLM was pinned (4.2):** the benchmark has no single target deployment, so the owner chose Claude Sonnet 5.5 as the middle of Anthropic's range (2026-12-14). The section now says so. Found in the final audit, with the status line above, which still said "ready for implementation".
 
 ### Changes in v2.8.74
 
@@ -776,7 +780,7 @@ All model choices live in `config.yaml`. Record the exact model ID or revision s
 2. **Embed** the caption with Embed 5 Pro as a text query.
 3. **Search** the text index: exact cosine (`faiss.IndexFlatIP`), top 100 products.
 
-**Pinned VLM.** `models.vlm.provider`, `model_id` and `base_url` ship in `config.yaml` as the literal value `PIN_BEFORE_RUN`. The owner fills in the VLM that the target platform's deployments actually use (the point is to measure "what you are about to build"). `bench run` (including the smoke run) refuses to start while any of these is `PIN_BEFORE_RUN`. `bench index build` does not check it, because neither index uses the VLM; indexes can be built while the VLM choice is still open.
+**Pinned VLM.** `models.vlm.provider`, `model_id` and `base_url` ship in `config.yaml` as the literal value `PIN_BEFORE_RUN`. The owner fills in the VLM that the target platform's deployments actually use (the point is to measure "what you are about to build"), or, without a target deployment, a mid-range model: here Claude Sonnet 5.5 (owner, 2026-12-14). `bench run` (including the smoke run) refuses to start while any of these is `PIN_BEFORE_RUN`. `bench index build` does not check it, because neither index uses the VLM; indexes can be built while the VLM choice is still open.
 
 Caption prompt (`prompts/caption_v1.txt`, versioned; changing it creates a new version):
 

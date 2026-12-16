@@ -4,7 +4,20 @@ A customer takes a photo of a product and wants the matching catalog entry. A co
 
 The point is the method: which approach is better is only known because it was measured, under identical conditions, with confidence intervals and paired significance tests. The benchmark compares a typical implementation of each approach; it does not try to build the best possible system.
 
-**Status:** design complete (`DESIGN.md`); every command is implemented and tested with fake HTTP and stubbed clients (`PLAN.md` lists the tasks and their status, each tracked as a Jira ticket under epic TO-216). The data was fetched and prepared, the section 2 checks ran, the four Cohere indexes were built, and the confirmatory measured run (MVR queries, `full` gallery) ran on 2026-12-15, with a spin-query run, a `small` gallery run, a larger-caption-model run (`a-large`), an open-weight image model run (`b-dinov2`, `b-siglip2`, `small` gallery, on an Apple GPU, 2026-12-16) and a caption variability run next to it; the figures are in `docs/data-notes.md` and the reports in `results/`. `bench replay` reproduced the main run's results byte for byte. Not run for real: the open-weight variants on a CUDA GPU or on the `full` gallery.
+## Results
+
+The main run of 2026-12-15: 1,164 rendered product photos searched in the whole catalog (122,573 listings). It is the only confirmatory run.
+
+| | A: caption, then text search | A+R: A with reranking | B: image search | C: photo against the text index |
+|---|---:|---:|---:|---:|
+| Right product first (Hit@1) | 18.0% | 17.7% | **36.8%** | 13.2% |
+| Right product in the first five (Hit@5) | 37.1% | 36.9% | **57.2%** | 30.8% |
+| Median response time | 2.50 s | 2.97 s | 0.38 s | 0.29 s |
+| Cost per 1,000 searches | $2.61 | $3.83 | $0.10 | $0.10 |
+
+Searching the catalog photos (B) finds the right product first twice as often as captioning the photo (A): +18.7 points (95% CI 15.5 to 21.8). It also answers faster and costs less per search, but needs an image index of its own. Captioning does better than matching the photo to the text index directly (C), by 4.8 points (2.6 to 7.0). The accuracy and response time differences of B and C against A hold up in the pre-registered tests (Holm-adjusted). Reranking (A+R), an exploratory comparison, shows no clear gain.
+
+The photos are computer renders, not customer photos, which probably favours B. B also led in exploratory runs with real turntable photos, on a smaller catalog, against a larger caption model, and with two open-weight image models in place of Cohere's. All reports are in [`results/`](results/README.md), the figures of every run in `docs/data-notes.md`.
 
 ## Systems
 
@@ -15,7 +28,7 @@ The point is the method: which approach is better is only known because it was m
 | B | Visual search | Photo, embedded as an image | Image index (one vector per catalog image) |
 | C | Cross-modal search | Photo, embedded as an image | The same text index as A |
 
-A vs C isolates the captioning step: same model, same index, and the only difference is whether a VLM first turns the photo into text. A vs B shows what a separate image index adds. Every system uses Cohere Embed 5 Pro; A+R uses Cohere Rerank 5. The VLM is pinned by the owner to the model the target platform actually deploys. Optional exploratory variants: a larger VLM (`a-large`), Rerank 5 Fast (`a+r-fast`), and open-weight image models on a GPU (`b-dinov2`, `b-siglip2`).
+A vs C isolates the captioning step: same model, same index, and the only difference is whether a VLM first turns the photo into text. A vs B shows what a separate image index adds. Every system uses Cohere Embed 5 Pro; A+R uses Cohere Rerank 5. The VLM is Claude Sonnet 5.5, pinned by the owner as the middle of Anthropic's range. Optional exploratory variants: a larger VLM (`a-large`), Rerank 5 Fast (`a+r-fast`), and open-weight image models on a GPU (`b-dinov2`, `b-siglip2`).
 
 ## What is measured
 
@@ -95,7 +108,7 @@ Schemas are in `DESIGN.md` section 10.4.
 |---|---|
 | `DESIGN.md` | Architecture, methodology and decisions; the source of truth |
 | `PLAN.md` | Tasks, dependencies, acceptance criteria and status |
-| `docs/data-notes.md` | Findings of the section 2 checks |
+| `docs/data-notes.md` | Findings of the section 2 checks, and the figures of every run |
 | `CLAUDE.md` | Working rules for Claude Code agents |
 | `config.yaml`, `prices.yaml` | Models, seeds, sizes and statistics; prices with source and date |
 | `benchmark/` | The package (layout in `DESIGN.md` section 9.2) |

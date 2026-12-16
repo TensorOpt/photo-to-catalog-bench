@@ -4,7 +4,8 @@ The one home of the usage field names: the VLM connectors read the usage of a re
 ``bench analyze`` prices the raw usage of every call in ``calls_{ts}.jsonl`` through it (actual spend,
 DESIGN.md §10.4), so the two can never disagree on what a provider bills.
 
-unconfirmed until DESIGN.md §2 item 9: the field names. OpenAI and Anthropic output counts already include
+The Anthropic field names are confirmed by real runs (docs/data-notes.md, item 9); those of OpenAI and Gemini
+come from their documentation. OpenAI and Anthropic output counts already include
 hidden reasoning; Gemini reports ``thoughtsTokenCount`` apart and bills it as output.
 
 Standard library only (a leaf of ``benchmark.common``).
@@ -19,7 +20,7 @@ VLM_PROVIDERS = ("openai", "anthropic", "gemini")
 
 #: Usage field billing a Cohere text embedding batch (``meta.billed_units``); also read by the verify commands.
 TEXT_TOKEN_FIELD = "input_tokens"
-#: unconfirmed until DESIGN.md §2 item 7: the usage field billing a Cohere image embedding batch.
+#: The usage field billing a Cohere image embedding batch (confirmed, docs/data-notes.md, item 7).
 IMAGE_TOKEN_FIELD = "image_tokens"
 #: Usage field of an open-weight embedding batch: the synchronised GPU interval in seconds (DESIGN.md §4.6, §5.4).
 GPU_SECONDS_FIELD = "gpu_seconds"

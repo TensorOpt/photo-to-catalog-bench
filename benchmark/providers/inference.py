@@ -804,13 +804,13 @@ class HttpClient:
 #: (the callers say ``query`` or ``document``).
 INPUT_TYPES: Mapping[str, str] = {"query": "search_query", "document": "search_document"}
 
-#: unconfirmed until DESIGN.md §2 items 7 and 8: the response field with the model ID; the
-#: responses are not documented to carry one, so ``model_id_returned`` is usually ``None``.
+#: The response field with the model ID. Cohere's embed and rerank responses carried none in any run so
+#: far (2026-12-16), so ``model_id_returned`` is ``None`` for them.
 _MODEL_ID_FIELD = "model"
 
-#: unconfirmed until DESIGN.md §2 item 7: the request field holding image data URLs.
+#: The request field holding image data URLs (confirmed, docs/data-notes.md, item 7).
 _IMAGE_INPUT_FIELD = "images"
-#: unconfirmed until DESIGN.md §2 item 7: the data URL prefix (prepared images are JPEG, §3.6).
+#: The data URL prefix (prepared images are JPEG, DESIGN.md §3.6; confirmed, docs/data-notes.md, item 7).
 _IMAGE_DATA_URL_PREFIX = "data:image/jpeg;base64,"
 
 
@@ -830,7 +830,7 @@ def is_proxy_cache_hit(cache_status: str | None) -> bool:
 def _image_inputs(images: Sequence[bytes]) -> dict[str, Any]:
     """The image part of an embed request body: base64 data URLs.
 
-    The one place that knows the image request shape, unconfirmed until DESIGN.md §2 item 7.
+    The one place that knows the image request shape (docs/data-notes.md, item 7).
     """
     return {
         _IMAGE_INPUT_FIELD: [_IMAGE_DATA_URL_PREFIX + base64.b64encode(image).decode("ascii") for image in images]
@@ -1176,12 +1176,12 @@ class CohereReranker(_CohereConnector, RerankClient):
 
 # --- VLM captioner connectors (DESIGN.md §4.2, §5.6, §10.3) ----------------------------------
 
-#: Everything below marked ``unconfirmed until DESIGN.md §2 item 9`` is a fact about a provider's
-#: API that is taken from its public documentation and not yet checked against the pinned model
-#: (that needs paid calls). Each sits in one named place so the confirmation edits one line.
+#: The Anthropic facts below are confirmed by real runs (docs/data-notes.md, item 9). Those of OpenAI and
+#: Gemini come from their public documentation and were never called: check them before pinning such a
+#: model (DESIGN.md §2 item 9). Each sits in one named place, so a correction edits one line.
 
 #: Request paths appended to ``base_url`` (DESIGN.md §10.3). The Gemini API version is
-#: unconfirmed until DESIGN.md §2 item 9.
+#: taken from its documentation.
 _OPENAI_PATH = "/chat/completions"
 _ANTHROPIC_PATH = "/v1/messages"
 _GEMINI_PATH = "/v1beta/models/{model_id}:generateContent"
@@ -1190,10 +1190,9 @@ _ANTHROPIC_VERSION = "2023-06-01"
 #: Where a refusal came from when the stop reason is not the signal (``Caption.refusal_source``).
 _OPENAI_REFUSAL_SOURCE = "message.refusal"
 _GEMINI_BLOCK_SOURCE = "promptFeedback.blockReason"
-#: unconfirmed until DESIGN.md §2 item 9: prepared images are JPEG (DESIGN.md §3.6) and every
-#: provider accepts it as base64 input.
+#: Prepared images are JPEG (DESIGN.md §3.6); every provider documents it as base64 input.
 _VLM_IMAGE_MEDIA_TYPE = "image/jpeg"
-#: unconfirmed until DESIGN.md §2 item 9: the response field holding the model that answered.
+#: The response field holding the model that answered.
 _OPENAI_MODEL_FIELD = "model"
 _ANTHROPIC_MODEL_FIELD = "model"
 _GEMINI_MODEL_FIELD = "modelVersion"

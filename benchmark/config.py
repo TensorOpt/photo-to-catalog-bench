@@ -710,7 +710,7 @@ def _read_yaml(path: str | Path) -> Mapping[str, Any]:
 _VLM_PROVIDERS = (*VLM_PROVIDERS, PIN_BEFORE_RUN)
 _MAX_TOKENS_FIELDS = ("max_tokens", "max_completion_tokens")
 #: The ``meta.billed_units`` field of each rerank billing unit, the one home of the unit names
-#: (``models.rerank.billing_unit``). unconfirmed until DESIGN.md §2 item 8.
+#: (``models.rerank.billing_unit``). ``tokens`` is confirmed (docs/data-notes.md, item 8); ``search_units`` was never billed here.
 RERANK_BILLED_FIELD: Mapping[str, str] = MappingProxyType({"tokens": "input_tokens", "search_units": "search_units"})
 _BILLING_UNITS = tuple(RERANK_BILLED_FIELD)
 _IMAGE_RESOLUTIONS = ("small", "original")

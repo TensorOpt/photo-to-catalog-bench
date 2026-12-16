@@ -223,8 +223,8 @@ def test_null_output_dimension_sends_no_dimension() -> None:
     assert len(vectors[0]) == DIM
 
 
-def test_image_request_body_is_the_placeholder_shape() -> None:
-    # The image request JSON is unconfirmed until DESIGN.md §2 item 7; this pins the placeholder.
+def test_image_request_body_shape() -> None:
+    # The shape Cohere accepts (docs/data-notes.md, item 7).
     embedder, http = make_embedder()
     embedder.embed_image_queries([IMAGE_A, IMAGE_B])
     (sent,) = http.sent
@@ -399,12 +399,11 @@ def test_text_usage_counters_and_read_call() -> None:
     meta = embedder.read_call()
     assert meta is not None
     assert meta.usage == {"input_tokens": 20, "image_tokens": 200, "model": "embed-v5.0-pro"}
-    assert meta.model_id_returned is None  # the embed response does not carry a model ID (unconfirmed)
+    assert meta.model_id_returned is None  # the embed response does not carry a model ID
     assert embedder.counters() == {"n_calls": 1, "n_docs": 2, "n_tokens": 20}
 
 
 def test_image_usage_reads_the_image_token_field() -> None:
-    # The image token field is unconfirmed until DESIGN.md §2 item 7.
     embedder, _ = make_embedder()
     embedder.embed_image_queries([IMAGE_A, IMAGE_B])
     assert embedder.counters() == {"n_calls": 1, "n_docs": 2, "n_tokens": 200}
@@ -627,7 +626,7 @@ def test_response_without_results_is_invalid_response() -> None:
 
 
 def test_wrong_billed_unit_is_invalid_response() -> None:
-    # The unit names are unconfirmed until DESIGN.md §2 item 8; the check is on the configured unit.
+    # The check is on the configured unit (DESIGN.md §5.4).
     reranker, _ = make_reranker(
         lambda payload: rerank_body(payload, billed={"input_tokens": 120}), billing_unit="search_units"
     )
@@ -704,7 +703,7 @@ def test_rerank_secret_is_read_on_first_use(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_a_response_model_id_is_recorded_as_model_id_returned() -> None:
-    # Pins _MODEL_ID_FIELD, unconfirmed until DESIGN.md §2 items 7 and 8.
+    # Pins _MODEL_ID_FIELD; real Cohere responses carry no model ID so far.
     embedder, _ = make_embedder(lambda payload: {**embed_body(payload), "model": "embed-v5.0-pro"})
     embedder.embed_queries(["a"])
     meta = embedder.read_call()
