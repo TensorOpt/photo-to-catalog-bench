@@ -12,11 +12,11 @@ The main run of 2026-12-15: 1,164 rendered product photos searched in the whole 
 |---|---:|---:|---:|---:|
 | Right product first (Hit@1) | 18.0% | 17.7% | **36.8%** | 13.2% |
 | Right product in the first five (Hit@5) | 37.1% | 36.9% | **57.2%** | 30.8% |
-| Right product in the first ten (Hit@10), exploratory | 46.5% | 45.4% | **62.5%** | 38.4% |
+| Right product in the first ten (Hit@10), exploratory | 46.5% | 45.4% | 62.5% | 38.4% |
 | Median response time | 2.50 s | 2.97 s | 0.38 s | 0.29 s |
 | Cost per 1,000 searches | $2.61 | $3.83 | $0.10 | $0.10 |
 
-Searching the catalog photos (B) finds the right product first twice as often as captioning the photo (A): +18.7 points (95% CI 15.5 to 21.8). It also answers faster and costs less per search, but needs an image index of its own. Captioning does better than matching the photo to the text index directly (C), by 4.8 points (2.6 to 7.0). The accuracy and response time differences of B and C against A hold up in the pre-registered tests (Holm-adjusted). Reranking (A+R) is an exploratory comparison: its Hit@1 differs from A by -0.3 points (95% CI -2.4 to +1.8).
+Searching the catalog photos (B) finds the right product first twice as often as captioning the photo (A): +18.7 points (95% CI 15.5 to 21.8). It also answers faster and costs less per search, but needs an image index of its own. Captioning does better than matching the photo to the text index directly (C), by 4.8 points (2.6 to 7.0). The differences of B and C against A in Hit@1, Hit@5, MRR@100 and response time hold up in the pre-registered tests (Holm-adjusted). Reranking (A+R) is an exploratory comparison: its Hit@1 differs from A by -0.3 points (95% CI -2.4 to +1.8).
 
 The photos are computer renders, not customer photos, which probably favours B. In exploratory runs, B also had the higher Hit@1 with turntable photos (studio photos close in style to the catalog), on a smaller catalog and next to a larger caption model; on the smaller catalog, image search with two open-weight models was above A too, and below B. Customer photos remain untested. All reports are in [`results/`](results/README.md), the figures of every run in `docs/data-notes.md`.
 

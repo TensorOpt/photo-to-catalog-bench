@@ -1,4 +1,4 @@
-"""The three plots of the report, as PNG and SVG (DESIGN.md §7.3): Hit@1 and Hit@5 with CIs, latency ECDF, cost per 1,000.
+"""The three plots of the report, as PNG and SVG (DESIGN.md §7.3): Hit@1, Hit@5 and Hit@10 with CIs, latency ECDF, cost per 1,000.
 
 Drawn from ``summary.json`` only (``latency_ms.ecdf_ms`` carries the ECDF values, DESIGN.md §10.4). The figures use
 the Agg canvas and fixed file metadata and SVG hash salt, so the same ``summary.json`` gives the same bytes (checked
