@@ -245,6 +245,20 @@ def test_a_smoke_run_is_always_over_the_mvr_queries(tmp_path: Path) -> None:
     assert not world.runs
 
 
+@pytest.mark.parametrize("gallery", ["small-mvr", "small-spin", "small"])
+def test_a_customer_run_refuses_every_gallery_but_full(tmp_path: Path, gallery: str) -> None:
+    world = build_run_world(tmp_path, with_customer=True)
+    with pytest.raises(ConfigError, match="customer.*full"):
+        plan_run(world.config, smoke=False, query_set="customer", gallery=gallery)
+    assert not world.runs
+
+
+def test_a_customer_run_is_never_a_smoke_run(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, with_customer=True)
+    with pytest.raises(ConfigError, match="smoke"):
+        plan_run(world.config, smoke=True, query_set="customer", gallery="full")
+
+
 def test_the_failure_limit_does_not_apply_to_a_smoke_run_but_a_failure_makes_it_ineligible(tmp_path: Path) -> None:
     world = build_run_world(tmp_path, n_smoke=2)
     world.stubs.act_on(min(world.smoke), "fail500")

@@ -19,6 +19,13 @@ QUERY_PHOTOS = {
         "degrees from the start of the turntable sequence); which side of the product that shows is not documented. The "
         "similar style probably flatters searching the catalog photos (B), the unusual angle may work against it."
     ),
+    "customer": (
+        "The test photos were posted by customers with their Amazon reviews. They were checked by an AI model before any "
+        "search, and only photos in which the product can be recognised were kept, so the set is easier than everything "
+        "customers would send. People who photograph a product for a review already own it and often show it in use or in "
+        "its packaging; someone searching for a product may photograph it differently. The photos are public and may be in "
+        "the training data of the models."
+    ),
 }
 
 #: DESIGN.md §8, "Captions are not repeatable".

@@ -83,7 +83,7 @@ Each command below is a logical name from `DESIGN.md` section 9.3; it runs as `h
 7. Measured run: `bench run --confirm-cost` (MVR queries, `full` gallery). It needs a smoke run as the source of its cost estimate.
 8. `bench analyze --run <run_id>`, then `bench report --run <run_id>`.
 
-Optional runs: the turntable query set (`--query-set spin`), the `small` gallery, variants (`--variant <id>`), and caption variability (`bench run --variability <run_id>`). If search or aggregation code changes after a run, `bench replay --run <run_id>` recomputes rankings from the run's recorded captions, vectors and rerank scores, without a new live pass.
+Optional runs: the turntable query set (`--query-set spin`), the customer photo query set (`--query-set customer`, full gallery only, exploratory; build it with `bench data customer --fetch N` and `--build`, `DESIGN.md` section 3.8), the `small` gallery, variants (`--variant <id>`), and caption variability (`bench run --variability <run_id>`). If search or aggregation code changes after a run, `bench replay --run <run_id>` recomputes rankings from the run's recorded captions, vectors and rerank scores, without a new live pass.
 
 ### Cost safety
 

@@ -5,11 +5,12 @@ never do (CLAUDE.md, Guardrails).
 
 Modes:
 
-- ``bench run [--query-set mvr|spin] [--gallery full|small|small-mvr|small-spin] [--variant ID]...``: the measured
+- ``bench run [--query-set mvr|spin|customer] [--gallery full|small|small-mvr|small-spin] [--variant ID]...``: the measured
   pass (cache ``write_only``, warm-up first). The budget guard comes first: ``prices.yaml`` must price every model,
   a matching estimate-eligible smoke run (the latest, or ``--estimate-from <smoke_run_id>``) gives the average usage
   per query, and the command logs the estimated cost of all calls x (measured queries + warm-up queries) and stops
-  unless ``--confirm-cost`` is given.
+  unless ``--confirm-cost`` is given. The ``customer`` set (DESIGN.md §3.8) runs on ``--gallery full`` only, takes its
+  20 warm-up queries from the MVR set and is exploratory, like the spin set; ``--smoke`` is always the MVR smoke queries.
 - ``--variant b-dinov2|b-siglip2`` runs that open-weight model on the local GPU next to the main systems: the run needs the
   optional dependency group, a CUDA or Apple (MPS) GPU, the variant's image index (``bench index build --variant``) and
   ``prices.yaml -> gpu``; the model is loaded while the run is planned, before any paid call.
@@ -51,6 +52,7 @@ from benchmark.common.logging_setup import get_logger, setup_logging
 from benchmark.common.timestamps import timestamp_of
 from benchmark.config import (
     A_LARGE,
+    CUSTOMER_QUERY_SET,
     QUERY_SETS,
     VARIANT_IDS,
     Config,
@@ -170,6 +172,8 @@ def resolve_request(args: argparse.Namespace, config: Config) -> Request:
     gallery = args.gallery or config.defaults.gallery
     if args.smoke and gallery == "small-spin":
         raise ConfigError("--smoke cannot use --gallery small-spin: its queries are the MVR smoke queries")
+    if query_set == CUSTOMER_QUERY_SET and gallery != GALLERY_FULL:
+        raise ConfigError(f"the {CUSTOMER_QUERY_SET} query set runs on the full gallery only (DESIGN.md §3.8), not --gallery {gallery}")
     gallery = f"small-{query_set}" if gallery == "small" else gallery
     if gallery in GALLERIES and gallery != GALLERY_FULL and gallery != f"small-{query_set}":
         raise ConfigError(f"--gallery {gallery} does not go with the {query_set} query set")

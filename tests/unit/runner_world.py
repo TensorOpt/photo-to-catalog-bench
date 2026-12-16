@@ -359,6 +359,7 @@ def build_run_world(
     n_smoke: int = 2,
     large: bool = True,
     with_spin: bool = False,
+    with_customer: bool = False,
     pin_vlm: bool = True,
     billing_unit: str = "tokens",
     stubs: Stubs | None = None,
@@ -376,6 +377,8 @@ def build_run_world(
     write_queries(prepared, "mvr", measured=measured, warmup=warmup, smoke=smoke)
     if with_spin:
         write_queries(prepared, "spin", measured=query_ids("spin", n_measured))
+    if with_customer:
+        write_queries(prepared, "customer", measured=query_ids("customer", n_measured))
     config = pinned_config(root, large=large, billing_unit=billing_unit, pin_vlm=pin_vlm, warmup=n_warmup, smoke=n_smoke)
     write_prices(root)
     prices = load_prices(root / "prices.yaml")

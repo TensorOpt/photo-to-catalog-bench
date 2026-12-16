@@ -326,6 +326,7 @@ def test_untestable_family_member_stops_unless_allowed(tmp_path: Path) -> None:
     "config_args",
     [
         {"query_set": "spin"},
+        {"query_set": "customer"},  # exploratory even on the full gallery (DESIGN.md §6.5)
         {"gallery": "small-mvr"},
         {"run_mode": "smoke", "is_smoke": True},
     ],

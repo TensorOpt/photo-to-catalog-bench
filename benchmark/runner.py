@@ -58,6 +58,7 @@ from benchmark.common.timestamps import timestamp_of
 from benchmark.config import (
     A_LARGE,
     A_R_FAST,
+    CUSTOMER_QUERY_SET,
     OPEN_WEIGHT_VARIANTS,
     QUERY_SETS,
     SYSTEM_IDS,
@@ -73,6 +74,7 @@ from benchmark.config import (
 )
 from benchmark.datasets.layout import prepared_path
 from benchmark.datasets.prepared import (
+    GALLERY_FULL,
     PreparedDataError,
     QueryRow,
     check_rerank_guard,
@@ -888,6 +890,8 @@ def _plan(
     ``resolved_models`` its run recorded, which the loaded models must equal. ``ConfigError``,
     ``PreparedDataError`` or ``IndexIntegrityError`` when anything is wrong.
     """
+    if query_set == CUSTOMER_QUERY_SET and gallery != GALLERY_FULL:
+        raise ConfigError(f"the {CUSTOMER_QUERY_SET} query set runs on the {GALLERY_FULL} gallery only (DESIGN.md §3.8), not on {gallery!r}")
     prepared = prepared_path(config.paths.data_dir)
     meta = read_prepare_meta(prepared)
     active = _preflight(config, query_set, variants, meta)

@@ -9,7 +9,7 @@ re-run on the same inputs with the same seed gives byte-identical files.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -376,7 +376,7 @@ def build_mvr_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, confi
             Query(query_id, group, product_id, role_of[group], ref.dest, ref.view_id, ref.env_map, relative,
                   width, height, len(data), hashlib.sha512(data).hexdigest())
         )  # fmt: skip
-    _remove_unlisted(prepared_dir / "queries" / MVR_QUERY_SET, {f"{query.query_id}.jpg" for query in queries})
+    remove_unlisted(prepared_dir / "queries" / MVR_QUERY_SET, {f"{query.query_id}.jpg" for query in queries})
     mvr = gallery.mvr
     with_renders = {group for group, _model in mvr.renders}
     by_split = {
@@ -425,31 +425,39 @@ class SpinQueries:
     fetched_slice_exhausted: bool  # the fetched slice ended before ``max_queries`` groups gave a query
 
 
-def _perceptual_hash(path: Path) -> Any:
-    """``imagehash.phash(img, hash_size=8, highfreq_factor=4)`` of an image file after the colour and orientation
+def perceptual_hash_of(image: Image.Image) -> Any:
+    """``imagehash.phash(img, hash_size=8, highfreq_factor=4)`` of an image after the colour and orientation
     normalisation of DESIGN.md §3.6 (EXIF transpose, alpha onto white, RGB), the one recipe of the leakage check."""
+    return imagehash.phash(normalise_to_rgb(image), hash_size=8, highfreq_factor=4)
+
+
+def _perceptual_hash(path: Path) -> Any:
+    """:func:`perceptual_hash_of` an image file."""
     with Image.open(path) as image:
         image.load()
-        return imagehash.phash(normalise_to_rgb(image), hash_size=8, highfreq_factor=4)
+        return perceptual_hash_of(image)
 
 
-class _LeakageCheck:
-    """The pHash leakage check of DESIGN.md §3.4: a frame leaks when its hash is within ``phash_max_distance``
-    (Hamming) of any catalog image of its product. Catalog hashes are computed once, from the ``small`` files."""
+class LeakageCheck:
+    """The pHash leakage check of DESIGN.md §3.4: a photo leaks when its hash is within ``phash_max_distance``
+    (Hamming) of any catalog image of its product. Catalog hashes are computed once, from the ``small`` files that
+    ``file_of`` finds by image ID."""
 
-    def __init__(self, gallery: Gallery, max_distance: int) -> None:
-        self._gallery = gallery
+    def __init__(self, file_of: Callable[[str], Path], max_distance: int) -> None:
+        self._file_of = file_of
         self._max_distance = max_distance
         self._memo: dict[str, Any] = {}
 
     def _catalog_hash(self, image_id: str) -> Any:
         if image_id not in self._memo:
-            self._memo[image_id] = _perceptual_hash(self._gallery.images.file_of(image_id))
+            self._memo[image_id] = _perceptual_hash(self._file_of(image_id))
         return self._memo[image_id]
 
+    def rejects_hash(self, photo_hash: Any, image_ids: Sequence[str]) -> bool:
+        return any(photo_hash - self._catalog_hash(image_id) <= self._max_distance for image_id in image_ids)
+
     def rejects(self, frame: Path, image_ids: Sequence[str]) -> bool:
-        frame_hash = _perceptual_hash(frame)
-        return any(frame_hash - self._catalog_hash(image_id) <= self._max_distance for image_id in image_ids)
+        return self.rejects_hash(_perceptual_hash(frame), image_ids)
 
 
 def build_spin_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, config: Config) -> SpinQueries:
@@ -471,7 +479,7 @@ def build_spin_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, conf
     walk, fetched = candidates.walk, candidates.fetched
     spin_index = read_spin_index(raw_dir / SPIN_SOURCE_FILES["spins.csv.gz"])
     manifest = read_manifest(raw_dir / SOURCE_FILES["fetch_manifest.csv"])
-    leakage = _LeakageCheck(gallery, spin.phash_max_distance)
+    leakage = LeakageCheck(gallery.images.file_of, spin.phash_max_distance)
     exclusions: set[Exclusion] = set()
     picked: dict[str, tuple[str, SpinFrame]] = {}
     walked = 0
@@ -521,7 +529,7 @@ def build_spin_queries(gallery: Gallery, raw_dir: Path, prepared_dir: Path, conf
             SpinQuery(query_id, group, product_id, ROLE_MEASURED, source, frame.frame_index, spin_yaw_deg(frame), relative,
                       width, height, len(data), hashlib.sha512(data).hexdigest())
         )  # fmt: skip
-    _remove_unlisted(prepared_dir / "queries" / SPIN_QUERY_SET, {f"{query.query_id}.jpg" for query in queries})
+    remove_unlisted(prepared_dir / "queries" / SPIN_QUERY_SET, {f"{query.query_id}.jpg" for query in queries})
     logger.info("spin queries: %d from %d groups walked (slice of %d), %d rejected frames", len(queries), walked, len(fetched),
                 sum(e.entity == "spin_frame" for e in exclusions))  # fmt: skip
     return SpinQueries(
@@ -554,13 +562,18 @@ def _prepare_small(gallery: Gallery, image_id: str, prepared_dir: Path, quality:
     return _describe(prepared_dir, relative, normalised.size), True
 
 
+def encode_resized(image: Image.Image, long_side: int, quality: int) -> tuple[bytes, tuple[int, int]]:
+    """Resize an RGB image to ``long_side`` (no upscaling) and encode it as baseline JPEG without metadata."""
+    resized = resize_long_side(image, long_side)
+    return encode_jpeg(resized, quality), resized.size
+
+
 def _resized_jpeg(source: Path, long_side: int, quality: int) -> tuple[bytes, tuple[int, int]]:
     """Decode ``source``, normalise it (DESIGN.md §3.6), resize to ``long_side`` (no upscaling) and encode
     it as baseline JPEG without metadata: the one recipe of ``catalog_512`` images and query images."""
     with Image.open(source) as image:
         image.load()
-        resized = resize_long_side(normalise_to_rgb(image), long_side)
-    return encode_jpeg(resized, quality), resized.size
+        return encode_resized(normalise_to_rgb(image), long_side, quality)
 
 
 def _prepare_original(source: Path, image_id: str, prepared_dir: Path, config: Config) -> _File:
@@ -576,7 +589,7 @@ def _wants_original(product: Product, catalog_images: CatalogImagesConfig) -> bo
     return catalog_images.full == "original" or (catalog_images.small == "original" and bool(product.small_galleries))
 
 
-def _remove_unlisted(directory: Path, keep: set[str]) -> None:
+def remove_unlisted(directory: Path, keep: set[str]) -> None:
     """Delete what an earlier run left in ``directory`` that this run did not write (and the directory if empty)."""
     if not directory.is_dir():
         return
@@ -633,8 +646,8 @@ def prepare_catalog_images(gallery: Gallery, raw_dir: Path, prepared_dir: Path, 
             rows.append(CatalogImage(image_id, product.product_id, "small", **vars(small[image_id])))
             if wants:
                 rows.append(CatalogImage(image_id, product.product_id, "original", **vars(original.get(image_id, small[image_id]))))
-    _remove_unlisted(prepared_dir / _SMALL_DIR, {f"{image_id}.jpg" for image_id in small})
-    _remove_unlisted(prepared_dir / _ORIGINAL_DIR, {f"{image_id}.jpg" for image_id in original})
+    remove_unlisted(prepared_dir / _SMALL_DIR, {f"{image_id}.jpg" for image_id in small})
+    remove_unlisted(prepared_dir / _ORIGINAL_DIR, {f"{image_id}.jpg" for image_id in original})
     rows.sort(key=lambda row: (row.product_id, row.image_id, row.resolution))
     return CatalogImages(tuple(rows), re_encoded, len(set(wanted) - set(original)))
 
@@ -768,7 +781,7 @@ def _run_prepare(config: Config) -> Mapping[str, Any]:
         write_queries_csv((vars(query) | {"view_id": None, "env_map": None} for query in spin.queries), SPIN_QUERY_SET, prepared_dir)
     else:  # the set is off: nothing of an earlier run with it on stays behind
         (prepared_dir / queries_name(SPIN_QUERY_SET)).unlink(missing_ok=True)
-        _remove_unlisted(prepared_dir / "queries" / SPIN_QUERY_SET, set())
+        remove_unlisted(prepared_dir / "queries" / SPIN_QUERY_SET, set())
     write_exclusions_csv((vars(e) for e in exclusions), prepared_dir)
     write_prepare_meta(meta, prepared_dir)
     return meta

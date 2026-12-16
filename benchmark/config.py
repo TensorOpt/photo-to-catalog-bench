@@ -716,8 +716,9 @@ _MAX_TOKENS_FIELDS = ("max_tokens", "max_completion_tokens")
 RERANK_BILLED_FIELD: Mapping[str, str] = MappingProxyType({"tokens": "input_tokens", "search_units": "search_units"})
 _BILLING_UNITS = tuple(RERANK_BILLED_FIELD)
 _IMAGE_RESOLUTIONS = ("small", "original")
-#: The query sets (DESIGN.md §3.3, §3.4); ``queries_<set>.csv`` and ``defaults.query_set`` use these names.
-QUERY_SETS = ("mvr", "spin")
+#: The query sets (DESIGN.md §3.3, §3.4, §3.8); ``queries_<set>.csv`` and ``defaults.query_set`` use these names.
+CUSTOMER_QUERY_SET = "customer"
+QUERY_SETS = ("mvr", "spin", CUSTOMER_QUERY_SET)
 
 #: VLM fields shared by ``models.vlm`` and the overridable part of ``variants.a-large``.
 _VLM_OVERRIDABLE: dict[str, Parser[Any]] = {

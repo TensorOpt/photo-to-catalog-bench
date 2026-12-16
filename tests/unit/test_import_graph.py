@@ -201,6 +201,18 @@ ALLOWED_IMPORTS: dict[str, tuple[str, ...]] = {
         "benchmark.evaluation.stats",
         "benchmark.io_csv",
     ),
+    # The customer photo query set (DESIGN.md §3.8): fetches photos like fetch and builds queries like prepare.
+    "benchmark.datasets.customer": (
+        "benchmark.common",
+        "benchmark.config",
+        "benchmark.datasets.fetch",
+        "benchmark.datasets.images",
+        "benchmark.datasets.layout",
+        "benchmark.datasets.prepare",
+        "benchmark.datasets.prepared",
+        "benchmark.io_csv",
+        "benchmark.providers.inference",
+    ),
     # The two paid verification checks (DESIGN.md §2, §9.3): they call the connectors directly.
     "benchmark.verify": (
         "benchmark.common",

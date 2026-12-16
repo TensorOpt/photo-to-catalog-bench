@@ -247,7 +247,7 @@ def _manifest_row(obj: SelectedObject, size: int | None) -> dict[str, str]:
 # --- workers ---------------------------------------------------------------------------------
 
 
-class _Clients:
+class Clients:
     """``workers`` long-lived threads and one :class:`HttpClient` per thread, never shared (DESIGN.md
     §3.1); the connections persist across the stages of a fetch."""
 
@@ -274,8 +274,8 @@ class _Clients:
             client.close()
 
 
-def _map(
-    clients: _Clients, items: Sequence[_T], work: Callable[[HttpClient, _T], _R]
+def map_on_workers(
+    clients: Clients, items: Sequence[_T], work: Callable[[HttpClient, _T], _R]
 ) -> list[_R | ProviderError]:
     """Run ``work`` over ``items`` on the worker threads, in input order; a failed request is returned as
     its :class:`ProviderError` in place of the result (other exceptions propagate)."""
@@ -363,7 +363,7 @@ def run_fetch(
     raw = raw_path(config.paths.data_dir)
     listings_dir = raw / LISTINGS_CACHE_DIR
     base_url, workers = config.dataset.s3_base_url, config.http.fetch_workers
-    clients = _Clients(client_factory or default_client_factory(config), workers)
+    clients = Clients(client_factory or default_client_factory(config), workers)
     try:
         _fetch_metadata(config, clients, raw, listings_dir)
         try:
@@ -375,16 +375,16 @@ def run_fetch(
         clients.close()
 
 
-def _fetch_metadata(config: Config, clients: _Clients, raw: Path, listings_dir: Path) -> None:
+def _fetch_metadata(config: Config, clients: Clients, raw: Path, listings_dir: Path) -> None:
     base_url = config.dataset.s3_base_url
     keys = [*METADATA_ARCHIVES, MVR_KEY, IMAGES_METADATA_KEY]
     if config.dataset.spin.max_queries > 0:
         keys.append(SPINS_METADATA_KEY)
-    listed = _map(clients, keys, lambda client, key: _exact(load_or_list(client, base_url, key, listings_dir), key))
+    listed = map_on_workers(clients, keys, lambda client, key: _exact(load_or_list(client, base_url, key, listings_dir), key))
     objects = [item for item in listed if isinstance(item, S3Object)]
     if len(objects) != len(keys):
         raise FetchError("could not list the archives and metadata; nothing to select from")
-    sizes = _map(clients, objects, lambda client, obj: _fetch_object(client, base_url, obj.key, obj.size, raw / obj.key))
+    sizes = map_on_workers(clients, objects, lambda client, obj: _fetch_object(client, base_url, obj.key, obj.size, raw / obj.key))
     if any(isinstance(result, ProviderError) for result in sizes):
         raise FetchError("could not download the archives and metadata; run fetch again to resume")
     for archive in METADATA_ARCHIVES:
@@ -392,12 +392,12 @@ def _fetch_metadata(config: Config, clients: _Clients, raw: Path, listings_dir: 
 
 
 def _fetch_selection(
-    selection: FetchSelection, clients: _Clients, base_url: str, workers: int, raw: Path, listings_dir: Path, walk_window: int
+    selection: FetchSelection, clients: Clients, base_url: str, workers: int, raw: Path, listings_dir: Path, walk_window: int
 ) -> None:
     objects = selection.objects
     others = [obj for obj in objects if obj.kind != KIND_RENDER]
     prefixes = sorted({_listing_prefix(obj) for obj in others})
-    listed = _map(clients, prefixes, lambda client, prefix: load_or_list(client, base_url, prefix, listings_dir))
+    listed = map_on_workers(clients, prefixes, lambda client, prefix: load_or_list(client, base_url, prefix, listings_dir))
     if any(isinstance(result, ProviderError) for result in listed):
         raise FetchError("could not list the objects of the selection; run fetch again to resume")
     sizes = {obj.key: obj.size for result in listed if not isinstance(result, ProviderError) for obj in result}
@@ -429,7 +429,7 @@ def _fetch_selection(
             range_url_key=RENDER_ARCHIVE_KEY if obj.kind == KIND_RENDER else None, range_start=offset,
         )  # fmt: skip
 
-    results = _map(clients, present, download)
+    results = map_on_workers(clients, present, download)
     failed = {task[0].key for task, result in zip(present, results, strict=True) if isinstance(result, ProviderError)}
     manifest_path = raw / MANIFEST_NAME
     rows = read_manifest(manifest_path)
@@ -445,7 +445,7 @@ def _fetch_selection(
 
 
 def _render_members(
-    selection: FetchSelection, clients: _Clients, base_url: str, workers: int, listings_dir: Path, archive_size: int,
+    selection: FetchSelection, clients: Clients, base_url: str, workers: int, listings_dir: Path, archive_size: int,
     walk_window: int,
 ) -> dict[str, tuple[int, int]]:  # fmt: skip
     """Build (or resume) the member index of the render archive and look up the selected renders."""

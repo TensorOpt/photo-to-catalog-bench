@@ -95,7 +95,11 @@ def difference_rows(summary: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return chosen
 
 
-_PHOTOS_IN_WORDS = {"mvr": "computer renders of the catalog products", "spin": "studio photos of the catalog products"}
+_PHOTOS_IN_WORDS = {
+    "mvr": "computer renders of the catalog products",
+    "spin": "studio photos of the catalog products",
+    "customer": "photos that customers posted with their reviews",
+}
 _GALLERY_IN_WORDS = {
     "full": "searched against the whole catalog",
     "small-mvr": "searched against a smaller part of the catalog",

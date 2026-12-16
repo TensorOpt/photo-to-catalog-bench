@@ -69,6 +69,32 @@ def test_the_query_photo_limitation_follows_the_query_set() -> None:
         query_photo_limitation("other")
 
 
+CUSTOMER_PHOTOS_TEXT = (
+    "The test photos were posted by customers with their Amazon reviews. They were checked by an AI model before any "
+    "search, and only photos in which the product can be recognised were kept, so the set is easier than everything "
+    "customers would send. People who photograph a product for a review already own it and often show it in use or in "
+    "its packaging; someone searching for a product may photograph it differently. The photos are public and may be in "
+    "the training data of the models."
+)
+
+
+def test_the_customer_limitation_is_the_text_of_design_section_8() -> None:
+    assert query_photo_limitation("customer") == CUSTOMER_PHOTOS_TEXT
+    assert CUSTOMER_PHOTOS_TEXT in (Path(__file__).resolve().parents[2] / "DESIGN.md").read_text(encoding="utf-8")
+
+
+def test_the_customer_report_says_who_took_the_photos_and_shows_no_p_values(tmp_path: Path) -> None:
+    def mutate(summary: dict[str, Any]) -> None:
+        summary["query_set"] = "customer"
+
+    _, text = _build(tmp_path, mutate)
+    main, appendix = text.split("# Technical appendix")
+    assert "photos that customers posted with their reviews, searched against the whole catalog" in main.split("## Results")[0]
+    for section in (main, appendix):
+        assert CUSTOMER_PHOTOS_TEXT in section
+    assert "renders" not in main and "Query set: customer" in appendix
+
+
 @pytest.mark.parametrize("query_set", ["mvr", "spin"])
 def test_both_sections_carry_the_same_query_photo_text(tmp_path: Path, query_set: str) -> None:
     def mutate(summary: dict[str, Any]) -> None:

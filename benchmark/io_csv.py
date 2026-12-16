@@ -113,6 +113,12 @@ EXCLUSIONS_HEADER: tuple[str, ...] = ("entity", "id", "reason")
 
 GROUPS_HEADER: tuple[str, ...] = ("group_id", "product_id")
 
+#: ``bench data customer`` (DESIGN.md §3.8): the candidates it fetches below ``data/raw/customer_photos/`` and the record it
+#: writes below ``data/prepared/``.
+CUSTOMER_CANDIDATES_NAME = "candidates.csv"
+CUSTOMER_META_NAME = "customer_meta.json"
+CUSTOMER_CANDIDATES_HEADER: tuple[str, ...] = ("position", "group_id", "product_id", "asin", "url", "file", "status")
+
 QUERIES_HEADER: tuple[str, ...] = (
     "query_id", "group_id", "product_id", "role", "source_path", "view_id", "env_map", "frame_index", "yaw_deg",
     "query_path", "width", "height", "bytes", "sha512",
@@ -712,6 +718,16 @@ def write_queries_csv(rows: Iterable[Mapping[str, Any]], query_set: str, output_
         raise ValueError(f"unknown query set {query_set!r}, expected one of {list(QUERY_SETS)}")
     ordered = sorted(rows, key=lambda row: row["query_id"])
     return _write_table(QUERIES_HEADER, ordered, queries_name(query_set), output_dir)
+
+
+def write_customer_candidates_csv(rows: Iterable[Mapping[str, Any]], output_dir: str | Path) -> Path:
+    """Write ``candidates.csv`` of ``bench data customer`` (DESIGN.md §3.8) in the order given (the order of the walk)."""
+    return _write_table(CUSTOMER_CANDIDATES_HEADER, rows, CUSTOMER_CANDIDATES_NAME, output_dir)
+
+
+def write_customer_meta(meta: Mapping[str, Any], output_dir: str | Path) -> Path:
+    """Write ``customer_meta.json``: sorted keys, indented, no NaN, ending with a newline."""
+    return _write_json_document(meta, CUSTOMER_META_NAME, output_dir)
 
 
 #: File name of the record that marks a finished prepare (DESIGN.md §3.7).

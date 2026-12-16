@@ -44,6 +44,7 @@ dependencies = []
 data-fetch = "python -m scripts.data_fetch {args}"
 fetch-probe = "python -m scripts.fetch_probe {args}"
 data-prepare = "python -m scripts.data_prepare {args}"
+data-customer = "python -m scripts.data_customer {args}"
 cache-stats = "python -m scripts.cache_stats {args}"
 cache-purge = "python -m scripts.cache_purge {args}"
 cache-verify = "python -m scripts.cache_verify {args}"

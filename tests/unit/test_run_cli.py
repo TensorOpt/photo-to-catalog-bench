@@ -106,6 +106,11 @@ INVALID = [
     ["--query-set", "spin", "--gallery", "small-mvr"],
     ["--gallery", "small-spin"],  # the default query set is mvr
     ["--smoke", "--query-set", "spin"],
+    ["--smoke", "--query-set", "customer"],
+    ["--query-set", "customer", "--gallery", "small"],  # the customer set has no small gallery (DESIGN.md §3.8)
+    ["--query-set", "customer", "--gallery", "small-mvr"],
+    ["--query-set", "customer", "--gallery", "small-spin"],
+    ["--materialize", "X", "--query-set", "customer"],
     ["--smoke", "--gallery", "small-spin"],
     ["--smoke", "--confirm-cost"],
     ["--smoke", "--estimate-from", "X"],
@@ -206,6 +211,19 @@ def test_a_measured_run_prints_the_estimate_and_stops_without_confirm_cost(cli: 
         assert cli.main() == 0
     assert f"{PER_QUERY_TOTAL:.4f} USD" in caplog.text and "--confirm-cost" in caplog.text and "6 queries + 3 warm-up" in caplog.text
     assert cli.calls == calls and len(cli.runs) == 1  # nothing ran
+
+
+@pytest.mark.parametrize("arguments", [["--query-set", "customer"], ["--query-set", "customer", "--gallery", "full"]])
+def test_a_customer_run_estimates_from_the_mvr_smoke_run_and_counts_its_queries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, arguments: list[str]
+) -> None:
+    cli = Cli(tmp_path, monkeypatch, with_customer=True, n_measured=6)
+    cli.main("--smoke")
+    calls = cli.calls
+    with caplog.at_level(logging.INFO):
+        assert cli.main(*arguments) == 0
+    assert f"{PER_QUERY_TOTAL:.4f} USD" in caplog.text and "6 queries + 3 warm-up" in caplog.text
+    assert cli.calls == calls and len(cli.runs) == 1  # stopped at the estimate
 
 
 def test_a_measured_run_with_confirm_cost_runs_in_write_only_mode_after_the_estimate(cli: Cli, caplog: pytest.LogCaptureFixture) -> None:

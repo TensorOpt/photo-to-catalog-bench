@@ -21,6 +21,12 @@ STATUS_ABSENT = "absent"
 STATUSES = (STATUS_OK, STATUS_ABSENT)
 
 MANIFEST_NAME = "fetch_manifest.csv"
+#: The files of ``bench data customer`` below ``data/raw/`` (DESIGN.md §3.8): the review matches (input), the
+#: photos it fetches and the labels the reader writes (``candidates.csv`` is named in ``io_csv``).
+CUSTOMER_RAW_DIR = "customer_photos"
+CUSTOMER_MATCHES_DIR = "matches"
+CUSTOMER_PHOTOS_DIR = "photos"
+CUSTOMER_LABELS_NAME = "labels.csv"
 #: Where fetch saves every ``ListObjectsV2`` result and the render member index.
 LISTINGS_CACHE_DIR = "s3_listings"
 

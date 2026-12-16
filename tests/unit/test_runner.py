@@ -96,6 +96,18 @@ def test_a_spin_run_has_a_frame_and_no_view_and_takes_its_warmup_from_the_mvr_qu
     assert run_config_of(world.only_run())["query_set"] == "spin"
 
 
+def test_a_customer_run_has_no_view_and_no_frame_and_takes_its_warmup_from_the_mvr_queries(tmp_path: Path) -> None:
+    world = build_run_world(tmp_path, with_customer=True)
+    world.run(query_set="customer")
+    rows = read_csv_rows(next(world.only_run().glob("per_query_*.csv")))
+    assert all(row["view_id"] == "" and row["frame_index"] == "" for row in rows)
+    assert sorted(row["query_id"] for row in rows) == sorted(f"customer-{i:016x}" for i in range(6))
+    warm_ups = {call["query_id"] for call in read_jsonl(next(world.only_run().glob("calls_*.jsonl"))) if call["phase"] == "warmup"}
+    assert warm_ups == set(world.warmup)
+    config = run_config_of(world.only_run())
+    assert (config["query_set"], config["gallery"], config["run_mode"]) == ("customer", "full", "measured")
+
+
 def test_per_query_rows_and_header_follow_the_schema_and_the_stub_records(world: RunWorld) -> None:
     world.run()
     path = next(world.only_run().glob("per_query_*.csv"))
