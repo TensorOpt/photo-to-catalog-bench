@@ -16,7 +16,7 @@ photo-to-catalog-bench measures how well three ways of finding a catalog product
 
 - `DESIGN.md` is the source of truth for architecture, methodology and decisions. Read the relevant sections before changing code. When code and `DESIGN.md` disagree on a name or schema, `DESIGN.md` wins.
 - `docs/data-notes.md` holds the findings of the `DESIGN.md` section 2 checks and of every probe.
-- `docs/owner-handoff.md` orders the remaining local, paid and manual steps (API checks, VLM pin, prices, index builds, smoke and measured runs) with their commands and what to record.
+- `docs/owner-handoff.md` orders the local, paid and manual steps (API checks, VLM pin, prices, index builds, smoke and measured runs) with their commands and what to record. All have run; it stays as the reference for a rerun.
 - `PLAN.md` holds the task plan and its status. Each task has a Jira ticket under epic [TO-216](https://crsw.atlassian.net/browse/TO-216); the plan id (for example `M1.T3`) and the Jira key (for example `TO-220`) name the same task.
 - Agent roles are in `.claude/agents/`: `fable` (architect, auditor), `opus` (planner, reviewer), `sonnet` (developer).
 - Start sessions with `claude --agent fable`, so the main thread is the architect and can delegate to `opus` and `sonnet`.

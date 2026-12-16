@@ -1,6 +1,6 @@
 # Owner handoff: the local, paid and manual steps
 
-This guide is for Claude Code running on the owner's machine. It lists the steps that are left after the code is done (Jira TO-232 and TO-245 to TO-249), in order, with the exact commands, what to record and where. `CLAUDE.md` (Guardrails, Commands) and `DESIGN.md` stay the source of truth; this file only orders the steps.
+This guide is for Claude Code running on the owner's machine. It lists the steps that followed the code, kept as the reference for a rerun (Jira TO-232 and TO-245 to TO-249), in order, with the exact commands, what to record and where. `CLAUDE.md` (Guardrails, Commands) and `DESIGN.md` stay the source of truth; this file only orders the steps.
 
 Where things stand (2026-12-16, from `docs/data-notes.md`): steps 0 to 5 have run (data, API checks, VLM pin, the four Cohere indexes, smoke runs, the confirmatory measured run), and from step 6 the spin run, the `small` gallery run, the `a-large` run, the caption variability run and the open-weight run (`b-dinov2`, `b-siglip2`, `small` gallery, `20261216T071351Z`). `replay` of the main run ran (`20261215T233545Z`, same results). The reports are in `results/`. The steps below stay as the reference for a rerun.
 
@@ -84,7 +84,7 @@ And in `prices.yaml`, with `source` and `looked_up` on every entry: `embed-v5.0-
 
 ## Step 2: pin the VLM (TO-246)
 
-The owner chooses the VLM the target platform deploys. Fill `models.vlm.provider` (`openai`, `anthropic` or `gemini`), `model_id`, `base_url`, and check item 9: the token-limit field (`max_tokens_field`), whether `temperature: 0` is accepted (else `null`), reasoning settings in `extra_params`. Rename the `PIN_BEFORE_RUN` entry in `prices.yaml` to the model ID and fill `input` and `output`. Optional: `variants.a-large.model_id`, and its price.
+The owner chooses the VLM the target platform deploys or, without a target deployment, a mid-range model (`DESIGN.md` §4.2). Fill `models.vlm.provider` (`openai`, `anthropic` or `gemini`), `model_id`, `base_url`, and check item 9: the token-limit field (`max_tokens_field`), whether `temperature: 0` is accepted (else `null`), reasoning settings in `extra_params`. Rename the `PIN_BEFORE_RUN` entry in `prices.yaml` to the model ID and fill `input` and `output`. Optional: `variants.a-large.model_id`, and its price.
 
 There is no separate VLM check command: the 20 test captions of item 9 are the smoke run's captions (step 4), which stops with exit 1 on an empty caption. Record the item 9 findings in `docs/data-notes.md`. No `PIN_BEFORE_RUN` may remain.
 

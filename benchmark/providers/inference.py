@@ -1176,7 +1176,8 @@ class CohereReranker(_CohereConnector, RerankClient):
 
 # --- VLM captioner connectors (DESIGN.md §4.2, §5.6, §10.3) ----------------------------------
 
-#: The Anthropic facts below are confirmed by real runs (docs/data-notes.md, item 9). Those of OpenAI and
+#: The Anthropic facts below are confirmed by real runs (docs/data-notes.md, item 9), except the stop reasons
+#: ``refusal`` and ``stop_sequence``, which no run returned. Those of OpenAI and
 #: Gemini come from their public documentation and were never called: check them before pinning such a
 #: model (DESIGN.md §2 item 9). Each sits in one named place, so a correction edits one line.
 
@@ -1224,7 +1225,7 @@ class _StopMap:
         return None
 
 
-#: The mappings of DESIGN.md §5.6, confirmed against the pinned provider in DESIGN.md §2 item 9.
+#: The mappings of DESIGN.md §5.6, from the documentation; real runs returned ``end_turn`` and ``max_tokens`` only.
 _OPENAI_STOPS = _StopMap(frozenset({"stop"}), frozenset({"length"}), frozenset({"content_filter"}))
 _ANTHROPIC_STOPS = _StopMap(frozenset({"end_turn", "stop_sequence"}), frozenset({"max_tokens"}), frozenset({"refusal"}))
 _GEMINI_STOPS = _StopMap(
