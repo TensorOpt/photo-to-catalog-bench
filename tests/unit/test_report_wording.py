@@ -169,3 +169,42 @@ def test_the_siglip2_limitation_is_absent_without_the_variant(variants: list[str
     items = _limitations_with_variants(variants)
     assert not any("b-siglip2" in item for item in items)
     assert len(items) == len(_limitations_with_variants([]))
+
+
+CUSTOMER_LICENCE_PARAGRAPH = (
+    "The query photos come from the Amazon Reviews 2023 dataset (McAuley Lab, UC San Diego), which states no licence. The "
+    "rights stay with the people who took the photos. They are used here for research only; the photo set is not "
+    "redistributed, and only the few examples above are shown."
+)
+RENDER_LISTING = "the listing the photo was made from"
+CUSTOMER_LISTING = "the listing the photo was posted for"
+RENDER_QUERY_COUNT = "**Query count is limited** by the number of ABO groups with 3D models. Small accuracy differences may be undetectable."
+CUSTOMER_QUERY_COUNT = (
+    "**Query count is limited** to one photo per relevance group and about 1,000 photos in total. Small accuracy "
+    "differences may be undetectable."
+)
+
+
+@pytest.mark.parametrize("query_set", ["mvr", "spin", "customer"])
+def test_listing_query_count_and_licence_follow_the_query_set(tmp_path: Path, query_set: str) -> None:
+    def mutate(summary: dict[str, Any]) -> None:
+        summary["query_set"] = query_set
+
+    report_dir, text = _build(tmp_path, mutate)
+    html = (report_dir / "examples.html").read_text(encoding="utf-8")
+    customer = query_set == "customer"
+    listing, other = (CUSTOMER_LISTING, RENDER_LISTING) if customer else (RENDER_LISTING, CUSTOMER_LISTING)
+    for page in (text, html):
+        assert listing in page and other not in page
+    assert (CUSTOMER_QUERY_COUNT in text) is customer
+    assert (RENDER_QUERY_COUNT in text) is not customer
+    assert (CUSTOMER_LICENCE_PARAGRAPH in text) is customer
+    assert "non-commercial, under CC BY-NC 4.0" in text
+
+
+def test_the_customer_licence_paragraph_follows_the_abo_licence(tmp_path: Path) -> None:
+    def mutate(summary: dict[str, Any]) -> None:
+        summary["query_set"] = "customer"
+
+    _, text = _build(tmp_path, mutate)
+    assert text.index("non-commercial, under CC BY-NC 4.0") < text.index(CUSTOMER_LICENCE_PARAGRAPH)

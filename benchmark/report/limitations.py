@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import TypeVar
+
 from benchmark.report.formatting import ReportError
+
+_T = TypeVar("_T")
 
 #: DESIGN.md §8, "Query photos", by the run's query set.
 QUERY_PHOTOS = {
@@ -42,9 +47,55 @@ RELISTED_COPIES = (
 )
 
 
+#: DESIGN.md §7.1 item 4, §7.2: how the report names the listing that the query photo belongs to, by query set.
+CORRECT_LISTING = {
+    "mvr": "the listing the photo was made from",
+    "spin": "the listing the photo was made from",
+    "customer": "the listing the photo was posted for",
+}
+
+#: DESIGN.md §8, "Query count is limited", after the bold lead-in, by query set.
+QUERY_COUNT = {
+    "mvr": "by the number of ABO groups with 3D models. Small accuracy differences may be undetectable.",
+    "spin": "by the number of ABO groups with 3D models. Small accuracy differences may be undetectable.",
+    "customer": "to one photo per relevance group and about 1,000 photos in total. Small accuracy differences may be undetectable.",
+}
+
+#: DESIGN.md §8, the paragraph after the list; the second paragraph follows it only for ``customer``.
+PHOTO_LICENCE = {
+    "mvr": None,
+    "spin": None,
+    "customer": (
+        "The query photos come from the Amazon Reviews 2023 dataset (McAuley Lab, UC San Diego), which states no licence. "
+        "The rights stay with the people who took the photos. They are used here for research only; the photo set is not "
+        "redistributed, and only the few examples above are shown."
+    ),
+}
+
+
+def _for_query_set(texts: Mapping[str, _T], query_set: str) -> _T:
+    """The entry of ``query_set`` in ``texts``; an unknown query set is an error."""
+    try:
+        return texts[query_set]
+    except KeyError:
+        raise ReportError(f"summary.json: unknown query set {query_set!r}; expected one of {sorted(texts)}") from None
+
+
 def query_photo_limitation(query_set: str) -> str:
     """The query-photo limitation of ``query_set``; an unknown query set is an error."""
-    try:
-        return QUERY_PHOTOS[query_set]
-    except KeyError:
-        raise ReportError(f"summary.json: unknown query set {query_set!r}; expected one of {sorted(QUERY_PHOTOS)}") from None
+    return _for_query_set(QUERY_PHOTOS, query_set)
+
+
+def correct_listing(query_set: str) -> str:
+    """How the examples name the listing the photo belongs to."""
+    return _for_query_set(CORRECT_LISTING, query_set)
+
+
+def query_count_limitation(query_set: str) -> str:
+    """The "Query count is limited" item of ``query_set``."""
+    return f"**Query count is limited** {_for_query_set(QUERY_COUNT, query_set)}"
+
+
+def photo_licence(query_set: str) -> str | None:
+    """The paragraph about the rights to the query photos, or None when the set adds none."""
+    return _for_query_set(PHOTO_LICENCE, query_set)

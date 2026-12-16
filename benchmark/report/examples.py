@@ -18,6 +18,7 @@ import jinja2
 from benchmark.config import EXAMPLE_BUCKETS, EXAMPLE_SYSTEMS
 from benchmark.io_csv import write_bytes_atomic
 from benchmark.report.formatting import ReportError, md_escape, table
+from benchmark.report.limitations import correct_listing
 
 ASSETS_DIR = "assets"
 REFUSED_CAPTION = "[caption refused by the model]"
@@ -102,7 +103,7 @@ def caption_markdown(example: Mapping[str, Any]) -> str:
 
 
 def other_listings(example: Mapping[str, Any]) -> int:
-    """How many other listings the query's group holds besides the one the photo was made from."""
+    """How many other listings the query's group holds besides the one the photo belongs to (see ``correct_listing``)."""
     return int(example["group_size"]) - 1
 
 
@@ -146,7 +147,7 @@ def examples_markdown(summary: Mapping[str, Any], images: Mapping[str, Image]) -
         lines += [table(["System", "1st", "2nd", "3rd"], rows), ""]
         note = f" Its group has {other_listings(example)} other listing(s)." if other_listings(example) > 0 else ""
         lines += [
-            (f"Correct product (the listing the photo was made from): {md_escape(correct)} "
+            (f"Correct product ({correct_listing(summary['query_set'])}): {md_escape(correct)} "
             f"(`{example['correct_product_id']}`) "
             f"![]({ASSETS_DIR}/{images[example['correct_image_path']].name}).{note}"),
             "",
@@ -187,7 +188,7 @@ body { font-family: sans-serif; margin: 2em; max-width: 70em; }
 <span{% if slot.relevant %} class="correct"{% endif %}>{{ slot.text }}</span></div>
 {% else %}<div class="slot none">{{ no_result }}</div>
 {% endfor %}</div>
-{% endfor %}<p>Correct product (the listing the photo was made from): {{ example.correct_name }} ({{ example.correct_id }})
+{% endfor %}<p>Correct product ({{ correct_listing }}): {{ example.correct_name }} ({{ example.correct_id }})
 {% if example.others %}<br>Its group has {{ example.others }} other listing(s).{% endif %}</p>
 <div class="photo"><img src="{{ example.correct_uri }}" alt="correct product"></div>
 </div>
@@ -216,6 +217,7 @@ def examples_html(summary: Mapping[str, Any], images: Mapping[str, Image]) -> st
         "run_id": summary["run_id"],
         "rule": selection_rule(summary),
         "no_result": NO_RESULT,
+        "correct_listing": correct_listing(summary["query_set"]),
         "buckets": [
             {"label": BUCKET_LABELS[b], "size": sizes[b], "shown": sum(1 for e in examples if e["bucket"] == b)}
             for b in BUCKET_LABELS

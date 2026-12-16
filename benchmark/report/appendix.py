@@ -33,6 +33,8 @@ from benchmark.report.formatting import (
 from benchmark.report.limitations import (
     CAPTIONS_NOT_REPEATABLE,
     RELISTED_COPIES,
+    photo_licence,
+    query_count_limitation,
     query_photo_limitation,
 )
 from benchmark.report.settings import (
@@ -62,7 +64,7 @@ SIGLIP2_UPSCALING = (
     "reduced to it. Its accuracy may be higher with larger catalog images."
 )
 
-LIMITATIONS_AFTER_QUERY_PHOTOS = (
+LIMITATIONS_BEFORE_QUERY_COUNT = (
     ("**Catalog text is rich** (brand, model, bullet points). Many real catalogs have only part numbers and terse specs, "
     "which would hurt A, A+R and C."),
     ("**One embedding model** for all main systems. Other models will give other numbers; the point of the benchmark is the "
@@ -71,14 +73,14 @@ LIMITATIONS_AFTER_QUERY_PHOTOS = (
     CATALOG_IMAGES_SMALL,
     ("**The systems index their catalog differently** (one vector per image with max-sim for B, one text vector per product "
     "for A, A+R and C), as each would in a typical implementation."),
-    "**Query count is limited** by the number of ABO groups with 3D models. Small accuracy differences may be undetectable.",
-    "**Open-weight variant costs are a range** and depend on traffic.",
 )
+
+OPEN_WEIGHT_COSTS = "**Open-weight variant costs are a range** and depend on traffic."
 
 #: The systems whose tokens and billed units the appendix lists (DESIGN.md §7.2).
 TOKEN_SYSTEMS = ("A", "A+R")
 
-LICENCE = (
+ABO_LICENCE = (
     "The data (Amazon Berkeley Objects) is treated as non-commercial, under CC BY-NC 4.0 terms: the bucket's files say "
     "CC BY 4.0, the AWS registry says CC BY-NC 4.0, and the owner decided to apply the stricter terms."
 )
@@ -480,11 +482,19 @@ def limitations(summary: Mapping[str, Any]) -> list[str]:
         f"**Query photos:** {query_photo_limitation(summary['query_set'])}",
         f"**Captions are not repeatable.** {CAPTIONS_NOT_REPEATABLE}",
         f"**Re-listed copies count as wrong.** {RELISTED_COPIES}",
-        *LIMITATIONS_AFTER_QUERY_PHOTOS,
+        *LIMITATIONS_BEFORE_QUERY_COUNT,
+        query_count_limitation(summary["query_set"]),
+        OPEN_WEIGHT_COSTS,
     ]
     if "b-siglip2" in summary["manifest"]["variants"]:
         items.insert(items.index(CATALOG_IMAGES_SMALL) + 1, SIGLIP2_UPSCALING)
     return items
+
+
+def _licence(summary: Mapping[str, Any]) -> list[str]:
+    """The licence paragraphs after the limitations: the ABO data, then the query photos when the set has its own."""
+    photos = photo_licence(summary["query_set"])
+    return [ABO_LICENCE] if photos is None else [ABO_LICENCE, "", photos]
 
 
 def appendix(summary: Mapping[str, Any], related_runs: Sequence[str], run_links: Mapping[str, str]) -> str:
@@ -508,5 +518,5 @@ def appendix(summary: Mapping[str, Any], related_runs: Sequence[str], run_links:
         parts += [note, ""]
     for index, (title, body) in enumerate(sections, start=1):
         parts += [f"## A{index}. {title}", "", *body]
-    parts += [f"## A{len(sections) + 1}. Limitations", "", *(f"- {item}" for item in limitations(summary)), "", LICENCE, ""]
+    parts += [f"## A{len(sections) + 1}. Limitations", "", *(f"- {item}" for item in limitations(summary)), "", *_licence(summary), ""]
     return "\n".join(parts)
