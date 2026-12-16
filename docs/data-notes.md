@@ -629,6 +629,24 @@ So MPS gives correct vectors; the small differences are why vectors of different
 
 The estimates leave out reading, caching and indexing, and a build of many hours may slow down from heat.
 
+## One OpenMP runtime in the `gpu` environment on macOS (measured 2026-12-16)
+
+torch 2.15.0 and faiss-cpu 1.16.1 (macOS wheels, Python 3.13, Apple M1 Pro) each ship a `libomp.dylib`.
+
+**Crash.** `hatch run gpu:index-build --index image --gallery small-mvr --variant b-dinov2` died with exit 245 (segmentation fault) while loading the model. The stack was in libomp (`__kmp_suspend_64`), under the worker threads of transformers' `_materialize_copy`. With torch imported before faiss the process stops with `OMP: Error #15` (two runtimes initialised). The timing probe of the section above did not hit this: it used torch and transformers but did not load faiss in the same process, so it did not exercise both libraries together as the index build does. That is the explanation that fits, not a separate test of it.
+
+**Fix.** Replace `faiss/.dylibs/libomp.dylib` by a relative link to `../../torch/lib/libomp.dylib`. Every OpenMP symbol faiss needs is in torch's copy. With the link, 9 of 9 model loads passed in three import orders (none, faiss first, torch first). `KMP_DUPLICATE_LIB_OK` was not used: OpenMP documents that it can give wrong results silently. `scripts/link_openmp.py` does it, run by hatch as a post-install command of the `gpu` environment on macOS (hatch 1.14.1 runs post-install commands once, at creation, after the project and its `open-weight` feature are installed). After `hatch env remove gpu` and a fresh creation the link was there and `scratch/omp_probe.py none`, `faiss` and `torch` each exited 0 and printed `loaded` and `search [0 1 2]`. If faiss-cpu is reinstalled into an existing `gpu` environment, run `hatch run gpu:python -m scripts.link_openmp` again, or remove the environment.
+
+**Results do not change, apart from the thread count.** 600 searches of 200 results over the two `small-mvr` Cohere indexes:
+
+| Environment | Against `eval` |
+|---|---|
+| Shared copy, torch not imported | byte-identical |
+| Shared copy, torch imported | scores differ by at most 1.2e-7; 723 of 120,000 ranked positions differ |
+| `eval` with `OMP_NUM_THREADS=8` | byte-identical to the shared copy with torch imported |
+
+The difference comes from torch lowering the OpenMP thread count of the process from 10 (faiss alone) to 8, not from the shared library. A replay loads no torch, so to compare its rankings byte for byte with an open-weight run, set `OMP_NUM_THREADS` to that run's thread count (`DESIGN.md` §5.9).
+
 ## Replay of the main run, `20261215T233545Z` (2026-12-16)
 
 `bench replay --run 20261215T150512Z`, its first use on a real run: exit 0, 1,164 queries searched again from the recorded captions and vectors in about 3 minutes, no model call, $0. `result_{ts}.csv` is byte-identical to the source's, and `analyze` gives the same numbers in every block; only the run ID, the replay fields, the manifest, the spend (0) and the variability block (not passed) differ. So the published accuracy results follow from the recorded vectors and indexes alone.

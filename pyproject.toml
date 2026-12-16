@@ -61,6 +61,12 @@ report = "python -m scripts.report {args}"
 template = "eval"
 features = ["open-weight"]
 
+# On macOS the torch and faiss-cpu wheels each ship a libomp.dylib and loading a model with both crashes;
+# after the project and its open-weight feature are installed (once, at creation), faiss gets a link to
+# torch's copy (DESIGN.md §9.1, scripts/link_openmp.py).
+[tool.hatch.envs.gpu.overrides]
+platform.macos.post-install-commands = ["python -m scripts.link_openmp"]
+
 # dev environment: tests, lint, type check (run by CI).
 [tool.hatch.envs.dev]
 dependencies = [
