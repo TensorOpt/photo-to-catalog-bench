@@ -1,8 +1,12 @@
 # Photo-to-Catalog Retrieval Benchmark: Caption-then-Search vs. Visual Search vs. Cross-Modal Search
 
-Status: design v2.8.72, ready for implementation after the section 2 checks
+Status: design v2.8.73, ready for implementation after the section 2 checks
 Owner: TensorOpt (Laszlo)
 Suggested repo: `TensorOpt/photo-to-catalog-bench`
+
+### Changes in v2.8.73
+
+- **Published results (9.2):** the final reports are committed in `results/<run_id>/`, with `summary.json`, `run_config`, and the statistics files, copied unchanged from `runs/` (decision of the owner, 2026-12-16). `runs/` stays local: its rankings, call logs and vectors are too large for git. The copy is by hand, not by a command, and `results/README.md` carries the credit that the licence of the images requires.
 
 ### Changes in v2.8.72
 
@@ -1286,6 +1290,7 @@ cache/                  # gitignored; cache.sqlite
 logs/                   # gitignored; run_{ts}.log
 indexes/                # gitignored; one directory per index: FAISS file, index_map.csv, index_meta.json, build_log.jsonl
 runs/                   # gitignored
+results/                # committed copies of the final reports, settings and statistics; README.md with the image credits
 verify/                 # gitignored (paths.verify_dir); verify outputs, summarised in docs/data-notes.md
 ```
 

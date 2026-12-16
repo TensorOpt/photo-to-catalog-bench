@@ -1,0 +1,328 @@
+{
+  "cache": {
+    "file": "cache/cache.sqlite",
+    "mode": "write_only"
+  },
+  "config": {
+    "dataset": {
+      "doc_byte_cap": 4096,
+      "doc_char_cap": 2000,
+      "doc_template": "config/doc_template.txt",
+      "english_tag_preference": [
+        "en_US"
+      ],
+      "jpeg_quality": 90,
+      "min_image_side": 32,
+      "min_usable_groups": 300,
+      "original_long_side": 512,
+      "query_long_side": 768,
+      "reserved_groups": {
+        "smoke": 20,
+        "warmup": 20
+      },
+      "s3_base_url": "https://amazon-berkeley-objects.s3.amazonaws.com",
+      "spin": {
+        "fetch_oversample": 1.25,
+        "max_queries": 1000,
+        "phash_max_distance": 8,
+        "yaw_max_deg": 135.0,
+        "yaw_min_deg": 45.0
+      }
+    },
+    "defaults": {
+      "catalog_images": {
+        "full": "small",
+        "small": "small"
+      },
+      "gallery": "full",
+      "query_set": "mvr"
+    },
+    "http": {
+      "backoff_base_s": 1.0,
+      "backoff_cap_s": 4.0,
+      "fetch_workers": 512,
+      "index_rate_limit_per_min": {
+        "image": 360.0,
+        "text": 1800.0
+      },
+      "max_retries": 3,
+      "timeout_s": {
+        "embed": 30.0,
+        "rerank": 30.0,
+        "vlm": 60.0
+      }
+    },
+    "models": {
+      "embed": {
+        "api_key": "${COHERE_API_KEY}",
+        "base_url": "https://api.cohere.com",
+        "batch_size_image": 96,
+        "batch_size_text": 96,
+        "embedding_type": "float",
+        "model_id": "embed-v5.0-pro",
+        "output_dimension": 2048,
+        "provider": "cohere",
+        "truncate": "NONE"
+      },
+      "rerank": {
+        "api_key": "${COHERE_API_KEY}",
+        "base_url": "https://api.cohere.com",
+        "billing_unit": "tokens",
+        "max_tokens_per_doc": 4096,
+        "model_id": "rerank-v5.0-pro",
+        "pointwise_cache": true,
+        "pointwise_tolerance": 0.001,
+        "provider": "cohere",
+        "query_budget_tokens": 0
+      },
+      "vlm": {
+        "api_key": "${VLM_API_KEY}",
+        "base_url": "https://api.anthropic.com",
+        "extra_params": {
+          "thinking": {
+            "type": "between_tools"
+          }
+        },
+        "max_tokens": 300,
+        "max_tokens_field": "max_tokens",
+        "model_id": "claude-sonnet-5-5",
+        "prompt_file": "prompts/caption_v1.txt",
+        "provider": "anthropic",
+        "temperature": null
+      }
+    },
+    "paths": {
+      "cache_file": "cache/cache.sqlite",
+      "data_dir": "data",
+      "index_dir": "indexes",
+      "logs_dir": "logs",
+      "runs_dir": "runs",
+      "verify_dir": "verify"
+    },
+    "proxy": {
+      "epoch": null,
+      "layer": null
+    },
+    "report": {
+      "examples": {
+        "a_over_b": 1,
+        "a_over_c": 1,
+        "b_over_a": 3,
+        "c_over_a": 3
+      },
+      "top_product_types": 10
+    },
+    "run": {
+      "max_failure_rate": 0.02,
+      "variability": {
+        "n_queries": 100,
+        "repeats": 3
+      }
+    },
+    "search": {
+      "b_initial_k": 1000,
+      "faiss_threads": 1,
+      "overfetch": 64,
+      "top_k": 100
+    },
+    "seed": 20261212,
+    "stats": {
+      "alpha": 0.05,
+      "bootstrap_B": 10000,
+      "ci_level": 0.95,
+      "exploratory_contrasts": [
+        [
+          "C",
+          "B"
+        ],
+        [
+          "A+R",
+          "A"
+        ],
+        [
+          "A+R",
+          "B"
+        ],
+        [
+          "A+R",
+          "C"
+        ]
+      ],
+      "families": {
+        "primary": {
+          "contrasts": [
+            [
+              "B",
+              "A"
+            ],
+            [
+              "C",
+              "A"
+            ]
+          ],
+          "correction": "holm",
+          "metrics": [
+            "hit@1"
+          ]
+        },
+        "secondary": {
+          "contrasts": [
+            [
+              "B",
+              "A"
+            ],
+            [
+              "C",
+              "A"
+            ]
+          ],
+          "correction": "holm",
+          "metrics": [
+            "hit@5",
+            "mrr@100",
+            "total_ms"
+          ]
+        }
+      },
+      "power": {
+        "alpha": 0.025,
+        "discordance_rates": [
+          0.1,
+          0.2,
+          0.3
+        ],
+        "grid_step_pp": 0.5,
+        "mde_warn_pp": 8.0,
+        "power": 0.8
+      },
+      "wilcoxon_correction": true,
+      "wilcoxon_method": "asymptotic",
+      "wilcoxon_zero_method": "wilcox"
+    },
+    "variants": {
+      "a+r-fast": {
+        "rerank_model_id": "rerank-v5.0-fast"
+      },
+      "a-large": {
+        "model_id": null,
+        "vlm": null
+      },
+      "b-dinov2": {
+        "batch_size": 64,
+        "dtype": "fp16",
+        "hf_model": "facebook/dinov2-large",
+        "image_size": 224,
+        "preprocess": "pad",
+        "revision": null
+      },
+      "b-siglip2": {
+        "batch_size": 64,
+        "dtype": "fp16",
+        "hf_model": "google/siglip2-so400m-patch14-384",
+        "image_size": 384,
+        "preprocess": "pad",
+        "revision": null
+      }
+    }
+  },
+  "dataset_checksums": {
+    "abo-images-small.tar": "b766c6585c0f882bc64b2315171a0f81c020fc2f46204b2781075198367a01a8",
+    "abo-listings.tar": "b7f7ceacb328fa5ab6e143b88e1f948443a877cfc95b67ff09c8ebabd50644e3",
+    "abo-mvr.csv.xz": "f884b56672ab306005fda46add2565709578277db54fc2dbeadc380ff09209aa",
+    "fetch_manifest.csv": "602d929f6475393fb0fe18babef54ad0d0ebf1b1ba93e187c4d2e709851b8e77",
+    "images.csv.gz": "915263ef354d7a5d3503e899e610082f510c0011cccd5b4dc4f4c5efa86ef539",
+    "spins.csv.gz": "0da9f44c7f684aee1a43dc0eb05dbe2d3941e376dc9400d2663242dfd67e5132"
+  },
+  "diagnostics": {
+    "cache": {
+      "embed_image/embed-v5.0-pro": {
+        "hits": 0,
+        "misses": 1184
+      },
+      "embed_text/embed-v5.0-pro": {
+        "hits": 0,
+        "misses": 1184
+      },
+      "rerank/rerank-v5.0-fast": {
+        "hits": 0,
+        "misses": 118400
+      },
+      "rerank/rerank-v5.0-pro": {
+        "hits": 0,
+        "misses": 118400
+      },
+      "vlm/claude-sonnet-5-5": {
+        "hits": 0,
+        "misses": 1184
+      }
+    },
+    "connections": {
+      "api.anthropic.com": {
+        "fresh": 2,
+        "reused": 1182
+      },
+      "api.cohere.com": {
+        "fresh": 2,
+        "reused": 4734
+      }
+    },
+    "failures": 0,
+    "n_queries": 1164,
+    "refusals": 0,
+    "retries": 1,
+    "sessions": [
+      {
+        "ended_at": "2026-12-15T19:51:09Z",
+        "session": 0,
+        "started_at": "2026-12-15T18:35:35Z"
+      }
+    ],
+    "warmup_calls": 100
+  },
+  "embedding_dimension": 2048,
+  "estimate_eligible": null,
+  "faiss_threads": 1,
+  "gallery": "small-mvr",
+  "git_commit": "39f7854631ba089b742eced9e6f81274d422da81",
+  "gpu": null,
+  "host": {
+    "cpu_count": 10,
+    "machine": "arm64",
+    "platform": "macOS-15.4.1-arm64-arm-64bit-Mach-O"
+  },
+  "indexes": [
+    {
+      "directory": "indexes/text-small-mvr-embed-v5.0-pro-6e8c6956",
+      "index_id": "text-small-mvr-embed-v5.0-pro-6e8c6956",
+      "index_meta_sha256": "ae91eabdc00a63cf7e35ac47d535af6abf0da846d22e7915dfdf7d5fef63a953"
+    },
+    {
+      "directory": "indexes/image-small-mvr-small-embed-v5.0-pro-12239c08",
+      "index_id": "image-small-mvr-small-embed-v5.0-pro-12239c08",
+      "index_meta_sha256": "887b705dc36b525a5715e7b4a5d81d273193fe8d7efeb26b31291a8033ef3a6d"
+    }
+  ],
+  "is_smoke": false,
+  "library_versions": {
+    "faiss": "1.16.1",
+    "numpy": "2.5.5",
+    "python": "3.13.12"
+  },
+  "materialized": true,
+  "prompt": {
+    "file": "prompts/caption_v1.txt",
+    "sha256": "aa2c6a53ed0d1c5be820960cb50ac776cf1b1e32fa502730a7ad2bb3f663d26d"
+  },
+  "query_set": "mvr",
+  "query_set_sha256": "1a16538dbac9415a1929e33a0005332d26bbaa2073d203da6b66c5ae12b6a986",
+  "replay_of": null,
+  "rerank_billing_unit": "tokens",
+  "resolved_models": {},
+  "run_id": "20261215T183524Z",
+  "run_mode": "measured",
+  "seed": 20261212,
+  "variability_of": null,
+  "variants": [
+    "a+r-fast"
+  ]
+}

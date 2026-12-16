@@ -101,8 +101,9 @@ Schemas are in `DESIGN.md` section 10.4.
 | `benchmark/` | The package (layout in `DESIGN.md` section 9.2) |
 | `scripts/` | One module per command |
 | `tests/` | Unit tests; no test touches the network |
+| `results/` | Final reports with their settings and statistics, and the image credits |
 
-`data/`, `cache/`, `logs/`, `indexes/`, `runs/` and `verify/` hold local state and are not committed.
+`data/`, `cache/`, `logs/`, `indexes/`, `runs/` and `verify/` hold local state and are not committed. Copies of the final reports are in [`results/`](results/README.md).
 
 ## Provenance and license
 
