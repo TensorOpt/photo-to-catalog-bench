@@ -18,7 +18,19 @@ The main run of 2026-12-15: 1,164 rendered product photos searched in the whole 
 
 Searching the catalog photos (B) finds the right product first twice as often as captioning the photo (A): +18.7 points (95% CI 15.5 to 21.8). It also answers faster and costs less per search, but needs an image index of its own. Captioning does better than matching the photo to the text index directly (C), by 4.8 points (2.6 to 7.0). The differences of B and C against A in Hit@1, Hit@5, MRR@100 and response time hold up in the pre-registered tests (Holm-adjusted). Reranking (A+R) is an exploratory comparison: its Hit@1 differs from A by -0.3 points (95% CI -2.4 to +1.8).
 
-The photos are computer renders, not customer photos, which probably favours B. In exploratory runs, B also had the higher Hit@1 with turntable photos (studio photos close in style to the catalog), on a smaller catalog and next to a larger caption model; on the smaller catalog, image search with two open-weight models was above A too, and below B. Customer photos remain untested. All reports are in [`results/`](results/README.md), the figures of every run in `docs/data-notes.md`.
+**With real customer photos, B's lead over A is gone.** The photos of the main run are computer renders. An exploratory run of 2026-12-16 searched 999 photos that customers posted with Amazon reviews, in the same catalog:
+
+| | A | A+R | B | C |
+|---|---:|---:|---:|---:|
+| Hit@1 | 28.4% | 31.2% | 28.3% | 20.5% |
+| Hit@5 | 53.1% | 56.5% | 50.3% | 41.6% |
+| Hit@10 | 60.8% | 65.0% | 58.5% | 51.5% |
+| Median response time | 2.61 s | 3.07 s | 0.38 s | 0.30 s |
+| Cost per 1,000 searches | $3.12 | $4.29 | $0.16 | $0.16 |
+
+B and A find the right product first about equally often (-0.1 points, 95% CI -3.4 to +3.2), and reranking adds 2.8 points to A (0.3 to 5.2). B keeps its advantage in speed and cost. The two runs are not a paired comparison: most customer photos show other products than the renders do, so part of the change may come from the products. An AI model kept the 80% of the photos in which the product can be recognised.
+
+So B's lead depends on the photos. In the other exploratory runs B had the higher Hit@1, with turntable photos (studio photos close in style to the catalog), on a smaller catalog and next to a larger caption model; on the smaller catalog, image search with two open-weight models was above A too, and below B. All reports are in [`results/`](results/README.md), the figures of every run in `docs/data-notes.md`.
 
 ## Systems
 
@@ -42,9 +54,9 @@ A vs C isolates the captioning step: same model, same index, and the only differ
 
 ## Data
 
-[Amazon Berkeley Objects (ABO)](https://amazon-berkeley-objects.s3.amazonaws.com/index.html): product listings with English metadata form the catalog, and catalog images form the image index. Queries are the background renders of the ABO multi-view retrieval (MVR) benchmark, one per relevance group, standing in for customer photos; frames from 360° turntable sequences form an optional second query set. Relevance is membership in the same MVR group. Selection, filtering and preprocessing rules are in `DESIGN.md` section 3.
+[Amazon Berkeley Objects (ABO)](https://amazon-berkeley-objects.s3.amazonaws.com/index.html): product listings with English metadata form the catalog, and catalog images form the image index. Queries are the background renders of the ABO multi-view retrieval (MVR) benchmark, one per relevance group, standing in for customer photos; frames from 360° turntable sequences and customer photos from [Amazon Reviews 2023](https://amazon-reviews-2023.github.io/) form two optional query sets. Relevance is membership in the same MVR group. Selection, filtering and preprocessing rules are in `DESIGN.md` section 3.
 
-The sources disagree on the license: every file in the dataset bucket (license file, READMEs, `index.html`) says CC BY 4.0, while the AWS Open Data registry says CC BY-NC 4.0 (`docs/data-notes.md` item 1). By the owner's decision (`DESIGN.md` v2.8.21) the data is used under the CC BY-NC 4.0 terms, so it is treated as non-commercial.
+The sources disagree on the license: every file in the dataset bucket (license file, READMEs, `index.html`) says CC BY 4.0, while the AWS Open Data registry says CC BY-NC 4.0 (`docs/data-notes.md` item 1). By the owner's decision (`DESIGN.md` v2.8.21) the data is used under the CC BY-NC 4.0 terms, so it is treated as non-commercial. Amazon Reviews 2023 states no licence; its photos are used for research only, and only the few examples in the report are published.
 
 ## Development
 

@@ -479,7 +479,7 @@ Exploratory: 1,000 spin queries (real studio photos from a turntable), `full` ga
 | Median response time | 2.54 s | 3.01 s | 2.95 s | 0.43 s | 0.34 s |
 | Cost per 1,000 searches | $3.04 | $4.27 | $3.59 | $0.16 | $0.16 |
 
-- B minus A on Hit@1: +23.9 points (95% CI 20.4 to 27.4), so B's lead in the measured run does not depend on its queries being renders. Spin photos are still close in style to the catalog; customer photos remain untested.
+- B minus A on Hit@1: +23.9 points (95% CI 20.4 to 27.4), so B's lead in the measured run does not depend on its queries being renders. Spin photos are still close in style to the catalog; with customer photos the lead is gone (run `20261216T132709Z`).
 - **Network outage** on the owner's side from 18:29 to 18:55 CET (timeouts on both hosts and one call with two failed name lookups): 2 queries failed for A, B and C, 3 for A+R and 3 for `a+r-fast`. Only 4 queries finished in that window. Without them, or without the whole block of 25 queries around it (601 to 625), the medians of A, A+R, B and C change by at most 1.2 ms and that of `a+r-fast` by at most 6.1 ms.
 
 ## Caption variability run `20261215T182206Z` (2026-12-15)
@@ -624,6 +624,26 @@ The working files (links, sample, labels, the 120 photos) are in the gitignored 
 - **Photos are larger than renders:** 417,000 pixels on average after the resize to 768 px, against 262,000 (512 x 512). Image tokens cost more, so an estimate from the MVR smoke run is a little low.
 
 The photos, links and labels are in the gitignored `data/raw/customer_photos/` on the owner's machine.
+
+## Customer photo run `20261216T132709Z` (2026-12-16)
+
+Exploratory: A, A+R, B and C on the 999 customer photos, `full` gallery, 14:27 to 15:32 CET, commit `97a5937`, FAISS at 1 thread. Approved by the owner for about $4.70; the tool's estimate was $4.11 and the spend $4.52 (measured $4.44, warm-up $0.08). The cache was `write_only` with 0 hits.
+
+| | A | A+R | B | C |
+|---|---:|---:|---:|---:|
+| Hit@1 | 28.4% | 31.2% | 28.3% | 20.5% |
+| Hit@5 | 53.1% | 56.5% | 50.3% | 41.6% |
+| Hit@10 | 60.8% | 65.0% | 58.5% | 51.5% |
+| Hit@100 | 81.7% | 81.7% | 81.6% | 79.5% |
+| Median response time | 2.61 s | 3.07 s | 0.38 s | 0.30 s |
+| Cost per 1,000 searches | $3.12 | $4.29 | $0.16 | $0.16 |
+
+- B minus A on Hit@1: -0.1 points (95% CI -3.4 to +3.2); C minus A: -7.9 (-10.6 to -5.2); A+R minus A: +2.8 (+0.3 to +5.2). In the main run B minus A was +18.7.
+- **Failures:** one caption failed (`customer-ab208cf04e21ba2a`), a miss for A and A+R; no refusal; three timeouts were retried.
+- **Not paired with the main run.** Only 92 relevance groups are in both. On those, with the customer photo and with the render: A 27.2% and 19.6%, A+R 31.5% and 16.3%, B 35.9% and 40.2%, C 17.4% and 16.3% Hit@1. B's lead shrinks there too, from 20.7 to 8.7 points, but it does not vanish, so part of the change in the whole set may come from the products. 92 queries are too few to tell.
+- **Groceries** (183 queries; printed names) favour A: Hit@1 A 38.8%, B 29.5%. Without them: A 26.1%, A+R 29.4%, B 28.1%, C 18.5% (816 queries), so they are not the reason why B's lead is gone.
+- The figures of the last two points were computed once by hand from the result files, without CIs; they are not in the report.
+- **Example photos:** all eight were looked at before publishing: no face, no personal details; a hand is visible in two.
 
 ## Open-weight variants on the owner's Mac (measured 2026-12-16)
 
